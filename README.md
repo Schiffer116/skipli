@@ -16,7 +16,36 @@ This project is a **real-time board management tool** that allows teams to colla
 
 - **Frontend**: React, TypeScript, TailwindCSS (`ui/`)
 - **Backend**: Go, DynamoDB (`app/`)
-- **Infrastructure**: AWS CloudFormation: S3 + CloudFront, Lambda, DynamoDB (`infra/`)
+- **Infrastructure**: Terraform on AWS: S3 + CloudFront, API Gateway, Lambda, DynamoDB, Cognito (`infra/`)
+
+## Architecture
+
+![AWS architecture](infra/architecture.png)
+
+Rendered by [TerraVision](https://github.com/patrickchugh/terravision) from a
+plan of the dev environment (needs AWS access, Graphviz and `uv`). Labels and
+arrows are curated in `infra/terravision.yml`, and `infra/diagram.gvpr` lays
+it out left to right, one column per tier. To regenerate:
+
+```bash
+cd infra && make diagram
+```
+
+## CLI
+
+`skipli-cli` reads and changes boards from a terminal, mostly so agents can
+work on them. Install it with `make -C api install-cli`, sign in with
+`skipli-cli login <email>` (Production; `--env dev` for Development), and run
+`skipli-cli help` for the commands. Boards, cards and tasks are named by id
+(any unique prefix works); `--json` prints JSON.
+
+A board can also live in a file (`skipli-board/1`, JSON, stable for git). A
+board argument with a `/` or ending in `.json` is a file, and every board
+command works on it offline, with no sign-in: `skipli-cli new-board --file
+army.skipli.json Army`, then `skipli-cli add-card army.skipli.json Backlog`.
+`export <board> [file]` and `import <file>` move a board between a file and
+your account; `boards <dir>` lists the board files in a directory. Changes
+lock `<file>.lock`, which stays beside the file: gitignore it.
 
 ## Running locally
 
@@ -40,7 +69,7 @@ export TABLE_NAME=Skipli
 1. Start the API (port 3000, override with `PORT`):
 
 ```bash
-cd app && make run
+cd api && make run
 ```
 
 1. Start the frontend (proxies `/api` to the API, override with `API_URL`):
@@ -70,8 +99,8 @@ requires) and creates the DNS records in the domain's Route 53 zone. Set
 
 ## CI/CD
 
-`.github/workflows/pipeline.yml` runs on every push and pull request:
-frontend lint + typecheck + build, backend `gofmt`/`vet`/`test`/Lambda build, and
+`.github/workflows/ci.yaml` runs on every push and pull request:
+frontend lint + unit tests + typecheck + build, backend `gofmt`/`vet`/`test`/Lambda build, and
 lint for the CloudFormation templates and deploy script. Pushes to `master`
 that pass then deploy with `infra/deploy.sh`.
 

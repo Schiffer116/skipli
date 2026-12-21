@@ -1,13 +1,39 @@
 // Route loaders for /boards, kept out of the route component files so those
 // only export components and stay hot-reloadable.
-import { redirect, type LoaderFunctionArgs } from "react-router";
+//
+// Online they load from the server and keep what they load in the Offline
+// copy; offline (the browser says so), or when the server doesn't answer at
+// all, they read the Offline copy instead.
+import {
+  data,
+  redirect,
+  type LoaderFunctionArgs,
+  type ShouldRevalidateFunction,
+} from "react-router";
 
 import { throwIfNotOk } from "@/utils/throwIfNotOk";
+import { isUnreachable } from "@/utils/unreachable";
 
 import type { Board } from "./BoardList/BoardList";
 import type { CardType } from "./Board/Card";
-import type { TaskType } from "./Board/Card/Task";
 import { apiFetch } from "@/utils/apiFetch";
+import { fetchBoard, type FetchedBoard } from "@/board/fetch";
+import { applyToList, type BoardList } from "@/offline/changes";
+import {
+  loadBoard,
+  loadBoards,
+  loadList,
+  loadMe,
+  loadPending,
+  type SavedBoard,
+  saveList,
+  saveMe,
+} from "@/offline/copy";
+import { activeUser, setActiveUser } from "@/offline/session";
+import { socket } from "@/utils/socket";
+import { finishSignOut } from "@/offline/signOut";
+import { isOffline } from "@/offline/network";
+import { pending, startPending } from "@/offline/pending";
 
 export type Favorite = Pick<Board, "id" | "name" | "owner">;
 
@@ -19,82 +45,275 @@ export type Me = {
 
 export type Member = Me;
 
-export async function boardsLoader() {
-  const [meRes, boardsRes] = await Promise.all([
-    apiFetch("/api/me"),
-    apiFetch("/api/boards"),
-  ]);
+// Thrown when offline and the Offline copy doesn't have what was asked
+// for: nobody has signed in on this device yet, or this board was never
+// opened here.
+export const NOT_OFFLINE = 503;
+export type NotOffline = "signed-out" | "board";
 
-  if (meRes.status === 401 || boardsRes.status === 401) {
-    throw redirect("/login");
-  }
-
-  const me: Me = await meRes.json();
-  const { boards, teamBoards }: { boards: Board[]; teamBoards: Board[] } =
-    await boardsRes.json();
-  const favorites: Favorite[] = [...boards, ...teamBoards]
-    .filter((board) => board.favorite)
-    .map(({ id, name, owner }) => ({ id, name, owner }));
-
-  return { me, favorites };
+function notAvailableOffline(what: NotOffline): never {
+  throw data(what, {
+    status: NOT_OFFLINE,
+    statusText: "Not available offline",
+  });
 }
 
-export const boardListLoader = async (): Promise<{
+// In the bar's own order; favorites without one keep their board list order
+// (the sort is stable) ahead of those placed since.
+export const favoritesOf = ({ boards, teamBoards }: BoardList): Favorite[] =>
+  [...boards, ...teamBoards]
+    .filter((board) => board.favorite)
+    .sort((a, b) => (a.favoriteOrder ?? 0) - (b.favoriteOrder ?? 0))
+    .map(({ id, name, owner }) => ({ id, name, owner }));
+
+// The board list as the server has it, with any Pending changes laid on
+// top, so boards made offline and not sent yet still show.
+async function withPending(userId: string, list: BoardList, me: string) {
+  const pending = await loadPending(userId);
+  return pending.reduce(
+    (list, { change }) => applyToList(list, change, me),
+    list,
+  );
+}
+
+// Loads from the server, or from the Offline copy when offline or when the
+// server doesn't answer at all: phones often say they're online with no
+// connection to speak of (a weak signal, a Wi-Fi without internet). A
+// server that answers with an error is still an error.
+async function serverOrCopy<T>(
+  server: () => Promise<T>,
+  copy: () => Promise<T>,
+): Promise<T> {
+  if (isOffline()) return copy();
+  try {
+    return await server();
+  } catch (error) {
+    if (isUnreachable(error)) return copy();
+    throw error;
+  }
+}
+
+let signedIn: Promise<Me> | null = null;
+
+// Who is signed in, asked once and shared by every loader: the router runs
+// parent and child loaders at the same time, so none can rely on another
+// having found out first. Online it asks the server and starts syncing
+// that person's Pending changes; without an answer it trusts the Offline
+// copy.
+function getMe(): Promise<Me> {
+  signedIn ??= findMe().catch((error) => {
+    signedIn = null;
+    throw error;
+  });
+  return signedIn;
+}
+
+// Forgets who was signed in, for signing in or out.
+export function forgetMe() {
+  signedIn = null;
+}
+
+const findMe = () => serverOrCopy(meFromServer, meFromCopy);
+
+async function meFromCopy(): Promise<Me> {
+  const userId = activeUser();
+  const me = userId && (await loadMe(userId));
+  if (!me) notAvailableOffline("signed-out");
+  startPending(me);
+  return me;
+}
+
+async function meFromServer(): Promise<Me> {
+  if (await finishSignOut()) throw redirect("/login");
+
+  const res = await apiFetch("/api/me");
+  if (res.status === 401) throw redirect("/login");
+  throwIfNotOk(res);
+
+  const me: Me = await res.json();
+  setActiveUser(me.id);
+  await saveMe(me);
+  startPending(me);
+  return me;
+}
+
+// Whether boardsLoader last read the Offline copy rather than the server.
+let boardsLoadedOffline: boolean | null = null;
+
+// The layout's data (favorites, mostly) differs offline, where only boards
+// on this device can be opened, so it loads again on the next navigation
+// after the connection comes or goes, not only when React Router would.
+export const boardsShouldRevalidate: ShouldRevalidateFunction = ({
+  defaultShouldRevalidate,
+}) => defaultShouldRevalidate || boardsLoadedOffline !== isOffline();
+
+export async function boardsLoader() {
+  const me = await getMe();
+  return serverOrCopy(
+    async () => {
+      const res = await apiFetch("/api/boards");
+      if (res.status === 401) throw redirect("/login");
+      throwIfNotOk(res);
+
+      const list = await withPending(me.id, await res.json(), me.id);
+      await saveList(me.id, list);
+      boardsLoadedOffline = false;
+      return { me, favorites: favoritesOf(list) };
+    },
+    async () => {
+      // Only boards on this device can be opened offline.
+      const [list, saved] = await Promise.all([
+        loadList(me.id),
+        loadBoards(me.id),
+      ]);
+      const onDevice = new Set(saved.map((board) => board.id));
+      const favorites = list ? favoritesOf(list) : [];
+      boardsLoadedOffline = true;
+      return {
+        me,
+        favorites: favorites.filter((favorite) => onDevice.has(favorite.id)),
+      };
+    },
+  );
+}
+
+export type BoardListData = {
   boards: Board[];
   teamBoards: Board[];
-}> => {
+  // Offline only: when each board was last saved on this device, and
+  // whether some boards in the list aren't on this device at all.
+  offline?: {
+    savedAt: Record<string, number>;
+    missing: boolean;
+  };
+};
+
+export const boardListLoader = async (): Promise<BoardListData> => {
+  const me = await getMe();
+  return serverOrCopy(
+    () => serverBoardList(me.id),
+    () => offlineBoardList(me.id),
+  );
+};
+
+async function serverBoardList(userId: string): Promise<BoardListData> {
+  await pending().send();
   const res = await apiFetch("/api/boards");
 
   if (!res.ok) {
     throw redirect("/login");
   }
-  const { boards, teamBoards } = await res.json();
-  const boardIds = boards.map((board: Board) => board.id);
-
-  console.log("board", boards);
+  const list = await withPending(userId, await res.json(), userId);
+  await saveList(userId, list);
+  const boardIds = list.boards.map((board: Board) => board.id);
 
   return {
-    boards,
-    teamBoards: teamBoards.filter(
+    boards: list.boards,
+    teamBoards: list.teamBoards.filter(
       (board: Board) => !boardIds.includes(board.id),
     ),
   };
+}
+
+async function offlineBoardList(userId: string): Promise<BoardListData> {
+  const [list, saved] = await Promise.all([
+    loadList(userId),
+    loadBoards(userId),
+  ]);
+  const byId = new Map(saved.map((board) => [board.id, board]));
+
+  // Only boards opened on this device are here; their task counts come from
+  // the saved cards, which may be newer than the list.
+  const available = (boards: Board[]) =>
+    boards.flatMap((board) => {
+      const copy = byId.get(board.id);
+      if (!copy) return [];
+      const tasks = copy.cards.flatMap((card) => card.tasks);
+      return [
+        {
+          ...board,
+          name: copy.name,
+          description: copy.description,
+          taskCount: tasks.length,
+          doneCount: tasks.filter((task) => task.status === "done").length,
+        },
+      ];
+    });
+
+  const boards = available(list?.boards ?? []);
+  const teamBoards = available(list?.teamBoards ?? []).filter(
+    (board) => !boards.some((own) => own.id === board.id),
+  );
+  const listed = (list?.boards.length ?? 0) + (list?.teamBoards.length ?? 0);
+
+  return {
+    boards,
+    teamBoards,
+    offline: {
+      savedAt: Object.fromEntries(saved.map((b) => [b.id, b.savedAt])),
+      missing: listed > boards.length + teamBoards.length,
+    },
+  };
+}
+
+export type BoardViewData = {
+  cardsWithTasks: CardType[];
+  name: string;
+  description: string;
+  owner: string;
+  members: Member[];
+  // When this was saved on the device, if it comes from the Offline copy.
+  savedAt?: number;
+  // When this was read from the server (performance.now()), if it was.
+  fetchedAt?: number;
 };
 
-async function fetchCards(boardId: string) {
-  const data = await apiFetch(`/api/boards/${boardId}/cards`);
-  throwIfNotOk(data);
-  const cards: CardType[] = await data.json();
-  return cards;
-}
-
-async function fetchTasks(boardId: string, cardId: string) {
-  const data = await apiFetch(`/api/boards/${boardId}/cards/${cardId}/tasks`);
-  throwIfNotOk(data);
-  const tasks: TaskType[] = await data.json();
-  return tasks;
-}
-
-export async function boardViewLoader({ params }: LoaderFunctionArgs) {
+export async function boardViewLoader({
+  params,
+}: LoaderFunctionArgs): Promise<BoardViewData> {
   const boardId = params.boardId!;
+  // The board's socket opens alongside loading it (someone was signed in
+  // here, so it likely will), so it may already be carrying changes when
+  // the board is read, and nothing saved meanwhile can be missed.
+  const leaveEarly =
+    !isOffline() && activeUser() ? socket.joinEarly(boardId) : () => {};
+  try {
+    const userId = (await getMe()).id;
+    const saved = await loadBoard(userId, boardId);
 
-  // Board first, so a bad id is a clean 404 rather than a failed card fetch.
-  const boardRes = await apiFetch(`/api/boards/${boardId}`);
-  throwIfNotOk(boardRes);
-  const { name, description, owner } = await boardRes.json();
+    // The board this device last saw shows at once, rather than waiting on
+    // the server: online, the board loads again once its socket opens
+    // (useOpenBoard). One a dropped change left out of date waits for the
+    // server, unless offline.
+    if (saved && (!saved.outOfDate || isOffline())) return fromCopy(saved);
 
-  const cards = await fetchCards(boardId);
-  const cardsWithTasks = await Promise.all(
-    cards.map(async (card: CardType) => {
-      const tasks = await fetchTasks(boardId, card.id);
-      return { ...card, tasks };
-    }),
-  );
+    return await serverOrCopy(
+      async () => {
+        // Changes made offline go first, so the server has as many of them
+        // as it can take; those it can't yet are laid on top of what it
+        // answers.
+        await pending().send();
+        const fetchedAt = performance.now();
+        return { ...fromServer(await fetchBoard(userId, boardId)), fetchedAt };
+      },
+      async () => (saved ? fromCopy(saved) : notAvailableOffline("board")),
+    );
+  } catch (error) {
+    leaveEarly();
+    throw error;
+  }
+}
 
-  const res = await apiFetch(`/api/boards/${boardId}/members`);
-  throwIfNotOk(res);
+export function fromServer(board: FetchedBoard): BoardViewData {
+  return {
+    cardsWithTasks: board.cards,
+    name: board.name,
+    description: board.description,
+    owner: board.owner,
+    members: board.members,
+  };
+}
 
-  const members: Member[] = await res.json();
-
-  return { cardsWithTasks, name, description, owner, members };
+function fromCopy(saved: SavedBoard): BoardViewData {
+  return { ...fromServer(saved), savedAt: saved.savedAt };
 }

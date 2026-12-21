@@ -4,11 +4,9 @@ import { useParams } from "react-router";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
-import { socket } from "@/utils/socket";
-import type { TaskType } from "./Task";
 import { BoardContext } from "../../BoardContext";
 import useEscape from "@/hooks/useEscape";
-import { apiFetch } from "@/utils/apiFetch";
+import { newId } from "@/offline/ids";
 
 type TaskFormProps = {
   cardId: string;
@@ -16,45 +14,23 @@ type TaskFormProps = {
 
 export default function CreateTaskForm(props: TaskFormProps) {
   const { cardId } = props;
-  const { setCards, setCreateTaskFormId } = useContext(BoardContext)!;
+  const { make, setCreateTaskFormId } = useContext(BoardContext)!;
   useEscape(() => setCreateTaskFormId(null));
 
   const boardId = useParams().boardId!;
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
     const formData = new FormData(e.currentTarget);
-    const name = formData.get("name");
+    const name = formData.get("name") as string;
     if (!name) {
       return;
     }
 
     e.currentTarget.reset();
 
-    const res = await apiFetch(`/api/boards/${boardId}/cards/${cardId}/tasks`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        name,
-        description: "",
-        status: "",
-      }),
-    });
-
-    if (!res.ok) {
-      return;
-    }
-
-    const newTask: TaskType = await res.json();
-
-    socket.emit("create task", newTask);
-    setCards((cards) => {
-      cards.find((card) => card.id === cardId)!.tasks.push(newTask);
-      return [...cards];
-    });
+    void make({ type: "createTask", boardId, cardId, taskId: newId(), name });
   };
 
   return (

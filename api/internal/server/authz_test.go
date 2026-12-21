@@ -6,8 +6,10 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/broadcast"
 )
 
 const (
@@ -27,6 +30,7 @@ const (
 )
 
 // fakeAWS stands in for DynamoDB and Cognito. GetItem reads from items, a
+// Query on a board's partition gives back its items in key order, a
 // transaction's attribute_exists conditions are checked against them, and
 // every other call succeeds with an empty result.
 type fakeAWS struct {
@@ -49,8 +53,10 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	var body struct {
-		Key           attributeKey
-		TransactItems []struct {
+		Key                       attributeKey
+		KeyConditionExpression    string
+		ExpressionAttributeValues map[string]map[string]string
+		TransactItems             []struct {
 			Update *struct {
 				Key                 attributeKey
 				ConditionExpression string
@@ -68,7 +74,20 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprint(w, `{}`)
 	case "Query":
-		fmt.Fprint(w, `{"Items":[],"Count":0}`)
+		// Only whole-partition reads (a board read) find anything; other
+		// queries, by index or key prefix, come back empty.
+		var found []string
+		if !strings.Contains(body.KeyConditionExpression, "begins_with") {
+			keys := slices.Sorted(maps.Keys(f.items))
+			for _, v := range body.ExpressionAttributeValues {
+				for _, k := range keys {
+					if strings.HasPrefix(k, v["S"]+"/") {
+						found = append(found, f.items[k])
+					}
+				}
+			}
+		}
+		fmt.Fprintf(w, `{"Items":[%s],"Count":%d}`, strings.Join(found, ","), len(found))
 	case "TransactWriteItems":
 		var reasons []string
 		failed := false
@@ -93,6 +112,30 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		fmt.Fprint(w, `{}`)
 	}
+}
+
+// recordedBroadcasts remembers what the handlers broadcast, by board.
+type recordedBroadcasts struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (r *recordedBroadcasts) Broadcast(_ context.Context, boardID string, m broadcast.Message) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, boardID+" "+m.Type)
+}
+
+func (r *recordedBroadcasts) Present(context.Context, string) []broadcast.Person {
+	return []broadcast.Person{{ID: "u-member", Name: "Member", Email: "member@example.com"}}
+}
+
+func (r *recordedBroadcasts) take() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sent := r.sent
+	r.sent = nil
+	return sent
 }
 
 func (f *fakeAWS) takeCalls() []string {
@@ -156,7 +199,8 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 	}, testIssuer, testClientID)
 
 	canReceiveMail := func(context.Context, string) bool { return true }
-	router := newServer(aws.Config{}, db, idp, tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail).Router
+	broadcasts := &recordedBroadcasts{}
+	router := newRouter(db, idp, tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, broadcasts, broadcasts)
 
 	// {board} is replaced with the board under test; routes without it
 	// aren't scoped to a board and only need a signed-in caller.
@@ -168,28 +212,32 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 		{"GET", "/api/boards", "", 200, 200},
 		{"POST", "/api/boards", `{"name":"New"}`, 201, 201},
 		{"PUT", "/api/boards/order", `{"boardIds":["b1"]}`, 204, 403},
+		{"PUT", "/api/boards/favorites/order", `{"boardIds":["b1"]}`, 204, 403},
 		{"GET", "/api/boards/{board}", "", 200, 403},
-		{"GET", "/api/boards/{board}/members", "", 200, 403},
+		{"GET", "/api/boards/{board}/presence", "", 200, 403},
 		{"PUT", "/api/boards/{board}", `{"name":"Renamed","description":""}`, 204, 403},
 		{"PUT", "/api/boards/{board}/favorite", `{"favorite":true}`, 204, 403},
 		{"POST", "/api/boards/{board}/invite", `{"email":"invitee@example.com"}`, 204, 403},
 		{"DELETE", "/api/boards/{board}", "", 204, 403},
-		{"POST", "/api/boards/{board}/cleanup", "", 204, 403},
+	}
 
-		{"GET", "/api/boards/{board}/cards", "", 200, 403},
-		{"POST", "/api/boards/{board}/cards", `{"name":"Card"}`, 201, 403},
-		{"GET", "/api/boards/{board}/cards/c1", "", 200, 403},
-		{"PUT", "/api/boards/{board}/cards/c1", `{"name":"Card","description":""}`, 200, 403},
-		{"PATCH", "/api/boards/{board}/cards/c1", `{"beforeId":"c2"}`, 200, 403},
-		{"PUT", "/api/boards/{board}/cards/order", `{"cardIds":["c2","c1"]}`, 204, 403},
-		{"DELETE", "/api/boards/{board}/cards/c1", "", 204, 403},
-
-		{"GET", "/api/boards/{board}/cards/c1/tasks", "", 200, 403},
-		{"POST", "/api/boards/{board}/cards/c1/tasks", `{"name":"Task"}`, 201, 403},
-		{"GET", "/api/boards/{board}/cards/c1/tasks/t1", "", 200, 403},
-		{"PUT", "/api/boards/{board}/cards/c1/tasks/t1", `{"name":"Task","description":"","status":"done"}`, 200, 403},
-		{"PATCH", "/api/boards/{board}/cards/c1/tasks/t1", `{"newCardId":"c1"}`, 200, 403},
-		{"DELETE", "/api/boards/{board}/cards/c1/tasks/t1", "", 204, 403},
+	// Every kind of Board change is taken from members only.
+	for _, change := range []string{
+		`{"type":"createCard","boardId":"{board}","cardId":"0b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69","name":"Card","createdAt":""}`,
+		`{"type":"updateCard","boardId":"{board}","cardId":"c1","name":"Card","description":""}`,
+		`{"type":"deleteCard","boardId":"{board}","cardId":"c2"}`,
+		`{"type":"moveCard","boardId":"{board}","cardId":"c1","beforeId":"c2","afterId":null}`,
+		`{"type":"createTask","boardId":"{board}","cardId":"c1","taskId":"0b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69","name":"Task"}`,
+		`{"type":"updateTask","boardId":"{board}","cardId":"c1","taskId":"t1","name":"Task","description":"","status":"done"}`,
+		`{"type":"deleteTask","boardId":"{board}","cardId":"c1","taskId":"t1"}`,
+		`{"type":"moveTask","boardId":"{board}","cardId":"c1","taskId":"t1","newCardId":"c2","beforeId":null,"afterId":null}`,
+		`{"type":"cleanUp","boardId":"{board}","taskIds":[]}`,
+	} {
+		routes = append(routes, struct {
+			method, path, body string
+			member             int
+			outsider           int
+		}{"POST", "/api/boards/{board}/changes", change, 204, 403})
 	}
 
 	callers := []struct {
@@ -213,17 +261,24 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 			}
 			path := strings.ReplaceAll(r.path, "{board}", c.board)
 			t.Run(fmt.Sprintf("%s %s as %s", r.method, path, c.name), func(t *testing.T) {
-				req := httptest.NewRequest(r.method, path, strings.NewReader(r.body))
+				broadcasts.take()
+				body := strings.ReplaceAll(r.body, "{board}", c.board)
+				req := httptest.NewRequest(r.method, path, strings.NewReader(body))
 				if c.token != "" {
 					req.AddCookie(&http.Cookie{Name: "id_token", Value: c.token})
 				}
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, req)
 				calls := fake.takeCalls()
+				sent := broadcasts.take()
 
 				want := c.want(r.member, r.outsider)
 				if rec.Code != want {
 					t.Fatalf("status = %d, want %d (body %q)", rec.Code, want, strings.TrimSpace(rec.Body.String()))
+				}
+
+				if want == 204 && (r.method != "GET") && strings.HasSuffix(path, "/changes") && len(sent) != 1 {
+					t.Errorf("accepted change broadcast %v, want one", sent)
 				}
 
 				// Turned away before the handler ran: only the membership
@@ -232,6 +287,9 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 					t.Errorf("unauthenticated request reached AWS: %v", calls)
 				}
 				if scoped && want != r.member {
+					if len(sent) != 0 {
+						t.Errorf("rejected request was broadcast: %v", sent)
+					}
 					for _, call := range calls {
 						if call != "GetItem" {
 							t.Errorf("rejected request made a %s call: %v", call, calls)
@@ -241,4 +299,25 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 			})
 		}
 	}
+
+	// A member opening the board gets all of it from one membership check,
+	// one Query and one profile lookup.
+	t.Run("whole board", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/api/boards/b1", nil)
+		req.AddCookie(&http.Cookie{Name: "id_token", Value: signToken(t, key, "u-member")})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		calls := fake.takeCalls()
+
+		want := `{"id":"b1","owner":"u-member","name":"Board","description":"",` +
+			`"members":[{"id":"u-member","email":"u-member@example.com","name":"u-member"}],` +
+			`"cards":[{"id":"c1","name":"Card 1","description":"","tasks":[{"id":"t1","cardId":"c1","name":"Task","description":"","status":"pending"}]},` +
+			`{"id":"c2","name":"Card 2","description":"","tasks":[]}]}`
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || got != want {
+			t.Errorf("got %d %s\nwant 200 %s", rec.Code, got, want)
+		}
+		if got := strings.Join(calls, ","); got != "GetItem,Query,BatchGetItem" {
+			t.Errorf("calls = %s, want GetItem,Query,BatchGetItem", got)
+		}
+	})
 }

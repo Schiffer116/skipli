@@ -1,14 +1,40 @@
 package realtime
 
 import (
-	"encoding/json"
+	"context"
+	"fmt"
 	"log"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/Schiffer116/skipli/api/internal/access"
+	"github.com/Schiffer116/skipli/api/internal/broadcast"
 )
 
-func (h *Handler) ServeLocal(w http.ResponseWriter, req *http.Request) {
+// Limits are API Gateway's WebSocket limits, which the local relay enforces
+// too so the app's reconnecting is exercised the same way.
+type Limits struct {
+	// Idle closes a connection the app hasn't sent anything on for this long.
+	Idle time.Duration
+	// Lifetime closes every connection this long after it opened.
+	Lifetime time.Duration
+	// Frame is the largest message the app may send, in bytes.
+	Frame int64
+}
+
+var GatewayLimits = Limits{Idle: 10 * time.Minute, Lifetime: connectionLifetime, Frame: 128 << 10}
+
+// ServeLocal stands in for API Gateway on a developer's machine: the same
+// board socket, with its connections kept in memory instead of the table,
+// and closed at API Gateway's limits.
+func (h *Handler) ServeLocal(limits Limits) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) { h.serveLocal(w, req, limits) }
+}
+
+func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Limits) {
 	ctx := req.Context()
 
 	user, err := h.tokens.VerifyCookies(req.Header.Get("Cookie"))
@@ -18,64 +44,76 @@ func (h *Handler) ServeLocal(w http.ResponseWriter, req *http.Request) {
 	}
 
 	boardID := req.URL.Query().Get("boardId")
-	member, err := h.exists(ctx, boardID, "MEMBER#"+user.ID)
+	allowed, err := access.Check(ctx, h.db, h.table, boardID, user.ID)
 	if err != nil {
 		log.Printf("failed to check membership: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if !member {
-		http.Error(w, "not a member of this board", http.StatusForbidden)
+	if allowed != http.StatusOK {
+		http.Error(w, http.StatusText(allowed), allowed)
 		return
 	}
 
+	person := h.person(ctx, user)
 	conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{OriginPatterns: []string{"localhost:*"}})
 	if err != nil {
 		return
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(limits.Frame)
 
 	h.mu.Lock()
 	if h.rooms[boardID] == nil {
-		h.rooms[boardID] = map[*websocket.Conn]struct{}{}
+		h.rooms[boardID] = map[*websocket.Conn]broadcast.Person{}
 	}
-	h.rooms[boardID][conn] = struct{}{}
+	h.rooms[boardID][conn] = person
 	h.mu.Unlock()
+	h.send(ctx, boardID, presence(h.Present(ctx, boardID)), "")
 	defer func() {
 		h.mu.Lock()
 		delete(h.rooms[boardID], conn)
 		h.mu.Unlock()
+		h.send(context.WithoutCancel(ctx), boardID, presence(h.Present(context.WithoutCancel(ctx), boardID)), "")
 	}()
 
-	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			return
-		}
-
-		var msg message
-		if err := json.Unmarshal(data, &msg); err != nil || msg.Event == "" {
-			continue
-		}
-		out, err := json.Marshal(struct {
-			Event string          `json:"event"`
-			Args  json.RawMessage `json:"args"`
-		}{msg.Event, msg.Args})
-		if err != nil {
-			continue
-		}
-
-		h.mu.Lock()
-		var peers []*websocket.Conn
-		for peer := range h.rooms[boardID] {
-			if peer != conn {
-				peers = append(peers, peer)
-			}
-		}
-		h.mu.Unlock()
-
-		for _, peer := range peers {
-			peer.Write(ctx, websocket.MessageText, out)
+	// API Gateway closes a connection that's idle or at the end of its
+	// lifetime with 1001 Going Away. A read that times out would drop the
+	// line without a close frame instead (1006), so timers close it.
+	goAway := func(why string) func() {
+		return func() {
+			log.Print(why)
+			conn.Close(websocket.StatusGoingAway, "Going away")
 		}
 	}
+	lifetime := time.AfterFunc(limits.Lifetime, goAway(fmt.Sprintf("closed a board socket at the end of its %v lifetime", limits.Lifetime)))
+	defer lifetime.Stop()
+	idle := time.AfterFunc(limits.Idle, goAway(fmt.Sprintf("closed a board socket idle for %v", limits.Idle)))
+	defer idle.Stop()
+	for {
+		// What the app sends is only a keepalive, so it's read and dropped.
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		idle.Reset(limits.Idle)
+	}
+}
+
+func (h *Handler) broadcastLocal(ctx context.Context, boardID string, data []byte) {
+	h.mu.Lock()
+	peers := make([]*websocket.Conn, 0, len(h.rooms[boardID]))
+	for peer := range h.rooms[boardID] {
+		peers = append(peers, peer)
+	}
+	h.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, peer := range peers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			peer.Write(ctx, websocket.MessageText, data)
+		}()
+	}
+	wg.Wait()
 }

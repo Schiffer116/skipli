@@ -19,16 +19,21 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import UnsentMark from "@/components/UnsentMark";
+import { make, usePending } from "@/offline/pending";
+import { ago } from "@/offline/time";
+import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
 
 import type { Board } from "./BoardList";
-import EditBoardDialog from "./EditBoardDialog";
+import EditBoardDialog from "../EditBoardDialog";
 import FavoriteButton from "../FavoriteButton";
-import { apiFetch } from "@/utils/apiFetch";
-import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
+import { useMe } from "../favorites";
+import type { BoardListData } from "../loaders";
 
 type SortableBoardsProps = {
   boards: Board[];
   setBoards: React.Dispatch<React.SetStateAction<Board[]>>;
+  offline?: BoardListData["offline"];
   editable?: boolean;
   children?: React.ReactNode;
 };
@@ -36,6 +41,7 @@ type SortableBoardsProps = {
 export default function SortableBoards({
   boards,
   setBoards,
+  offline,
   editable = false,
   children,
 }: SortableBoardsProps) {
@@ -62,17 +68,11 @@ export default function SortableBoards({
     );
     setBoards(newBoards);
 
-    const res = await apiFetch("/api/boards/order", {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ boardIds: newBoards.map((board) => board.id) }),
+    const outcome = await make({
+      type: "orderBoards",
+      boardIds: newBoards.map((board) => board.id),
     });
-
-    if (!res.ok) {
-      setBoards(oldBoards);
-    }
+    if (outcome === "dropped") setBoards(oldBoards);
   };
 
   return (
@@ -89,6 +89,7 @@ export default function SortableBoards({
               board={board}
               setBoards={setBoards}
               editable={editable}
+              savedAt={offline?.savedAt[board.id]}
             />
           ))}
           {children}
@@ -102,10 +103,13 @@ type BoardTileProps = {
   board: Board;
   setBoards: React.Dispatch<React.SetStateAction<Board[]>>;
   editable: boolean;
+  savedAt?: number;
 };
 
-function BoardTile({ board, setBoards, editable }: BoardTileProps) {
+function BoardTile({ board, setBoards, editable, savedAt }: BoardTileProps) {
   const navigate = useNavigate();
+  const me = useMe();
+  const unsent = usePending().waitingIds.has(board.id);
 
   const {
     attributes,
@@ -131,7 +135,7 @@ function BoardTile({ board, setBoards, editable }: BoardTileProps) {
       style={style}
       {...attributes}
       {...listeners}
-      className={`group relative w-full max-w-xs aspect-video cursor-pointer p-4 gap-2 border-t-4 hover:bg-accent/40 ${editable ? "border-t-primary" : "border-t-link"}`}
+      className={`group relative w-full max-w-xs aspect-video cursor-pointer p-4 gap-2 border-t-4 hover:bg-accent/40 ${board.owner === me.id ? "border-t-primary" : "border-t-link"}`}
       onClick={() => navigate(`/boards/${board.id}`)}
     >
       <CardHeader className="flex justify-between items-center p-0">
@@ -139,17 +143,35 @@ function BoardTile({ board, setBoards, editable }: BoardTileProps) {
           {board.name}
         </CardTitle>
         <div className="flex items-center">
+          {unsent && <UnsentMark />}
           <FavoriteButton board={board} />
-          {editable && <EditBoardDialog {...board} setBoards={setBoards} />}
+          {editable && (
+            <EditBoardDialog
+              {...board}
+              onSaved={(name, description) =>
+                setBoards((boards) =>
+                  boards.map((b) =>
+                    b.id === board.id ? { ...b, name, description } : b,
+                  ),
+                )
+              }
+              onDeleted={() =>
+                setBoards((boards) => boards.filter((b) => b.id !== board.id))
+              }
+            />
+          )}
         </div>
       </CardHeader>
       {board.description && (
-        <p className="text-sm text-muted-foreground line-clamp-2 break-words">
+        <p className="text-sm text-muted-foreground line-clamp-2 break-words whitespace-pre-wrap">
           {board.description}
         </p>
       )}
-      <p className="mt-auto text-xs text-muted-foreground tabular-nums">
-        {board.doneCount} / {board.taskCount} done
+      <p className="mt-auto flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+        {savedAt !== undefined && <span>Updated {ago(savedAt)}</span>}
+        <span className="ml-auto">
+          {board.doneCount} / {board.taskCount} done
+        </span>
       </p>
     </Card>
   );

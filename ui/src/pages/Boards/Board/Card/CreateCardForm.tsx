@@ -5,58 +5,40 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 
-import { socket } from "@/utils/socket";
 import { BoardContext } from "../BoardContext";
-import { createCard } from "@/utils/updateCard";
 import useEscape from "@/hooks/useEscape";
-import { apiFetch } from "@/utils/apiFetch";
+import { newId } from "@/offline/ids";
 
 export default function CreateCard() {
   const boardId = useParams().boardId!;
 
-  const { setCards, setShowCreateCardForm } = useContext(BoardContext)!;
+  const { make, setShowCreateCardForm } = useContext(BoardContext)!;
   useEscape(() => setShowCreateCardForm(false));
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
     const formData = new FormData(e.currentTarget);
-    const name = formData.get("name");
+    const name = formData.get("name") as string;
     if (!name) {
       return;
     }
 
-    const data = await apiFetch(`/api/boards/${boardId}/cards`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        name,
-        description: "",
-        createdAt: new Date().toISOString(),
-      }),
+    void make({
+      type: "createCard",
+      boardId,
+      cardId: newId(),
+      name,
+      createdAt: new Date().toISOString(),
     });
-
-    if (!data.ok) {
-      return;
-    }
-
-    const newCard = {
-      ...(await data.json()),
-      tasks: [],
-    };
-
-    socket.emit("create card", newCard);
-    setCards(createCard(newCard));
     setShowCreateCardForm(false);
   };
 
   return (
     <form onSubmit={handleSubmit}>
-      <Card className="flex-shrink-0 w-80 bg-card border-border">
+      <Card className="w-full bg-card border-border">
         <CardHeader>
-          <CardTitle>Create a card</CardTitle>
+          <CardTitle className="text-heading">Create a card</CardTitle>
         </CardHeader>
         <CardContent>
           <Input name="name" placeholder="Name" className="mb-3" autoFocus />

@@ -15,8 +15,17 @@ import BoardView from "@/pages/Boards/BoardView";
 import {
   boardListLoader,
   boardsLoader,
+  boardsShouldRevalidate,
   boardViewLoader,
 } from "@/pages/Boards/loaders";
+import UpdatePrompt from "@/components/UpdatePrompt";
+import { Toaster } from "@/components/ui/sonner";
+import { forgetBoard } from "@/offline/copy";
+import { activeUser } from "@/offline/session";
+import { socket } from "@/utils/socket";
+import { toast } from "sonner";
+import { keepFocusVisible } from "@/utils/keepFocusVisible";
+import { watchTheme } from "@/utils/theme";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -32,6 +41,9 @@ declare global {
     __TANSTACK_QUERY_CLIENT__: import("@tanstack/query-core").QueryClient;
   }
 }
+
+keepFocusVisible();
+watchTheme();
 
 // This code is for all users
 window.__TANSTACK_QUERY_CLIENT__ = queryClient;
@@ -50,6 +62,7 @@ const router = createBrowserRouter([
         path: "/boards",
         Component: Boards,
         loader: boardsLoader,
+        shouldRevalidate: boardsShouldRevalidate,
         children: [
           {
             // Errors here render inside the Boards layout, keeping the nav.
@@ -90,8 +103,21 @@ const router = createBrowserRouter([
     ],
   },
 ]);
+// A teammate renamed the open board: load its data again.
+socket.onUpdated(() => void router.revalidate());
+
+// A teammate deleted the open board: leave it, and forget the device's copy.
+socket.onDeleted((boardId) => {
+  const userId = activeUser();
+  if (userId) void forgetBoard(userId, boardId);
+  toast("This board was deleted");
+  void router.navigate("/boards");
+});
+
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={queryClient}>
     <RouterProvider router={router} />
+    <UpdatePrompt />
+    <Toaster />
   </QueryClientProvider>,
 );

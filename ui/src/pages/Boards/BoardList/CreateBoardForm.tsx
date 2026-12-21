@@ -1,10 +1,14 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { submitOnModEnter } from "@/lib/submitOnModEnter";
 
 import type { Board } from "./BoardList";
 import useEscape from "@/hooks/useEscape";
-import { apiFetch } from "@/utils/apiFetch";
+import { newId } from "@/offline/ids";
+import { make } from "@/offline/pending";
+import { useMe } from "../favorites";
 
 type BoardFormProps = {
   setBoards: React.Dispatch<React.SetStateAction<Board[]>>;
@@ -13,6 +17,7 @@ type BoardFormProps = {
 
 export default function CreateBoardForm(props: BoardFormProps) {
   const { setBoards, setShowCreateBoardForm } = props;
+  const me = useMe();
   useEscape(() => setShowCreateBoardForm(false));
 
   const createBoard = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -25,22 +30,24 @@ export default function CreateBoardForm(props: BoardFormProps) {
       return;
     }
 
-    const data = await apiFetch("/api/boards", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        name,
-        description,
-      }),
+    const boardId = newId();
+    const outcome = await make({
+      type: "createBoard",
+      boardId,
+      name,
+      description,
     });
+    if (outcome === "dropped") return;
 
-    if (!data.ok) {
-      return;
-    }
-
-    const newBoard: Board = await data.json();
+    const newBoard: Board = {
+      id: boardId,
+      name,
+      description,
+      owner: me.id,
+      favorite: false,
+      taskCount: 0,
+      doneCount: 0,
+    };
     setBoards((boards) => [...boards, newBoard]);
     setShowCreateBoardForm(false);
   };
@@ -49,7 +56,7 @@ export default function CreateBoardForm(props: BoardFormProps) {
     <div className="w-full max-w-xs aspect-video">
       <Card className="aspect-video w-full">
         <CardHeader>
-          <CardTitle>Create a new board</CardTitle>
+          <CardTitle className="text-heading">Create a new board</CardTitle>
         </CardHeader>
         <CardContent>
           <form onSubmit={createBoard} className="space-y-3">
@@ -60,11 +67,11 @@ export default function CreateBoardForm(props: BoardFormProps) {
               placeholder="Name"
               autoFocus
             />
-            <Input
+            <Textarea
               id="edit-description"
               name="description"
-              type="text"
               placeholder="Description"
+              onKeyDown={submitOnModEnter}
             />
             <div className="space-x-2">
               <Button type="submit">Create</Button>

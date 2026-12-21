@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { submitOnModEnter } from "@/lib/submitOnModEnter";
 import { AlertDialog } from "@radix-ui/react-alert-dialog";
 import {
   AlertDialogAction,
@@ -27,68 +29,43 @@ import {
 import { Button } from "@/components/ui/button";
 import { DialogDescription } from "@radix-ui/react-dialog";
 
-import { socket } from "@/utils/socket";
+import { changedFields } from "@/offline/changes";
+
 import { BoardContext } from "../../BoardContext";
 import type { TaskType } from "./Task";
-import { deleteTask, updateTask } from "@/utils/updateCard";
-import { apiFetch } from "@/utils/apiFetch";
 
 export default function EditTaskDialog(props: TaskType) {
-  const { id, cardId, name, description, status } = props;
+  const { id, cardId, name, description } = props;
 
   const boardId = useParams().boardId!;
-  const { setCards, setCreateTaskFormId, setShowCreateCardForm } =
+  const { make, setCreateTaskFormId, setShowCreateCardForm } =
     useContext(BoardContext)!;
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
     const formData = new FormData(e.currentTarget);
-    const name = formData.get("name");
-    const description = formData.get("description") ?? "";
-    const status = formData.get("status") ?? "";
+    const name = formData.get("name") as string;
+    const description = (formData.get("description") as string) ?? "";
     if (!name) {
       return;
     }
 
-    const res = await apiFetch(
-      `/api/boards/${boardId}/cards/${cardId}/tasks/${id}`,
-      {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          name,
-          description,
-          status,
-        }),
-      },
-    );
-
-    if (!res.ok) {
-      return;
+    const changed = changedFields(props, { name, description });
+    if (Object.keys(changed).length > 0) {
+      void make({
+        type: "updateTask",
+        boardId,
+        cardId,
+        taskId: id,
+        ...changed,
+      });
     }
-
-    const updatedTask = await res.json();
-    socket.emit("update task", updatedTask);
-    setCards(updateTask(updatedTask));
+    setOpen(false);
   };
 
-  const handleDelete = async () => {
-    const res = await apiFetch(
-      `/api/boards/${boardId}/cards/${cardId}/tasks/${id}`,
-      {
-        method: "DELETE",
-      },
-    );
-
-    if (!res.ok) {
-      return;
-    }
-
-    socket.emit("delete task", id);
-    setCards(deleteTask(id));
+  const handleDelete = () => {
+    void make({ type: "deleteTask", boardId, cardId, taskId: id });
   };
 
   const [open, setOpen] = useState(false);
@@ -99,7 +76,8 @@ export default function EditTaskDialog(props: TaskType) {
         <Button
           variant="ghost"
           size="icon"
-          className="invisible group-hover:visible pointer-coarse:visible transition-colors"
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-colors"
+          aria-label="Edit task"
           onClick={(e) => {
             e.stopPropagation();
             setCreateTaskFormId(null);
@@ -127,28 +105,23 @@ export default function EditTaskDialog(props: TaskType) {
               </div>
               <div className="grid gap-3">
                 <Label htmlFor="task-description">Description</Label>
-                <Input
+                <Textarea
                   id="task-description"
                   name="description"
                   defaultValue={description}
+                  onKeyDown={submitOnModEnter}
                 />
               </div>
-              <div className="grid gap-3">
-                <Label htmlFor="task-status">Status</Label>
-                <Input id="task-status" name="status" defaultValue={status} />
-              </div>
             </div>
-            <DialogFooter className="mt-4">
-              <DialogClose asChild>
-                <Button type="submit">Save</Button>
-              </DialogClose>
-              <DialogClose asChild>
-                <Button variant="outline">Cancel</Button>
-              </DialogClose>
-
+            <DialogFooter className="mt-4 flex-row justify-end">
               <AlertDialog>
                 <AlertDialogTrigger asChild>
-                  <Button variant="destructive" className="ml-auto">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    className="mr-auto"
+                    aria-label="Delete task"
+                  >
                     <Trash className="h-5 w-5" />
                   </Button>
                 </AlertDialogTrigger>
@@ -170,6 +143,15 @@ export default function EditTaskDialog(props: TaskType) {
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
+
+              <DialogClose asChild>
+                <Button type="button" variant="outline">
+                  Cancel
+                </Button>
+              </DialogClose>
+              {/* Not a DialogClose: closing unmounts the form before the
+                  browser submits it, and the edit is lost. */}
+              <Button type="submit">Save</Button>
             </DialogFooter>
           </form>
         </DialogContent>
