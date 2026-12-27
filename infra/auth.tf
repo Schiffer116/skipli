@@ -47,11 +47,3 @@ resource "aws_cognito_user_pool_client" "skipli" {
   id_token_validity     = 1
   auth_session_validity = 10
 }
-
-output "user_pool_id" {
-  value = aws_cognito_user_pool.skipli.id
-}
-
-output "user_pool_client_id" {
-  value = aws_cognito_user_pool_client.skipli.id
-}

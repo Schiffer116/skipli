@@ -1,32 +1,3 @@
-variable "environment" {
-  type = string
-}
-
-variable "region" {
-  type = string
-}
-
-variable "state_bucket" {
-  type = string
-}
-
-variable "state_region" {
-  type = string
-}
-
-variable "dns_role_arn" {
-  type = string
-}
-
-variable "email_from_name" {
-  type = string
-}
-
-variable "local_dev_principals" {
-  type    = list(string)
-  default = []
-}
-
 provider "aws" {
   region = var.region
   default_tags {
@@ -46,11 +17,7 @@ provider "aws" {
   }
 }
 
-data "aws_s3_bucket" "skipli" {
+data "aws_s3_bucket" "state" {
   bucket = var.state_bucket
   region = var.state_region
-}
-
-output "region" {
-  value = var.region
 }
