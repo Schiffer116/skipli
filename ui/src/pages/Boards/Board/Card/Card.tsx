@@ -11,6 +11,7 @@ import { CSS } from "@dnd-kit/utilities";
 
 import { Button } from "@/components/ui/button";
 import UnsentMark from "@/components/UnsentMark";
+import { useListItemOpacity } from "@/utils/dropPreview";
 import { usePending } from "@/offline/pending";
 import {
   Card,
@@ -49,7 +50,7 @@ export default function CardView(props: CardType & { staticTasks?: boolean }) {
   const style = {
     transform: CSS.Translate.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
+    opacity: useListItemOpacity(isDragging),
   };
 
   // The keyboard picks it up where focus is, on the whole card; a pointer,

@@ -1,8 +1,10 @@
+import { forwardRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import {
   closestCenter,
   DndContext,
+  DragOverlay,
   MouseSensor,
   TouchSensor,
   useSensor,
@@ -22,6 +24,7 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import UnsentMark from "@/components/UnsentMark";
 import { make, usePending } from "@/offline/pending";
 import { ago } from "@/offline/time";
+import { useListItemOpacity } from "@/utils/dropPreview";
 import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
 
 import type { Board } from "./BoardList";
@@ -45,6 +48,9 @@ export default function SortableBoards({
   editable = false,
   children,
 }: SortableBoardsProps) {
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const activeBoard = boards.find((board) => board.id === activeId);
+
   const sensors = useSensors(
     useSensor(MouseSensor, {
       activationConstraint: { distance: 5 },
@@ -58,6 +64,7 @@ export default function SortableBoards({
   );
 
   const onDragEnd = async ({ active, over }: DragEndEvent) => {
+    setActiveId(null);
     if (!over || active.id === over.id) return;
 
     const oldBoards = boards;
@@ -79,12 +86,14 @@ export default function SortableBoards({
     <DndContext
       sensors={sensors}
       collisionDetection={closestCenter}
+      onDragStart={({ active }) => setActiveId(String(active.id))}
+      onDragCancel={() => setActiveId(null)}
       onDragEnd={onDragEnd}
     >
       <SortableContext items={boards} strategy={rectSortingStrategy}>
         <div className="flex flex-wrap items-start gap-8">
           {boards.map((board) => (
-            <BoardTile
+            <SortableBoardTile
               key={board.id}
               board={board}
               setBoards={setBoards}
@@ -95,6 +104,16 @@ export default function SortableBoards({
           {children}
         </div>
       </SortableContext>
+      <DragOverlay className="rounded-lg shadow-xl dark:shadow-black/60">
+        {activeBoard && (
+          <BoardTile
+            board={activeBoard}
+            setBoards={setBoards}
+            editable={editable}
+            savedAt={offline?.savedAt[activeBoard.id]}
+          />
+        )}
+      </DragOverlay>
     </DndContext>
   );
 }
@@ -106,11 +125,7 @@ type BoardTileProps = {
   savedAt?: number;
 };
 
-function BoardTile({ board, setBoards, editable, savedAt }: BoardTileProps) {
-  const navigate = useNavigate();
-  const me = useMe();
-  const unsent = usePending().waitingIds.has(board.id);
-
+function SortableBoardTile(props: BoardTileProps) {
   const {
     attributes,
     listeners,
@@ -119,22 +134,38 @@ function BoardTile({ board, setBoards, editable, savedAt }: BoardTileProps) {
     isDragging,
     setNodeRef,
   } = useSortable({
-    id: board.id,
+    id: props.board.id,
   });
 
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
-    zIndex: isDragging ? 10 : undefined,
+    opacity: useListItemOpacity(isDragging),
   };
 
   return (
-    <Card
+    <BoardTile
       ref={setNodeRef}
       style={style}
+      {...props}
       {...attributes}
       {...listeners}
+    />
+  );
+}
+
+const BoardTile = forwardRef<
+  HTMLDivElement,
+  BoardTileProps & React.HTMLAttributes<HTMLDivElement>
+>(({ board, setBoards, editable, savedAt, ...rest }, ref) => {
+  const navigate = useNavigate();
+  const me = useMe();
+  const unsent = usePending().waitingIds.has(board.id);
+
+  return (
+    <Card
+      ref={ref}
+      {...rest}
       className={`group relative w-full max-w-xs aspect-video cursor-pointer p-4 gap-2 border-t-4 hover:bg-accent/40 ${board.owner === me.id ? "border-t-primary" : "border-t-link"}`}
       onClick={() => navigate(`/boards/${board.id}`)}
     >
@@ -175,4 +206,4 @@ function BoardTile({ board, setBoards, editable, savedAt }: BoardTileProps) {
       </p>
     </Card>
   );
-}
+});
