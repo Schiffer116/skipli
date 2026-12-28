@@ -1,36 +1,3 @@
-# Abuse limits for the public API. API Gateway throttles are account-wide per
-# route rather than per client, and reserved concurrency caps how many copies of
-# the Lambda can run at once, which bounds cost if the API is flooded.
-variable "api_throttle_rate_limit" {
-  description = "Steady-state requests per second allowed across every HTTP API route."
-  type        = number
-  default     = 25
-}
-
-variable "api_throttle_burst_limit" {
-  description = "Burst of requests allowed across every HTTP API route."
-  type        = number
-  default     = 50
-}
-
-variable "auth_send_throttle_rate_limit" {
-  description = "Steady-state requests per second allowed on POST /api/auth/send, which sends a sign-in email."
-  type        = number
-  default     = 1
-}
-
-variable "auth_send_throttle_burst_limit" {
-  description = "Burst of requests allowed on POST /api/auth/send."
-  type        = number
-  default     = 5
-}
-
-variable "api_reserved_concurrency" {
-  description = "Maximum concurrent executions of the API Lambda, which serves both the HTTP and the WebSocket API."
-  type        = number
-  default     = null
-}
-
 resource "aws_dynamodb_table" "skipli" {
   name         = "Skipli"
   billing_mode = "PAY_PER_REQUEST"
@@ -92,7 +59,7 @@ resource "aws_dynamodb_table" "skipli" {
   }
 }
 
-data "aws_iam_policy_document" "assume_role" {
+data "aws_iam_policy_document" "api_assume_role" {
   statement {
     effect = "Allow"
 
@@ -137,7 +104,7 @@ data "aws_iam_policy_document" "dynamodb_access" {
 
 resource "aws_iam_role" "lambda" {
   name               = "SkipliLambdaExecutionRole"
-  assume_role_policy = data.aws_iam_policy_document.assume_role.json
+  assume_role_policy = data.aws_iam_policy_document.api_assume_role.json
 }
 
 resource "aws_iam_role_policy_attachment" "logs" {
@@ -179,7 +146,7 @@ resource "aws_iam_role_policy" "realtime_access" {
   policy = data.aws_iam_policy_document.realtime_access.json
 }
 
-data "archive_file" "zip_archive" {
+data "archive_file" "api" {
   type        = "zip"
   source_file = "${path.module}/../api/bin/bootstrap"
   output_path = "${path.module}/../api/bin/api.zip"
@@ -188,14 +155,15 @@ data "archive_file" "zip_archive" {
 # One function serves both the HTTP API and the WebSocket API; it tells their
 # events apart by shape (api/cmd/skipli).
 resource "aws_lambda_function" "skipli" {
-  filename      = data.archive_file.zip_archive.output_path
+  filename      = data.archive_file.api.output_path
   function_name = "SkipliAPI"
   role          = aws_iam_role.lambda.arn
 
-  handler          = "foo"
+  # Custom runtimes run the file named bootstrap, whatever the handler says.
+  handler          = "bootstrap"
   runtime          = "provided.al2023"
   architectures    = ["arm64"]
-  source_code_hash = data.archive_file.zip_archive.output_base64sha256
+  source_code_hash = data.archive_file.api.output_base64sha256
 
   reserved_concurrent_executions = var.api_reserved_concurrency
 
@@ -268,7 +236,7 @@ resource "aws_apigatewayv2_stage" "skipli" {
   }
 }
 
-resource "aws_lambda_permission" "apigw" {
+resource "aws_lambda_permission" "http_api" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.skipli.function_name
   principal     = "apigateway.amazonaws.com"

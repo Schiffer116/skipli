@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   closestCenter,
@@ -8,6 +8,7 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type Modifier,
 } from "@dnd-kit/core";
 import {
   arrayMove,
@@ -17,7 +18,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { LogIn, LogOut, Star, UsersRound } from "lucide-react";
+import { LogIn, LogOut } from "lucide-react";
 
 import ThemeMenu from "@/components/ThemeMenu";
 import UserAvatar from "@/components/UserAvatar";
@@ -51,6 +52,7 @@ import { usePending } from "@/offline/pending";
 import { apiFetch } from "@/utils/apiFetch";
 import { SpaceKeyboardSensor } from "@/utils/keyboardSensor";
 
+import { clampToBar } from "./clampToBar";
 import { forgetMe, type Favorite, type Me } from "./loaders";
 
 type HeaderProps = {
@@ -222,25 +224,58 @@ export default function Header({
       </AlertDialog>
 
       {favorites.length > 0 && (
-        <FavoriteBar
-          me={me}
-          favorites={favorites}
-          orderFavorites={orderFavorites}
-        />
+        <FavoriteBar favorites={favorites} orderFavorites={orderFavorites} />
       )}
     </header>
   );
 }
 
 type FavoriteBarProps = {
-  me: Me;
   favorites: Favorite[];
   orderFavorites: (favorites: Favorite[]) => void;
 };
 
 // The links are the drag handles: a press that moves 5px starts a drag, so a
 // plain click still navigates, and Space (not Enter) picks one up by keyboard.
-function FavoriteBar({ me, favorites, orderFavorites }: FavoriteBarProps) {
+function FavoriteBar({ favorites, orderFavorites }: FavoriteBarProps) {
+  const barRef = useRef<HTMLElement>(null);
+  // Set while a drag is on, and for the click that ends it. dnd-kit stops that
+  // click's propagation, but the browser still follows the link, so the click
+  // is cancelled at the window, where it arrives before dnd-kit sees it. A drag
+  // that ends without a click (a keyboard drop, say) leaves the flag set, so
+  // the next press or key clears it; Enter on a link is a click, so keys count.
+  const dragging = useRef(false);
+
+  useEffect(() => {
+    const cancelClick = (event: MouseEvent) => {
+      if (!dragging.current) return;
+      event.preventDefault();
+      dragging.current = false;
+    };
+    const clear = () => {
+      dragging.current = false;
+    };
+    window.addEventListener("click", cancelClick, true);
+    window.addEventListener("pointerdown", clear, true);
+    window.addEventListener("keydown", clear, true);
+    return () => {
+      window.removeEventListener("click", cancelClick, true);
+      window.removeEventListener("pointerdown", clear, true);
+      window.removeEventListener("keydown", clear, true);
+    };
+  }, []);
+
+  // A drag moves sideways along the bar only, and stays within its edges.
+  const restrictToBarAxis: Modifier = ({ transform, draggingNodeRect }) => {
+    const bar = barRef.current?.getBoundingClientRect();
+    if (!bar || !draggingNodeRect) return { ...transform, y: 0 };
+    return {
+      ...transform,
+      x: clampToBar(transform.x, bar, draggingNodeRect),
+      y: 0,
+    };
+  };
+
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, {
@@ -265,7 +300,11 @@ function FavoriteBar({ me, favorites, orderFavorites }: FavoriteBarProps) {
   return (
     <DndContext
       sensors={sensors}
+      modifiers={[restrictToBarAxis]}
       collisionDetection={closestCenter}
+      onDragStart={() => {
+        dragging.current = true;
+      }}
       onDragEnd={onDragEnd}
     >
       <SortableContext
@@ -273,11 +312,12 @@ function FavoriteBar({ me, favorites, orderFavorites }: FavoriteBarProps) {
         strategy={horizontalListSortingStrategy}
       >
         <nav
+          ref={barRef}
           aria-label="Favorite boards"
           className="bg-nav text-nav-muted border-t border-nav-muted/20 h-9 px-4 flex items-center gap-1 overflow-x-auto text-sm"
         >
           {favorites.map((board) => (
-            <FavoriteLink key={board.id} board={board} me={me} />
+            <FavoriteLink key={board.id} board={board} />
           ))}
         </nav>
       </SortableContext>
@@ -285,7 +325,7 @@ function FavoriteBar({ me, favorites, orderFavorites }: FavoriteBarProps) {
   );
 }
 
-function FavoriteLink({ board, me }: { board: Favorite; me: Me }) {
+function FavoriteLink({ board }: { board: Favorite }) {
   const {
     attributes,
     listeners,
@@ -304,24 +344,14 @@ function FavoriteLink({ board, me }: { board: Favorite; me: Me }) {
       to={`/boards/${board.id}`}
       draggable={false}
       style={{
-        transform: CSS.Transform.toString(transform),
+        // Translate only: a favorite of another width must not stretch.
+        transform: CSS.Translate.toString(transform),
         transition,
         opacity: isDragging ? 0.5 : 1,
         zIndex: isDragging ? 10 : undefined,
       }}
-      className="flex shrink-0 items-center gap-1.5 rounded px-2 py-1 hover:bg-nav-muted/15 hover:text-nav-foreground"
+      className="relative flex shrink-0 items-center rounded px-2 py-1 hover:bg-nav-muted/15 hover:text-nav-foreground before:absolute before:-left-[3px] before:top-1.5 before:bottom-1.5 before:w-px before:bg-nav-muted/30 first:before:hidden"
     >
-      {board.owner === me.id ? (
-        <Star
-          className="size-3.5 fill-current text-amber-400"
-          aria-label="Your board"
-        />
-      ) : (
-        <UsersRound
-          className="size-3.5 text-sky-400"
-          aria-label="Shared with you"
-        />
-      )}
       {board.name}
     </Link>
   );

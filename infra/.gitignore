@@ -1,4 +1,3 @@
 .terraform*/
-cloudformation
 *.tfstate*
 *.auto.tfvars

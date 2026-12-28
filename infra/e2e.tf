@@ -3,12 +3,6 @@
 # scripts/e2e-code reads the sign-in code. Production gets none of it. Any
 # address at the subdomain is accepted, so each agent can sign in as its own
 # test user (SES cannot key objects by recipient, scripts/e2e-code filters on To).
-variable "e2e_mail" {
-  description = "Receive sign-in mail for the E2E test address. Development only."
-  type        = bool
-  default     = false
-}
-
 locals {
   e2e_count       = var.e2e_mail ? 1 : 0
   e2e_mail_domain = "e2e.${var.ui_domain}"
@@ -132,12 +126,4 @@ resource "aws_ses_active_receipt_rule_set" "e2e" {
   count         = local.e2e_count
   region        = "us-east-1"
   rule_set_name = aws_ses_receipt_rule_set.e2e[0].rule_set_name
-}
-
-output "e2e_mail_address" {
-  value = var.e2e_mail ? "e2e@${local.e2e_mail_domain}" : null
-}
-
-output "e2e_mail_bucket" {
-  value = var.e2e_mail ? aws_s3_bucket.e2e_mail[0].id : null
 }

@@ -1,6 +1,6 @@
-data "aws_iam_policy_document" "origin_bucket_policy" {
+data "aws_iam_policy_document" "ui_origin" {
   statement {
-    sid    = "AllowCloudFrontServicePrincipalReadWrite"
+    sid    = "AllowCloudFrontRead"
     effect = "Allow"
 
     principals {
@@ -11,7 +11,7 @@ data "aws_iam_policy_document" "origin_bucket_policy" {
     actions = ["s3:GetObject"]
 
     resources = [
-      "${data.aws_s3_bucket.skipli.arn}/ui/*",
+      "${data.aws_s3_bucket.state.arn}/ui/*",
     ]
 
     condition {
@@ -22,20 +22,16 @@ data "aws_iam_policy_document" "origin_bucket_policy" {
   }
 }
 
-resource "aws_s3_bucket_policy" "b" {
+resource "aws_s3_bucket_policy" "ui_origin" {
   region = var.state_region
-  bucket = data.aws_s3_bucket.skipli.id
-  policy = data.aws_iam_policy_document.origin_bucket_policy.json
+  bucket = data.aws_s3_bucket.state.id
+  policy = data.aws_iam_policy_document.ui_origin.json
 }
 
 locals {
   s3_origin_id       = "S3Origin"
   apigw_origin_id    = "APIGatewayOrigin"
   realtime_origin_id = "RealtimeOrigin"
-}
-
-variable "ui_domain" {
-  type = string
 }
 
 resource "aws_acm_certificate" "ui_domain" {
@@ -50,11 +46,11 @@ resource "aws_acm_certificate" "ui_domain" {
 
 data "aws_route53_zone" "hosted_zone" {
   provider     = aws.dns
-  name         = "schifferarchitecture.com"
+  name         = var.hosted_zone
   private_zone = false
 }
 
-resource "aws_route53_record" "domain_record" {
+resource "aws_route53_record" "certificate_validation" {
   provider = aws.dns
   for_each = {
     for dvo in aws_acm_certificate.ui_domain.domain_validation_options : dvo.domain_name => {
@@ -72,14 +68,14 @@ resource "aws_route53_record" "domain_record" {
   zone_id         = data.aws_route53_zone.hosted_zone.zone_id
 }
 
-resource "aws_acm_certificate_validation" "certificate_validation" {
+resource "aws_acm_certificate_validation" "ui_domain" {
   region                  = "us-east-1"
   certificate_arn         = aws_acm_certificate.ui_domain.arn
-  validation_record_fqdns = [for record in aws_route53_record.domain_record : record.fqdn]
+  validation_record_fqdns = [for record in aws_route53_record.certificate_validation : record.fqdn]
 }
 
-resource "aws_cloudfront_origin_access_control" "default" {
-  name                              = "default-oac"
+resource "aws_cloudfront_origin_access_control" "ui" {
+  name                              = "skipli-ui"
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
   signing_protocol                  = "sigv4"
@@ -116,12 +112,12 @@ resource "aws_cloudfront_distribution" "skipli" {
   depends_on = [
     aws_apigatewayv2_stage.skipli,
     aws_apigatewayv2_route.default,
-    aws_lambda_permission.apigw,
+    aws_lambda_permission.http_api,
   ]
 
   origin {
-    domain_name              = data.aws_s3_bucket.skipli.bucket_regional_domain_name
-    origin_access_control_id = aws_cloudfront_origin_access_control.default.id
+    domain_name              = data.aws_s3_bucket.state.bucket_regional_domain_name
+    origin_access_control_id = aws_cloudfront_origin_access_control.ui.id
     origin_id                = local.s3_origin_id
     origin_path              = "/ui"
   }
@@ -217,7 +213,7 @@ resource "aws_cloudfront_distribution" "skipli" {
   }
 
   viewer_certificate {
-    acm_certificate_arn = aws_acm_certificate_validation.certificate_validation.certificate_arn
+    acm_certificate_arn = aws_acm_certificate_validation.ui_domain.certificate_arn
     ssl_support_method  = "sni-only"
   }
 }
