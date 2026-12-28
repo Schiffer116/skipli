@@ -1,34 +1,89 @@
-# Real-Time Board Management Tool
+# Skipli
 
 ![Watch the demo](demo.gif)
 
-## Overview
+A real-time board management tool: teams share boards of cards and tasks and
+see each other's changes as they happen.
 
-This project is a **real-time board management tool** that allows teams to collaborate on tasks and cards. Features include:
+- Boards, cards and tasks, with drag and drop to reorder and move them
+- Live updates and presence avatars over WebSockets
+- Sharing a board by email invitation
+- Passwordless sign-in with a one-time code sent by email
+- Offline use: the app is installable, and edits made offline are sent on
+  reconnect
+- `skipli-cli`, to read and change boards from a terminal or from files
 
-- Multi-user support with authentication
-- Board, Card and Task creation, updates, deletion
-- Drag-and-drop task management
-- Real-time updates via WebSockets
-- Invite members to boards with email notifications
+## Repository
 
-## Tech Stack
-
-- **Frontend**: React, TypeScript, TailwindCSS (`ui/`)
-- **Backend**: Go, DynamoDB (`app/`)
-- **Infrastructure**: Terraform on AWS: S3 + CloudFront, API Gateway, Lambda, DynamoDB, Cognito (`infra/`)
+| Directory  | Contents                                                     |
+| ---------- | ------------------------------------------------------------ |
+| `ui/`      | Web app: React, TypeScript, Tailwind CSS, Vite               |
+| `api/`     | API and `skipli-cli`: Go                                     |
+| `infra/`   | AWS infrastructure: Terraform                                |
+| `scripts/` | Helpers for end-to-end testing against Development           |
 
 ## Architecture
 
 ![AWS architecture](infra/architecture.png)
 
-Rendered by [TerraVision](https://github.com/patrickchugh/terravision) from a
-plan of the dev environment (needs AWS access, Graphviz and `uv`). Labels and
-arrows are curated in `infra/terravision.yml`, and `infra/diagram.gvpr` lays
-it out left to right, one column per tier. To regenerate:
+CloudFront serves the app from S3 and sends `/api/*` to an API Gateway HTTP
+API and `/api/ws` to an API Gateway WebSocket API. One Lambda function, built
+from `api/cmd/skipli`, serves both. Data is in one DynamoDB table; accounts
+are in a Cognito user pool, which sends its emails through SES.
+
+The diagram is rendered by [TerraVision](https://github.com/patrickchugh/terravision)
+from a plan of Development (needs AWS access, Graphviz and `uv`). Labels and
+arrows are curated in `infra/terravision.yml`, and `infra/diagram.gvpr` lays it
+out left to right, one column per tier. To regenerate it:
 
 ```bash
-cd infra && make diagram
+make -C infra diagram
+```
+
+## Environments
+
+| Environment | Branch   | Domain                                | AWS region       |
+| ----------- | -------- | ------------------------------------- | ---------------- |
+| Development | `dev`    | `dev.skipli.schifferarchitecture.com` | `ap-southeast-7` |
+| Production  | `master` | `skipli.schifferarchitecture.com`     | `ap-southeast-1` |
+
+Each environment is its own AWS account. Settings per environment are in
+`infra/env/<env>.tfvars`, and the Terraform state is in the bucket named in
+`infra/env/<env>.s3.tfbackend`.
+
+## Running locally
+
+The API runs as an ordinary server and uses Development's table and user pool.
+It needs an AWS profile allowed to assume the API's role (see
+`local_dev_principals` in `infra/env/dev.tfvars`); `api/Makefile` uses the
+profile `lambda-role` unless `AWS_PROFILE` is set.
+
+1. Initialise Terraform for Development, so `api/Makefile` can read the user
+   pool's ids from its outputs:
+
+   ```bash
+   terraform -chdir=infra init -backend-config=env/dev.s3.tfbackend
+   ```
+
+2. Start the API (port 3000, override with `PORT`):
+
+   ```bash
+   make -C api run
+   ```
+
+3. Start the app, which proxies `/api` to the API (override with `API_URL`):
+
+   ```bash
+   cd ui && pnpm install && pnpm dev
+   ```
+
+`CLAUDE.md` describes how agents test end to end against Development.
+
+## Tests
+
+```bash
+make -C api test vet
+cd ui && pnpm lint && pnpm test && pnpm build
 ```
 
 ## CLI
@@ -47,82 +102,36 @@ army.skipli.json Army`, then `skipli-cli add-card army.skipli.json Backlog`.
 your account; `boards <dir>` lists the board files in a directory. Changes
 lock `<file>.lock`, which stays beside the file: gitignore it.
 
-## Running locally
-
-1. Clone the repository:
-
-```bash
-git clone https://github.com/Schiffer116/skipli.git
-cd skipli
-```
-
-1. Configure the API's environment (AWS credentials come from the usual
-   AWS CLI config/profile; the table is in `ap-southeast-7`):
-
-```bash
-export APP_EMAIL=your-app-email@example.com
-export APP_EMAIL_PASSWORD=your-app-email-password
-export JWT_SECRET=a-string-secret-at-least-256-bits-long
-export TABLE_NAME=Skipli
-```
-
-1. Start the API (port 3000, override with `PORT`):
-
-```bash
-cd api && make run
-```
-
-1. Start the frontend (proxies `/api` to the API, override with `API_URL`):
-
-```bash
-cd ui && pnpm install && pnpm dev
-```
-
-## Deploying
-
-With the same environment variables set and AWS credentials for the target
-account:
-
-```bash
-./infra/deploy.sh
-```
-
-This deploys `infra/template.yaml`: the frontend on S3 behind CloudFront and
-the API on Lambda under `/api/*` on the same domain. It reuses an existing
-`Skipli` table by default; set `CREATE_TABLE=true` to have the stack create
-it. `STACK_NAME` and `AWS_REGION` are also configurable.
-
-The site is served at `https://skipli.schifferarchitecture.com`: the script
-issues its certificate in `us-east-1` (`infra/certificate.yaml`, as CloudFront
-requires) and creates the DNS records in the domain's Route 53 zone. Set
-`DOMAIN_NAME` to use another domain, or to an empty string for none.
-
 ## CI/CD
 
-`.github/workflows/ci.yaml` runs on every push and pull request:
-frontend lint + unit tests + typecheck + build, backend `gofmt`/`vet`/`test`/Lambda build, and
-lint for the CloudFormation templates and deploy script. Pushes to `master`
-that pass then deploy with `infra/deploy.sh`.
+`.github/workflows/ci.yaml` runs on every push to a feature branch and on every
+pull request into `dev` or `master`: UI lint, tests and build; API `gofmt`,
+`vet`, tests and build; and `terraform fmt` and `validate`. `make cicd` runs it
+locally with [act](https://github.com/nektos/act).
 
-The deploy job authenticates to AWS with GitHub OIDC, so no AWS keys are
-stored in GitHub. One-time setup:
+`.github/workflows/deploy.yaml` deploys on push:
 
-1. Deploy the bootstrap stack (set `CreateOidcProvider=false` if the account
-   already has a `token.actions.githubusercontent.com` identity provider):
+- **`dev`** deploys to Development: `terraform apply`, then the UI is uploaded
+  to S3.
+- **`master`** plans Production, shows the plan in the run's summary, and
+  applies exactly that plan once a reviewer approves the `production`
+  environment. Pull requests into `master` must come from `dev`.
+
+GitHub Actions signs in to AWS with OIDC, so no AWS keys are stored in GitHub.
+
+### Bootstrap
+
+`infra/bootstrap` creates what the pipeline needs, once per account: the state
+bucket, the GitHub OIDC provider and deploy role, the repository's GitHub
+environment and variables, and, in Development, the role that manages DNS
+records and the `master` branch rules. Apply it with AWS credentials for the
+account and a GitHub token that can administer the repository:
 
 ```bash
-aws cloudformation deploy --region ap-southeast-7 \
-  --stack-name skipli-pipeline \
-  --template-file infra/pipeline.yaml \
-  --capabilities CAPABILITY_NAMED_IAM
-aws cloudformation describe-stacks --region ap-southeast-7 \
-  --stack-name skipli-pipeline --query 'Stacks[0].Outputs'
+cd infra/bootstrap
+terraform init -backend-config=env/dev.s3.tfbackend
+terraform apply -var-file=env/dev.tfvars -var github_token=<token>
 ```
-
-1. In the GitHub repository, create an environment named `production` and
-   add to it:
-   - variables `AWS_DEPLOY_ROLE_ARN` and `AWS_CFN_ROLE_ARN` (the two outputs)
-   - secrets `APP_EMAIL`, `APP_EMAIL_PASSWORD` and `JWT_SECRET`
 
 ## Screenshots
 

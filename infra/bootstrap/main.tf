@@ -1,36 +1,3 @@
-variable "environment" {
-  type = string
-}
-
-variable "state_region" {
-  type = string
-}
-
-variable "github_token" {
-  type      = string
-  sensitive = true
-}
-
-variable "github_owner" {
-  type    = string
-  default = "Schiffer116"
-}
-
-variable "github_repository" {
-  type    = string
-  default = "skipli"
-}
-
-variable "hosted_zone" {
-  type    = string
-  default = "schifferarchitecture.com"
-}
-
-variable "production_account_id" {
-  type    = string
-  default = ""
-}
-
 provider "aws" {
   region = var.state_region
   default_tags {
@@ -255,16 +222,4 @@ resource "github_repository_ruleset" "master" {
       }
     }
   }
-}
-
-output "deploy_role_arn" {
-  value = aws_iam_role.deploy.arn
-}
-
-output "state_bucket" {
-  value = aws_s3_bucket.state.bucket
-}
-
-output "dns_role_arn" {
-  value = local.is_dev ? aws_iam_role.dns[0].arn : null
 }
