@@ -43,9 +43,11 @@ describe("Verify", () => {
     open();
     const input = screen.getByLabelText<HTMLInputElement>("Verification code");
     await userEvent.type(input, "12345678");
-    vi.spyOn(input, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 80, 10),
-    );
+    document.querySelectorAll("[data-box]").forEach((box, index) => {
+      vi.spyOn(box, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(index * 10, 0, 10, 10),
+      );
+    });
     fireEvent.click(input, { clientX: 25 });
     expect([input.selectionStart, input.selectionEnd]).toEqual([2, 3]);
     await userEvent.keyboard("9");

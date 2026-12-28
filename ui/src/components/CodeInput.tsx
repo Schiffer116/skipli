@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -14,9 +14,9 @@ type CodeInputProps = Omit<
   onValueChange: (value: string) => void;
 };
 
-// A one-time code drawn as one box per digit. A single invisible input lies
-// over the boxes, so pasting, code autofill and screen readers work as they
-// do with any text field.
+// A one-time code drawn as one box per digit, with a dash halfway. A single
+// invisible input lies over the boxes, so pasting, code autofill and screen
+// readers work as they do with any text field.
 export default function CodeInput({
   ref,
   length,
@@ -24,8 +24,10 @@ export default function CodeInput({
   onValueChange,
   ...props
 }: CodeInputProps) {
+  const container = useRef<HTMLDivElement>(null);
+
   return (
-    <div className="relative">
+    <div ref={container} className="relative">
       <Boxes
         inputRef={ref}
         length={length}
@@ -45,11 +47,15 @@ export default function CodeInput({
         }
         // Selects the digit in the clicked box, so typing replaces it.
         onClick={(e) => {
-          const input = e.currentTarget;
-          const { left, width } = input.getBoundingClientRect();
-          const index = Math.floor(((e.clientX - left) / width) * length);
-          const start = Math.max(0, Math.min(index, value.length));
-          input.setSelectionRange(start, Math.min(start + 1, value.length));
+          const boxes = container.current!.querySelectorAll("[data-box]");
+          const reached = [...boxes].filter(
+            (box) => box.getBoundingClientRect().left <= e.clientX,
+          );
+          const start = Math.max(0, Math.min(reached.length - 1, value.length));
+          e.currentTarget.setSelectionRange(
+            start,
+            Math.min(start + 1, value.length),
+          );
         }}
       />
     </div>
@@ -98,18 +104,23 @@ function Boxes({
       : index >= start && index < end;
 
   return (
-    <div aria-hidden className="flex gap-1.5 sm:gap-2">
+    <div aria-hidden className="flex items-center gap-1 sm:gap-2">
       {Array.from({ length }, (_, index) => (
-        <div
-          key={index}
-          className={cn(
-            "flex h-14 min-w-0 flex-1 items-center justify-center rounded-md border border-input bg-background text-2xl font-semibold tabular-nums transition-[color,box-shadow]",
-            invalid && "border-2 border-destructive",
-            isActive(index) && "border-ring ring-[3px] ring-ring/50",
+        <Fragment key={index}>
+          {index === length / 2 && (
+            <span className="h-0.5 w-2 shrink-0 rounded-full bg-muted-foreground sm:w-3" />
           )}
-        >
-          {value[index]}
-        </div>
+          <div
+            data-box
+            className={cn(
+              "flex h-14 min-w-0 flex-1 items-center justify-center rounded-md border border-input bg-background text-2xl font-semibold tabular-nums transition-[color,box-shadow]",
+              invalid && "border-2 border-destructive",
+              isActive(index) && "border-ring ring-[3px] ring-ring/50",
+            )}
+          >
+            {value[index]}
+          </div>
+        </Fragment>
       ))}
     </div>
   );
