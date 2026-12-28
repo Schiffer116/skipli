@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import CodeInput from "@/components/CodeInput";
 import { Label } from "@/components/ui/label";
 import { CircleAlert, Loader2, Mail } from "lucide-react";
 import { useRef, useState } from "react";
@@ -169,20 +169,16 @@ export default function Verify() {
       )}
       <form onSubmit={handleSubmit} className="flex flex-col gap-3">
         <Label htmlFor="code">Verification code</Label>
-        <Input
+        <CodeInput
           id="code"
           ref={inputRef}
-          placeholder={"0".repeat(CODE_LENGTH)}
-          className="h-14 text-center text-2xl font-semibold tracking-[0.4em] aria-invalid:border-2 md:text-2xl"
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          maxLength={CODE_LENGTH}
+          length={CODE_LENGTH}
           autoFocus
           aria-invalid={error !== null}
           aria-describedby={error ? "code-error" : undefined}
           value={code}
-          onChange={(e) => {
-            setCode(e.target.value.replace(/\D/g, "").slice(0, CODE_LENGTH));
+          onValueChange={(code) => {
+            setCode(code);
             setResent(false);
           }}
         />

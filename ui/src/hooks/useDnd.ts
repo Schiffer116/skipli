@@ -18,6 +18,7 @@ import { useParams } from "react-router";
 
 import { apply } from "@/board/apply";
 import type { BoardChange } from "@/offline/changes";
+import { closestVerticalAxis } from "@/utils/closestVerticalAxis";
 
 // Dragging shows the cards as they'd be if dropped there, a preview of
 // this drag's own that nothing else sees or keeps. Only the drop makes a
@@ -84,7 +85,7 @@ export default function useDnd(
         const pointerCards = pointerWithin(cardArgs);
         if (pointerCards.length > 0) return pointerCards;
       }
-      return closestCenter(cardArgs);
+      return masonry ? closestCenter(cardArgs) : closestVerticalAxis(cardArgs);
     }
 
     const pointerIntersections = pointerWithin(args);
