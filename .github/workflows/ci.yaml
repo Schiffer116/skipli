@@ -57,6 +57,11 @@ jobs:
           terraform init -backend=false
           terraform validate -no-color
 
+      - working-directory: infra/benchmark
+        run: |
+          terraform init -backend=false
+          terraform validate -no-color
+
   api:
     runs-on: ubuntu-latest
     defaults:
