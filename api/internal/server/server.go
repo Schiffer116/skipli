@@ -44,5 +44,5 @@ func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens 
 
 	api := http.NewServeMux()
 	api.Handle("/api/", http.StripPrefix("/api", router))
-	return withCORS(api)
+	return withCORS(withCompression(api))
 }
