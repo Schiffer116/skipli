@@ -1,0 +1,12 @@
+{
+  "commit": "180ea08-dirty",
+  "region": "ap-southeast-7",
+  "server": "c7g.medium",
+  "load_generator": "c7g.xlarge",
+  "read_units": 589981,
+  "write_units": 37120,
+  "throttles": 0,
+  "lambda_milliseconds": 1248075.6999356293,
+  "lambda_invocations": 27287,
+  "lambda_gigabytes": 0.5
+}
