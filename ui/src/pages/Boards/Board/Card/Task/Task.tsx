@@ -68,7 +68,7 @@ export const DummyTask = forwardRef<HTMLDivElement, DummyTaskProps>(
       <Card
         ref={ref}
         {...rest}
-        className="min-h-10 p-0 shadow-none rounded-md cursor-grab hover:border-link hover:bg-accent/40"
+        className="min-h-10 p-0 shadow-none rounded-md cursor-grab hover:border-link hover:bg-accent"
       >
         <TaskBody
           id={id}
