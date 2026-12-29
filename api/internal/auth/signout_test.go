@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
@@ -77,5 +78,54 @@ func TestRefreshDuringACognitoOutageIsAnErrorNotAPanic(t *testing.T) {
 	h.refresh(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("got %d, want 500", rec.Code)
+	}
+}
+
+func TestVerifyClearsTheLegacyRefreshToken(t *testing.T) {
+	fake := awsfake.New(t, func(string, map[string]any) (int, any) {
+		return 200, map[string]any{"AuthenticationResult": map[string]any{"IdToken": "i2", "RefreshToken": "r2"}}
+	})
+	h := NewHandler(fake.Cognito(), "client", nil, nil, nil, nil)
+	req := httptest.NewRequest("POST", "/auth/verify", strings.NewReader(`{"email":"b@example.com","code":"12345678","session":"s"}`))
+	rec := httptest.NewRecorder()
+	h.verify(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got %d, want 204", rec.Code)
+	}
+
+	if !cleared(rec)["refresh_token /api/auth/refresh"] {
+		t.Errorf("did not clear the legacy refresh token; cleared %v", cleared(rec))
+	}
+	kept := false
+	for _, c := range rec.Result().Cookies() {
+		kept = kept || c.Name == "refresh_token" && c.Path == "/api/auth" && c.Value == "r2" && c.MaxAge > 0
+	}
+	if !kept {
+		t.Errorf("did not set the new refresh token; got %v", rec.Result().Cookies())
+	}
+}
+
+func TestRefreshKeepsALegacySession(t *testing.T) {
+	fake := awsfake.New(t, func(string, map[string]any) (int, any) {
+		return 200, map[string]any{"AuthenticationResult": map[string]any{"IdToken": "i1"}}
+	})
+	h := NewHandler(fake.Cognito(), "client", nil, nil, nil, nil)
+	req := httptest.NewRequest("POST", "/auth/refresh", nil)
+	req.AddCookie(&http.Cookie{Name: "refresh_token", Value: "r1"})
+	rec := httptest.NewRecorder()
+	h.refresh(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got %d, want 204", rec.Code)
+	}
+
+	calls := fake.Calls("InitiateAuth")
+	if len(calls) != 1 {
+		t.Fatalf("got %d InitiateAuth calls, want 1", len(calls))
+	}
+	if params, _ := calls[0].Body["AuthParameters"].(map[string]any); params["REFRESH_TOKEN"] != "r1" {
+		t.Errorf("refreshed with %v, want r1", params)
+	}
+	if len(cleared(rec)) != 0 {
+		t.Errorf("cleared %v, want the legacy refresh token kept", cleared(rec))
 	}
 }
