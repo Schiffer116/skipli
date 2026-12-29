@@ -1,0 +1,18 @@
+{
+  "region": "ap-southeast-7",
+  "retrieved": "2026-12-21",
+  "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws",
+  "instance_hour": {
+    "t4g.small": 0.0191,
+    "c6g.medium": 0.0333,
+    "c7g.medium": 0.0354,
+    "c8g.medium": 0.03894,
+    "c7g.xlarge": 0.1416,
+    "c8g.xlarge": 0.15576
+  },
+  "million_read_units": 0.1285,
+  "million_write_units": 0.64,
+  "million_lambda_requests": 0.18,
+  "lambda_gigabyte_second": 0.000012,
+  "million_http_api_requests": 1.125
+}

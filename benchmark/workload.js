@@ -1,0 +1,198 @@
+// The Benchmark's workload: Concurrent Users (GLOSSARY.md) at a fixed total
+// request rate. PHASE=seed creates the boards they use, PHASE=measure sends
+// RATE requests per second for STEP_SECONDS and fails when a Capacity limit is
+// exceeded. run_load_steps.sh calls both.
+import { fail } from "k6";
+import http from "k6/http";
+
+const BASE_URL = __ENV.BASE_URL;
+const PHASE = __ENV.PHASE;
+const RATE = Number(__ENV.RATE);
+const STEP_SECONDS = Number(__ENV.STEP_SECONDS || 60);
+const USER_COUNT = Number(__ENV.USER_COUNT);
+const COGNITO_URL =
+  __ENV.COGNITO_URL || "https://cognito-idp.us-east-1.amazonaws.com/";
+
+const BOARDS_PER_USER = 2;
+const CARDS_PER_BOARD = 5;
+const TASKS_PER_CARD = 10;
+const DESCRIPTION_LENGTH = 120;
+
+// A user's session is ten minutes: the profile, the board list and a board to
+// open the app, then a request every ten seconds, 80% opening boards and 20%
+// editing tasks. These are the shares of its 63 requests.
+const PROFILE_SHARE = 1 / 63;
+const LIST_SHARE = 1 / 63;
+const EDIT_SHARE = 12 / 63;
+
+const measured = "{scenario:measure}";
+const unsentLimit = Math.max(1, RATE * STEP_SECONDS * 0.01);
+
+export const options =
+  PHASE === "seed"
+    ? {
+        setupTimeout: "10m",
+        batch: 100,
+        batchPerHost: 50,
+        scenarios: {
+          seed: { executor: "shared-iterations", vus: 1, iterations: 1, maxDuration: "10m" },
+        },
+      }
+    : {
+        setupTimeout: "2m",
+        summaryTrendStats: ["med", "p(95)", "p(99)"],
+        scenarios: {
+          // An arrival rate, so a slow server does not slow the users down.
+          measure: {
+            executor: "constant-arrival-rate",
+            rate: RATE,
+            timeUnit: "1s",
+            duration: `${STEP_SECONDS}s`,
+            preAllocatedVUs: Math.min(RATE, 1000),
+            maxVUs: Math.min(Math.max(RATE, 100), 4000),
+            gracefulStop: "10s",
+          },
+        },
+        thresholds: {
+          [`http_req_duration${measured}`]: ["p(95)<300", "p(99)<1000"],
+          [`http_req_failed${measured}`]: ["rate<=0.01"],
+          // Requests with no user free to send them, because every one was
+          // still waiting for an answer.
+          [`dropped_iterations${measured}`]: [`count<=${unsentLimit}`],
+          [`http_reqs${measured}`]: ["count>0"],
+        },
+      };
+
+// Identifiers follow from the position, so users need not carry a list of them.
+function identifier(kind, board, item = 0) {
+  const digits = (n) => String(n).padStart(6, "0");
+  return `${kind}0000000-0000-4000-8000-${digits(board)}${digits(item)}`;
+}
+const boardId = (board) => identifier("a", board);
+const cardId = (board, card) => identifier("b", board, card);
+const taskId = (board, task) => identifier("c", board, task);
+const cardOf = (task) => Math.floor(task / TASKS_PER_CARD);
+const random = (n) => Math.floor(Math.random() * n);
+
+function description() {
+  return `${Math.random()} `.padEnd(DESCRIPTION_LENGTH, "description ");
+}
+
+// Asks for compressed responses, as a browser does and k6 does not by itself.
+function parameters(token, name) {
+  return {
+    headers: {
+      "Content-Type": "application/json",
+      "Accept-Encoding": "gzip",
+      Cookie: `id_token=${token}`,
+    },
+    tags: { name },
+    timeout: "10s",
+  };
+}
+
+function updateTask(board, task) {
+  return {
+    type: "updateTask",
+    boardId: boardId(board),
+    cardId: cardId(board, cardOf(task)),
+    taskId: taskId(board, task),
+    description: description(),
+  };
+}
+
+function signIn(user) {
+  const response = http.post(
+    COGNITO_URL,
+    JSON.stringify({
+      AuthFlow: "USER_PASSWORD_AUTH",
+      ClientId: __ENV.USER_POOL_CLIENT_ID,
+      AuthParameters: {
+        USERNAME: `user${user}@benchmark.invalid`,
+        PASSWORD: __ENV.USER_PASSWORD,
+      },
+    }),
+    {
+      headers: {
+        "Content-Type": "application/x-amz-json-1.1",
+        "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
+      },
+    },
+  );
+  if (response.status !== 200) fail(`sign-in answered ${response.status}: ${response.body}`);
+  return response.json("AuthenticationResult.IdToken");
+}
+
+export function setup() {
+  return Array.from({ length: USER_COUNT }, (_, user) => signIn(user));
+}
+
+// Sends one request per board at a time, as creates on one board conflict.
+function forEachBoard(tokens, path, body, expected) {
+  const requests = [];
+  for (let board = 0; board < USER_COUNT * BOARDS_PER_USER; board++) {
+    const token = tokens[board % USER_COUNT];
+    requests.push(["POST", BASE_URL + path(board), JSON.stringify(body(board)), parameters(token, "seed")]);
+  }
+  for (const response of http.batch(requests)) {
+    if (response.status !== expected) fail(`seeding answered ${response.status}: ${response.body}`);
+  }
+}
+
+function seed(tokens) {
+  const changes = (board) => `/api/boards/${boardId(board)}/changes`;
+  forEachBoard(tokens, () => "/api/boards", (board) => ({
+    id: boardId(board), name: `Board ${board}`, description: "Generated for a Benchmark",
+  }), 201);
+  for (let card = 0; card < CARDS_PER_BOARD; card++) {
+    forEachBoard(tokens, changes, (board) => ({
+      type: "createCard", boardId: boardId(board), cardId: cardId(board, card),
+      name: `Card ${card}`, createdAt: new Date().toISOString(),
+    }), 204);
+  }
+  for (let task = 0; task < CARDS_PER_BOARD * TASKS_PER_CARD; task++) {
+    forEachBoard(tokens, changes, (board) => ({
+      type: "createTask", boardId: boardId(board), cardId: cardId(board, cardOf(task)),
+      taskId: taskId(board, task), name: `Task ${task}`,
+    }), 204);
+    // Descriptions keep their length from here on, so later steps do not read
+    // larger boards than earlier ones.
+    forEachBoard(tokens, changes, (board) => updateTask(board, task), 204);
+  }
+}
+
+export default function (tokens) {
+  if (PHASE === "seed") return seed(tokens);
+
+  const board = random(USER_COUNT * BOARDS_PER_USER);
+  const token = tokens[board % USER_COUNT];
+  const choice = Math.random();
+  if (choice < PROFILE_SHARE) {
+    http.get(`${BASE_URL}/api/me`, parameters(token, "profile"));
+  } else if (choice < PROFILE_SHARE + LIST_SHARE) {
+    http.get(`${BASE_URL}/api/boards`, parameters(token, "board list"));
+  } else if (choice < PROFILE_SHARE + LIST_SHARE + EDIT_SHARE) {
+    const change = updateTask(board, random(CARDS_PER_BOARD * TASKS_PER_CARD));
+    http.post(`${BASE_URL}/api/boards/${boardId(board)}/changes`, JSON.stringify(change), parameters(token, "edit task"));
+  } else {
+    http.get(`${BASE_URL}/api/boards/${boardId(board)}`, parameters(token, "open board"));
+  }
+}
+
+export function handleSummary(data) {
+  if (PHASE === "seed") return {};
+  const values = (metric) => data.metrics[metric + measured]?.values ?? {};
+  const duration = values("http_req_duration");
+  return {
+    [__ENV.SUMMARY_FILE]: JSON.stringify({
+      rate: RATE,
+      seconds: STEP_SECONDS,
+      requests: values("http_reqs").count ?? 0,
+      unsent: values("dropped_iterations").count ?? 0,
+      failed_share: values("http_req_failed").rate ?? 0,
+      p50: duration.med,
+      p95: duration["p(95)"],
+      p99: duration["p(99)"],
+    }),
+  };
+}

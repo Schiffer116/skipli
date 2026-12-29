@@ -17,6 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 
 import useDnd from "@/hooks/useDnd";
+import { useSettledOrder } from "@/hooks/useSettledOrder";
 import { useSwipeSnap } from "@/hooks/useSwipeSnap";
 import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
 import {
@@ -138,13 +139,21 @@ export default function Board({
     </div>
   );
 
+  const masonry = layout === "masonry";
+  const settledOrder = useSettledOrder(
+    shown.map((card) => card.id),
+    activeCard !== null,
+  );
+  // Masonry places cards by transform, whatever order they are rendered in.
+  const rendered = masonry
+    ? settledOrder.map((id) => shown.find((card) => card.id === id)!)
+    : shown;
   const items = [
-    ...shown.map((card) => (
+    ...rendered.map((card) => (
       <Card key={card.id} {...card} staticTasks={activeCard !== null} />
     )),
     createCard,
   ];
-  const masonry = layout === "masonry";
   const tasks = cards.flatMap((card) => card.tasks);
   const doneCount = tasks.filter((task) => task.status === "done").length;
   const masonryLayout = useMasonry(masonry ? masonryElement : null, shown);

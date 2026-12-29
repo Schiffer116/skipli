@@ -15,12 +15,13 @@ see each other's changes as they happen.
 
 ## Repository
 
-| Directory  | Contents                                                     |
-| ---------- | ------------------------------------------------------------ |
-| `ui/`      | Web app: React, TypeScript, Tailwind CSS, Vite               |
-| `api/`     | API and `skipli-cli`: Go                                     |
-| `infra/`   | AWS infrastructure: Terraform                                |
-| `scripts/` | Helpers for end-to-end testing against Development           |
+| Directory    | Contents                                                   |
+| ------------ | ---------------------------------------------------------- |
+| `ui/`        | Web app: React, TypeScript, Tailwind CSS, Vite             |
+| `api/`       | API and `skipli-cli`: Go                                   |
+| `infra/`     | AWS infrastructure: Terraform                              |
+| `benchmark/` | Benchmark of the API on a server: scripts, results, report |
+| `scripts/`   | Helpers for end-to-end testing against Development         |
 
 ## Architecture
 
@@ -85,6 +86,21 @@ profile `lambda-role` unless `AWS_PROFILE` is set.
 make -C api test vet
 cd ui && pnpm lint && pnpm test && pnpm build
 ```
+
+## Benchmark
+
+`benchmark/run_benchmark.sh` measures how many requests per second the API
+sustains on one server (terms in `GLOSSARY.md`, latest findings in
+`benchmark/capacity_report.md`). It creates a separate, temporary environment
+from `infra/benchmark` in the Development account, which costs money while it
+runs, and destroys it afterwards. It takes about 20 minutes, shows the plan and
+asks before it creates anything, and needs `aws`, `terraform`, `go` and `jq`:
+
+```bash
+AWS_PROFILE=<profile> benchmark/run_benchmark.sh
+```
+
+If it reports `NOT DESTROYED`, run the command it prints.
 
 ## CLI
 

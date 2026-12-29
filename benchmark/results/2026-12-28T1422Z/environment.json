@@ -1,0 +1,12 @@
+{
+  "commit": "91c5f28",
+  "region": "ap-southeast-7",
+  "server": "c7g.medium",
+  "load_generator": "c7g.xlarge",
+  "read_units": 274960.5,
+  "write_units": 17369,
+  "throttles": 0,
+  "lambda_milliseconds": 1248069.14993563,
+  "lambda_invocations": 27283,
+  "lambda_gigabytes": 0.5
+}

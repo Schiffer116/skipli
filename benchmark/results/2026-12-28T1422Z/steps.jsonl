@@ -1,0 +1,5 @@
+{"rate":200,"seconds":60,"requests":12000,"unsent":0,"failed_share":0,"p50":5.373721,"p95":7.392586349999996,"p99":12.191382679999998,"run":1,"started":1798467959,"ended":1798468043,"passed":true}
+{"rate":400,"seconds":60,"requests":21792,"unsent":2209,"failed_share":0,"p50":837.2215940000001,"p95":1462.7242565000001,"p99":1666.4058153899994,"run":1,"started":1798468053,"ended":1798468139,"passed":false}
+{"rate":300,"seconds":60,"requests":18001,"unsent":0,"failed_share":0,"p50":5.542604,"p95":8.305521,"p99":17.413587,"run":1,"started":1798468149,"ended":1798468234,"passed":true}
+{"rate":350,"seconds":60,"requests":21001,"unsent":0,"failed_share":0,"p50":5.829264,"p95":13.393061,"p99":120.474155,"run":1,"started":1798468244,"ended":1798468328,"passed":true}
+{"rate":375,"seconds":60,"requests":21142,"unsent":1359,"failed_share":0,"p50":866.3037285,"p95":1344.51705985,"p99":1584.3538346199998,"run":1,"started":1798468338,"ended":1798468424,"passed":false}
