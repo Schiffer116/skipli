@@ -10,6 +10,7 @@ import { useParams } from "react-router";
 import { BoardContext } from "../../BoardContext";
 import { usePending } from "@/offline/pending";
 import UnsentMark from "@/components/UnsentMark";
+import { useListItemOpacity } from "@/utils/dropPreview";
 
 export type TaskType = {
   id: string;
@@ -36,7 +37,7 @@ export default function Task(props: TaskType) {
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
+    opacity: useListItemOpacity(isDragging),
   };
 
   // The keyboard picks it up where focus is, on the whole task; a pointer,

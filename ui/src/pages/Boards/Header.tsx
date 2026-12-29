@@ -20,7 +20,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { LogIn, LogOut } from "lucide-react";
 
-import ThemeMenu from "@/components/ThemeMenu";
+import AppearanceMenu from "@/components/AppearanceMenu";
 import UserAvatar from "@/components/UserAvatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -108,7 +108,7 @@ export default function Header({
         </Link>
 
         <div className="flex items-center gap-1">
-          <ThemeMenu />
+          <AppearanceMenu />
           {me.id === GUEST.id ? (
             <Link
               to="/login"

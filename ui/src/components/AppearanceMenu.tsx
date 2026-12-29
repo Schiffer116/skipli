@@ -1,7 +1,8 @@
 import { useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Check, Monitor, Moon, Sun } from "lucide-react";
+import { Check, Monitor, Moon, SquareDashed, Sun } from "lucide-react";
 
+import { setDropPreview, useDropPreview } from "@/utils/dropPreview";
 import { readTheme, setTheme, type Theme } from "@/utils/theme";
 
 const themes = [
@@ -10,10 +11,15 @@ const themes = [
   { value: "dark", label: "Dark", Icon: Moon },
 ] satisfies { value: Theme; label: string; Icon: typeof Sun }[];
 
-// The header's light, dark or system choice. Applies at once: it's
-// remembered on this device, not on the account, so guests have it too.
-export default function ThemeMenu() {
+const itemClass =
+  "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground";
+
+// The header's light, dark or system choice, and whether dragging shows a drop
+// preview. Both apply at once: they're remembered on this device, not on the
+// account, so guests have them too.
+export default function AppearanceMenu() {
   const [theme, setChoice] = useState(readTheme);
+  const dropPreview = useDropPreview();
   const { Icon, label } = themes.find(({ value }) => value === theme)!;
 
   return (
@@ -48,7 +54,7 @@ export default function ThemeMenu() {
               <DropdownMenu.RadioItem
                 key={value}
                 value={value}
-                className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+                className={itemClass}
               >
                 <Icon className="size-4 text-muted-foreground" aria-hidden />
                 {label}
@@ -58,6 +64,24 @@ export default function ThemeMenu() {
               </DropdownMenu.RadioItem>
             ))}
           </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />
+          <DropdownMenu.Label className="px-2 py-1.5 text-xs text-muted-foreground">
+            Dragging
+          </DropdownMenu.Label>
+          <DropdownMenu.CheckboxItem
+            checked={dropPreview}
+            onCheckedChange={setDropPreview}
+            className={itemClass}
+          >
+            <SquareDashed
+              className="size-4 text-muted-foreground"
+              aria-hidden
+            />
+            Show drop preview
+            <DropdownMenu.ItemIndicator className="ml-auto">
+              <Check className="size-4" aria-hidden />
+            </DropdownMenu.ItemIndicator>
+          </DropdownMenu.CheckboxItem>
           <p className="max-w-48 px-2 py-1.5 text-xs text-muted-foreground">
             Remembered on this device. System follows your device's setting.
           </p>
