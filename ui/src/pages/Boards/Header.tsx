@@ -347,10 +347,11 @@ function FavoriteLink({ board }: { board: Favorite }) {
         // Translate only: a favorite of another width must not stretch.
         transform: CSS.Translate.toString(transform),
         transition,
-        opacity: isDragging ? 0.5 : 1,
         zIndex: isDragging ? 10 : undefined,
       }}
-      className="relative flex shrink-0 items-center rounded px-2 py-1 hover:bg-nav-muted/15 hover:text-nav-foreground before:absolute before:-left-[3px] before:top-1.5 before:bottom-1.5 before:w-px before:bg-nav-muted/30 first:before:hidden"
+      // While dragged it passes over its neighbours, so the same tint is mixed
+      // into the bar's colour instead of laid over it.
+      className={`relative flex shrink-0 items-center rounded px-2 py-1 ${isDragging ? "bg-[color-mix(in_oklab,var(--nav-muted)_15%,var(--nav))] text-nav-foreground" : "hover:bg-nav-muted/15 hover:text-nav-foreground"} before:absolute before:-left-[3px] before:top-1.5 before:bottom-1.5 before:w-px before:bg-nav-muted/30 first:before:hidden`}
     >
       {board.name}
     </Link>

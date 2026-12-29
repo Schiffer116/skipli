@@ -165,7 +165,7 @@ const BoardTile = forwardRef<
     <Card
       ref={ref}
       {...rest}
-      className={`group relative w-full max-w-xs aspect-video cursor-pointer p-4 gap-2 border-t-4 hover:bg-accent/40 ${board.owner === me.id ? "border-t-primary" : "border-t-link"}`}
+      className={`group relative w-full max-w-xs aspect-video cursor-pointer p-4 gap-2 border-t-4 hover:bg-accent ${board.owner === me.id ? "border-t-primary" : "border-t-link"}`}
       // A click outside the edit dialog bubbles here too, through React.
       onClick={(e) => {
         if (e.currentTarget.contains(e.target as Node)) {
