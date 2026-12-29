@@ -15,7 +15,7 @@ const (
 	idTokenPath        = "/api"
 	// The refresh token goes to every /api/auth route, so signing out can
 	// revoke it. Sessions started before it moved still hold it under
-	// legacyRefreshPath until they sign out or it expires.
+	// legacyRefreshPath until they sign in again, sign out or it expires.
 	refreshPath       = "/api/auth"
 	legacyRefreshPath = "/api/auth/refresh"
 )
