@@ -5,10 +5,12 @@ package config
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
@@ -40,7 +42,7 @@ func Load() Config {
 		table = "Skipli"
 	}
 
-	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(newHTTPClient()))
 	if err != nil {
 		log.Fatalf("unable to load SDK config: %v", err)
 	}
@@ -60,4 +62,17 @@ func Load() Config {
 		PoolRegion: poolRegion,
 		Tokens:     tokens,
 	}
+}
+
+// maxIdleConnections is how many connections to one AWS service stay open for
+// reuse. The SDK keeps 10: with more requests at once than that, most calls
+// open an encrypted connection of their own, which costs a busy server the
+// processor time it needs to catch up.
+const maxIdleConnections = 512
+
+func newHTTPClient() *awshttp.BuildableClient {
+	return awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
+		transport.MaxIdleConns = maxIdleConnections
+		transport.MaxIdleConnsPerHost = maxIdleConnections
+	})
 }
