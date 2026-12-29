@@ -1,12 +1,7 @@
 import { useNavigate, useParams, useRevalidator } from "react-router";
 import { Columns3, LayoutDashboard, Plus } from "lucide-react";
 
-import {
-  DndContext,
-  DragOverlay,
-  MouseSensor,
-  TouchSensor,
-} from "@dnd-kit/core";
+import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { useSensor, useSensors } from "@dnd-kit/core";
 import {
   horizontalListSortingStrategy,
@@ -20,6 +15,7 @@ import useDnd from "@/hooks/useDnd";
 import { useSettledOrder } from "@/hooks/useSettledOrder";
 import { useSwipeSnap } from "@/hooks/useSwipeSnap";
 import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
+import { OwnMouseSensor, OwnTouchSensor } from "@/utils/pointerSensors";
 import {
   CREATE_CARD_KEY,
   measureMasonryTarget,
@@ -108,10 +104,10 @@ export default function Board({
   };
 
   const sensors = useSensors(
-    useSensor(MouseSensor, {
+    useSensor(OwnMouseSensor, {
       activationConstraint: { distance: 5 },
     }),
-    useSensor(TouchSensor, {
+    useSensor(OwnTouchSensor, {
       activationConstraint: { delay: 250, tolerance: 5 },
     }),
     useSensor(OwnKeyboardSensor, {

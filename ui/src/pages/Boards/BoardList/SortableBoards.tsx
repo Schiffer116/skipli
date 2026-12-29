@@ -5,8 +5,6 @@ import {
   closestCenter,
   DndContext,
   DragOverlay,
-  MouseSensor,
-  TouchSensor,
   useSensor,
   useSensors,
   type DragEndEvent,
@@ -26,6 +24,7 @@ import { make, usePending } from "@/offline/pending";
 import { ago } from "@/offline/time";
 import { useListItemOpacity } from "@/utils/dropPreview";
 import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
+import { OwnMouseSensor, OwnTouchSensor } from "@/utils/pointerSensors";
 
 import type { Board } from "./BoardList";
 import EditBoardDialog from "../EditBoardDialog";
@@ -52,10 +51,10 @@ export default function SortableBoards({
   const activeBoard = boards.find((board) => board.id === activeId);
 
   const sensors = useSensors(
-    useSensor(MouseSensor, {
+    useSensor(OwnMouseSensor, {
       activationConstraint: { distance: 5 },
     }),
-    useSensor(TouchSensor, {
+    useSensor(OwnTouchSensor, {
       activationConstraint: { delay: 250, tolerance: 5 },
     }),
     useSensor(OwnKeyboardSensor, {
@@ -167,7 +166,12 @@ const BoardTile = forwardRef<
       ref={ref}
       {...rest}
       className={`group relative w-full max-w-xs aspect-video cursor-pointer p-4 gap-2 border-t-4 hover:bg-accent/40 ${board.owner === me.id ? "border-t-primary" : "border-t-link"}`}
-      onClick={() => navigate(`/boards/${board.id}`)}
+      // A click outside the edit dialog bubbles here too, through React.
+      onClick={(e) => {
+        if (e.currentTarget.contains(e.target as Node)) {
+          navigate(`/boards/${board.id}`);
+        }
+      }}
     >
       <CardHeader className="flex justify-between items-center p-0">
         <CardTitle className="text-link group-hover:underline">
