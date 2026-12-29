@@ -185,6 +185,9 @@ func (h *Handler) verify(w http.ResponseWriter, req *http.Request) {
 
 	setCookie(w, idTokenCookie, *out.AuthenticationResult.IdToken, idTokenPath, 60*60)
 	setCookie(w, refreshTokenCookie, *out.AuthenticationResult.RefreshToken, refreshPath, 30*24*60*60)
+	// Browsers send the cookie with the longer path first, so a token left
+	// there would switch the browser back to its account on refresh.
+	setCookie(w, refreshTokenCookie, "", legacyRefreshPath, -1)
 	w.WriteHeader(http.StatusNoContent)
 }
 
