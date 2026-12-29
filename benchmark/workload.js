@@ -78,9 +78,14 @@ function description() {
   return `${Math.random()} `.padEnd(DESCRIPTION_LENGTH, "description ");
 }
 
+// Asks for compressed responses, as a browser does and k6 does not by itself.
 function parameters(token, name) {
   return {
-    headers: { "Content-Type": "application/json", Cookie: `id_token=${token}` },
+    headers: {
+      "Content-Type": "application/json",
+      "Accept-Encoding": "gzip",
+      Cookie: `id_token=${token}`,
+    },
     tags: { name },
     timeout: "10s",
   };
