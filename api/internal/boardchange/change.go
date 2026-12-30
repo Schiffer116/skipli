@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
@@ -125,18 +127,38 @@ func Status(err error) int {
 type Store struct {
 	db    *dynamodb.Client
 	table string
+	// consistentReads makes reads see every write already accepted, for twice
+	// the read units.
+	consistentReads bool
 }
 
 func NewStore(db *dynamodb.Client, table string) *Store {
 	return &Store{db: db, table: table}
 }
 
+// maxConflictAttempts bounds how often a change that meets others is applied
+// from the start; the change queue sends it again after that.
+const maxConflictAttempts = 5
+
 // Apply writes a change to the board it names. The caller has already
-// checked that whoever sent it may change that board.
+// checked that whoever sent it may change that board. A change that meets
+// another one of the same item starts over from what that one left.
 func (s *Store) Apply(ctx context.Context, c Change) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
+	err := s.apply(ctx, c)
+	for attempt := 1; attempt < maxConflictAttempts && isConflict(err); attempt++ {
+		if err := pause(ctx, attempt); err != nil {
+			return err
+		}
+		// The read that led to the conflict may have been out of date.
+		err = (&Store{db: s.db, table: s.table, consistentReads: true}).apply(ctx, c)
+	}
+	return err
+}
+
+func (s *Store) apply(ctx context.Context, c Change) error {
 	switch c.Type {
 	case CreateCard:
 		return s.createCard(ctx, c)
@@ -192,6 +214,23 @@ func (c Change) validate() error {
 func isConditionFailed(err error) bool {
 	var failed *types.ConditionalCheckFailedException
 	return errors.As(err, &failed)
+}
+
+// errTaskChanged is a task that was moved, edited or deleted between reading
+// it and writing it.
+var errTaskChanged = errors.New("task changed while it was being written")
+
+// isConflict reports whether a change met another one of the same item and
+// wrote nothing: the item changed after it was read, or DynamoDB rejected the
+// write because a transaction was writing the item, or the other way round.
+func isConflict(err error) bool {
+	var conflict *types.TransactionConflictException
+	if errors.Is(err, errTaskChanged) || errors.As(err, &conflict) {
+		return true
+	}
+	var canceled *types.TransactionCanceledException
+	return errors.As(err, &canceled) && slices.ContainsFunc(canceled.CancellationReasons,
+		func(reason types.CancellationReason) bool { return aws.ToString(reason.Code) == "TransactionConflict" })
 }
 
 // canceledBy reports whether a transaction was canceled by the condition of

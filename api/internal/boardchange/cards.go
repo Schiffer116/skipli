@@ -41,6 +41,9 @@ type sibling struct {
 	Name        string
 	Description string
 	Status      string
+
+	// stored is the item as it was read, for a task found by findTask.
+	stored map[string]types.AttributeValue
 }
 
 // siblings are the cards, or tasks, whose keys start with prefix, in the
@@ -59,6 +62,7 @@ func (s *Store) siblings(ctx context.Context, boardID, prefix string) ([]sibling
 		ExpressionAttributeNames:  expr.Names(),
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
+		ConsistentRead:            aws.Bool(s.consistentReads),
 	})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
@@ -136,7 +140,7 @@ func (s *Store) createCard(ctx context.Context, c Change) error {
 }
 
 func (s *Store) updateCard(ctx context.Context, c Change) error {
-	return s.update(ctx, c.BoardID, cardSK(c.CardID), fields(c), "card not found")
+	return s.update(ctx, c.BoardID, cardSK(c.CardID), fields(c), refuse(http.StatusNotFound, "card not found"))
 }
 
 // fields sets the fields an update changed, and only those.
@@ -151,8 +155,9 @@ func fields(c Change) expression.UpdateBuilder {
 }
 
 // update sets fields of a card or task that must still exist: without the
-// condition, updating a deleted one would bring back a broken one.
-func (s *Store) update(ctx context.Context, boardID, sk string, update expression.UpdateBuilder, missing string) error {
+// condition, updating a deleted one would bring back a broken one. missing is
+// the error when it no longer does.
+func (s *Store) update(ctx context.Context, boardID, sk string, update expression.UpdateBuilder, missing error) error {
 	expr, err := expression.NewBuilder().WithUpdate(update).Build()
 	if err != nil {
 		return err
@@ -167,7 +172,7 @@ func (s *Store) update(ctx context.Context, boardID, sk string, update expressio
 		ConditionExpression:       aws.String("attribute_exists(SK)"),
 	})
 	if isConditionFailed(err) {
-		return refuse(http.StatusNotFound, missing)
+		return missing
 	}
 	return err
 }
@@ -179,7 +184,7 @@ func (s *Store) moveCard(ctx context.Context, c Change) error {
 	}
 	order := place(cards, c.CardID, c.BeforeID, c.AfterID)
 	return s.update(ctx, c.BoardID, cardSK(c.CardID),
-		expression.Set(expression.Name("Order"), expression.Value(order)), "card not found")
+		expression.Set(expression.Name("Order"), expression.Value(order)), refuse(http.StatusNotFound, "card not found"))
 }
 
 // batchSize is DynamoDB's limit on items in one BatchWriteItem.
@@ -189,9 +194,20 @@ const batchSize = 25
 // queue retries the whole delete after that.
 const maxBatchAttempts = 5
 
-// retryDelay is the wait before the first retry of unprocessed items; it
-// doubles with each one, as AWS advises when DynamoDB is throttling.
+// retryDelay is the wait before the first retry of unprocessed items, or of a
+// change that met another; it doubles with each one, as AWS advises when
+// DynamoDB is throttling.
 const retryDelay = 50 * time.Millisecond
+
+// pause waits before retry number attempt, counted from 1.
+func pause(ctx context.Context, attempt int) error {
+	select {
+	case <-time.After(retryDelay << (attempt - 1)):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // deleteCard deletes the card's tasks in batches, then the card. It isn't
 // atomic, which the 100-item transaction limit would make it for small cards
@@ -246,10 +262,8 @@ func (s *Store) deleteTasks(ctx context.Context, boardID string, tasks []map[str
 			return fmt.Errorf("deleting tasks: %d still unprocessed", len(requests))
 		}
 		if attempt > 0 {
-			select {
-			case <-time.After(retryDelay << (attempt - 1)):
-			case <-ctx.Done():
-				return ctx.Err()
+			if err := pause(ctx, attempt); err != nil {
+				return err
 			}
 		}
 		out, err := s.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{

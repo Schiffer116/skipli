@@ -20,13 +20,15 @@ import (
 // task is gone.
 func (s *Store) findTask(ctx context.Context, boardID, cardID, taskID string) (t sibling, ok bool, err error) {
 	out, err := s.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(s.table),
-		Key:       access.Key(boardID, taskSK(cardID, taskID)),
+		TableName:      aws.String(s.table),
+		Key:            access.Key(boardID, taskSK(cardID, taskID)),
+		ConsistentRead: aws.Bool(s.consistentReads),
 	})
 	if err != nil {
 		return sibling{}, false, err
 	}
 	if out.Item != nil {
+		t.stored = out.Item
 		err = attributevalue.UnmarshalMap(out.Item, &t)
 		return t, err == nil, err
 	}
@@ -45,6 +47,7 @@ func (s *Store) findTask(ctx context.Context, boardID, cardID, taskID string) (t
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
 		FilterExpression:          expr.Filter(),
+		ConsistentRead:            aws.Bool(s.consistentReads),
 	})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
@@ -52,6 +55,7 @@ func (s *Store) findTask(ctx context.Context, boardID, cardID, taskID string) (t
 			return sibling{}, false, err
 		}
 		if len(page.Items) > 0 {
+			t.stored = page.Items[0]
 			err = attributevalue.UnmarshalMap(page.Items[0], &t)
 			return t, err == nil, err
 		}
@@ -120,7 +124,29 @@ func (s *Store) updateTask(ctx context.Context, c Change) error {
 	if !ok {
 		return refuse(http.StatusNotFound, "task not found")
 	}
-	return s.update(ctx, c.BoardID, t.SK, fields(c), "task not found")
+	return s.update(ctx, c.BoardID, t.SK, fields(c), errTaskChanged)
+}
+
+// unchanged is the condition that a task found by findTask still has the
+// fields an edit can change as they were read. One it was stored without must
+// still be missing.
+func (t sibling) unchanged() (condition string, names map[string]string, values map[string]types.AttributeValue) {
+	condition = "attribute_exists(SK)"
+	names = map[string]string{}
+	for _, field := range []string{"Name", "Description", "Status"} {
+		names["#"+field] = field
+		value, ok := t.stored[field]
+		if !ok {
+			condition += " AND attribute_not_exists(#" + field + ")"
+			continue
+		}
+		condition += " AND #" + field + " = :" + field
+		if values == nil { // DynamoDB refuses an empty map
+			values = map[string]types.AttributeValue{}
+		}
+		values[":"+field] = value
+	}
+	return condition, names, values
 }
 
 // moveTask places a task among the tasks of a card, its own or another,
@@ -144,20 +170,24 @@ func (s *Store) moveTask(ctx context.Context, c Change) error {
 		// so the delete and put below can't be used when the key (which
 		// embeds the card) isn't changing.
 		return s.update(ctx, c.BoardID, t.SK,
-			expression.Set(expression.Name("Order"), expression.Value(order)), "task not found")
+			expression.Set(expression.Name("Order"), expression.Value(order)), errTaskChanged)
 	}
 
 	// Another card: the key embeds the card, so moving means delete + put,
 	// in one transaction so a task is never dropped if the second step
-	// fails. Both the task and the card it goes to must still be there, or
-	// the move would bring back a deleted task or leave it in a deleted card.
+	// fails. The put writes a copy of what was read, so the task must still be
+	// as it was, or the move would undo a teammate's edit or bring back a
+	// deleted task. The card it goes to must still be there too.
+	unchanged, names, values := t.unchanged()
 	_, err = s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
 			{
 				Delete: &types.Delete{
-					TableName:           aws.String(s.table),
-					Key:                 access.Key(c.BoardID, t.SK),
-					ConditionExpression: aws.String("attribute_exists(SK)"),
+					TableName:                 aws.String(s.table),
+					Key:                       access.Key(c.BoardID, t.SK),
+					ConditionExpression:       aws.String(unchanged),
+					ExpressionAttributeNames:  names,
+					ExpressionAttributeValues: values,
 				},
 			},
 			{
@@ -185,7 +215,7 @@ func (s *Store) moveTask(ctx context.Context, c Change) error {
 		},
 	})
 	if canceledBy(err, 0) {
-		return refuse(http.StatusNotFound, "task not found")
+		return errTaskChanged
 	}
 	if canceledBy(err, 1) {
 		return refuse(http.StatusNotFound, "card not found")
@@ -200,10 +230,16 @@ func (s *Store) deleteTask(ctx context.Context, c Change) error {
 	if err != nil || !ok {
 		return err
 	}
+	// Without the condition, deleting a task a teammate has just moved to
+	// another card would delete nothing and still succeed.
 	_, err = s.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: aws.String(s.table),
-		Key:       access.Key(c.BoardID, t.SK),
+		TableName:           aws.String(s.table),
+		Key:                 access.Key(c.BoardID, t.SK),
+		ConditionExpression: aws.String("attribute_exists(SK)"),
 	})
+	if isConditionFailed(err) {
+		return errTaskChanged
+	}
 	return err
 }
 
