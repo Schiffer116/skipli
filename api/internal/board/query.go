@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
@@ -21,37 +22,35 @@ type storedItem struct {
 	Order                                                           float64
 }
 
-// queryPage is what is read of a Query's answer.
-type queryPage struct {
-	items []storedItem
-	// lastKey is where the next page continues, or nil after the last one.
-	lastKey map[string]types.AttributeValue
-}
-
-func decodePage(answer string) (page queryPage, err error) {
+// decodePage calls each with every item of a Query's answer. lastKey is where
+// the next page continues, or nil after the last one.
+func decodePage(answer string, each func(storedItem)) (lastKey map[string]types.AttributeValue, err error) {
 	s := scanner{text: answer}
 	s.object(func(name string) {
 		switch name {
 		case "Items":
 			s.list('[', ']', func() {
-				page.items = append(page.items, storedItem{})
-				if err := s.item(&page.items[len(page.items)-1]); err != nil {
+				item, err := s.item()
+				if err != nil {
 					s.fail()
+				}
+				if s.err == nil {
+					each(item)
 				}
 			})
 		case "LastEvaluatedKey":
-			page.lastKey = map[string]types.AttributeValue{}
+			lastKey = map[string]types.AttributeValue{}
 			s.object(func(name string) {
-				page.lastKey[name] = &types.AttributeValueMemberS{Value: s.attribute("S")}
+				lastKey[name] = &types.AttributeValueMemberS{Value: s.attribute("S")}
 			})
 		default:
 			s.skip()
 		}
 	})
-	return page, s.err
+	return lastKey, s.err
 }
 
-func (s *scanner) item(item *storedItem) (err error) {
+func (s *scanner) item() (item storedItem, err error) {
 	s.object(func(name string) {
 		switch name {
 		case "SK":
@@ -80,7 +79,7 @@ func (s *scanner) item(item *storedItem) (err error) {
 			s.skip()
 		}
 	})
-	return err
+	return item, err
 }
 
 // itemDecoder takes the place of the SDK's decoder for one Query. The SDK
@@ -88,8 +87,8 @@ func (s *scanner) item(item *storedItem) (err error) {
 // have to be turned into structs. That was the largest part of the processor
 // time of opening a board; this decodes the items once.
 type itemDecoder struct {
-	sdk   middleware.DeserializeMiddleware
-	items []storedItem // of the latest page
+	sdk  middleware.DeserializeMiddleware
+	each func(storedItem) // called once with every item, in key order
 }
 
 const sdkDecoder = "OperationDeserializer"
@@ -103,6 +102,8 @@ func (d *itemDecoder) use(o *dynamodb.Options) {
 }
 
 func (d *itemDecoder) ID() string { return sdkDecoder }
+
+var copyBuffers = sync.Pool{New: func() any { return new([16 << 10]byte) }}
 
 func (d *itemDecoder) HandleDeserialize(ctx context.Context, in middleware.DeserializeInput, next middleware.DeserializeHandler) (middleware.DeserializeOutput, middleware.Metadata, error) {
 	out, metadata, err := next.HandleDeserialize(ctx, in)
@@ -121,16 +122,17 @@ func (d *itemDecoder) HandleDeserialize(ctx context.Context, in middleware.Deser
 
 	var answer strings.Builder
 	answer.Grow(int(max(0, response.ContentLength)))
-	if _, err = io.Copy(&answer, response.Body); err != nil {
+	buffer := copyBuffers.Get().(*[16 << 10]byte)
+	defer copyBuffers.Put(buffer)
+	if _, err = io.CopyBuffer(&answer, response.Body, buffer[:]); err != nil {
 		return out, metadata, &smithy.DeserializationError{Err: fmt.Errorf("failed to read response body, %w", err)}
 	}
-	page, err := decodePage(answer.String())
+	lastKey, err := decodePage(answer.String(), d.each)
 	if err != nil {
 		return out, metadata, &smithy.DeserializationError{Err: fmt.Errorf("failed to decode response body, %w", err)}
 	}
-	d.items = page.items
 	// The paginator continues from the key.
-	out.Result = &dynamodb.QueryOutput{LastEvaluatedKey: page.lastKey}
+	out.Result = &dynamodb.QueryOutput{LastEvaluatedKey: lastKey}
 	return out, metadata, nil
 }
 

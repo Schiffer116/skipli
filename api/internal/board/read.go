@@ -65,25 +65,29 @@ func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole
 	exists, member := false, false
 	var users []auth.User
 	cards := []Card{}
-	var tasks []Task
-	var page itemDecoder
-	for pages.HasMorePages() {
-		if _, err := pages.NextPage(ctx, page.use); err != nil {
-			return Whole{}, 0, err
-		}
-		for _, item := range page.items {
-			switch sk := item.SK; {
-			case sk == "META":
-				exists = true
-				whole.ID, whole.Owner, whole.Name, whole.Description = item.ID, item.Owner, item.Name, item.Description
-			case strings.HasPrefix(sk, "MEMBER#"):
-				users = append(users, auth.User{ID: item.Member, Email: item.Email})
-				member = member || sk == "MEMBER#"+userID
-			case strings.HasPrefix(sk, "CARD#"):
-				cards = append(cards, Card{ID: item.ID, Name: item.Name, Description: item.Description, Tasks: []Task{}, Order: item.Order})
-			case strings.HasPrefix(sk, "TASK#"):
-				tasks = append(tasks, Task{ID: item.ID, CardID: item.CardID, Name: item.Name, Description: item.Description, Status: item.Status, Order: item.Order})
+	at := map[string]int{} // a card's place in cards, by its id
+	decoder := itemDecoder{each: func(item storedItem) {
+		switch sk := item.SK; {
+		case sk == "META":
+			exists = true
+			whole.ID, whole.Owner, whole.Name, whole.Description = item.ID, item.Owner, item.Name, item.Description
+		case strings.HasPrefix(sk, "MEMBER#"):
+			users = append(users, auth.User{ID: item.Member, Email: item.Email})
+			member = member || sk == "MEMBER#"+userID
+		case strings.HasPrefix(sk, "CARD#"):
+			at[item.ID] = len(cards)
+			cards = append(cards, Card{ID: item.ID, Name: item.Name, Description: item.Description, Tasks: []Task{}, Order: item.Order})
+		case strings.HasPrefix(sk, "TASK#"):
+			// Every card comes before the first task, in key order. A task
+			// whose card is gone isn't shown.
+			if i, ok := at[item.CardID]; ok {
+				cards[i].Tasks = append(cards[i].Tasks, Task{ID: item.ID, CardID: item.CardID, Name: item.Name, Description: item.Description, Status: item.Status, Order: item.Order})
 			}
+		}
+	}}
+	for pages.HasMorePages() {
+		if _, err := pages.NextPage(ctx, decoder.use); err != nil {
+			return Whole{}, 0, err
 		}
 		// Members come before the board item, in key order, so by now the
 		// caller's would have been seen. The rest is only read for a member.
@@ -98,15 +102,8 @@ func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole
 	// Items come back in key order, so a stable sort keeps ties in a fixed
 	// order too.
 	slices.SortStableFunc(cards, func(a, b Card) int { return cmp.Compare(a.Order, b.Order) })
-	slices.SortStableFunc(tasks, func(a, b Task) int { return cmp.Compare(a.Order, b.Order) })
-	at := map[string]int{}
-	for i, card := range cards {
-		at[card.ID] = i
-	}
-	for _, task := range tasks {
-		if i, ok := at[task.CardID]; ok {
-			cards[i].Tasks = append(cards[i].Tasks, task)
-		}
+	for _, card := range cards {
+		slices.SortStableFunc(card.Tasks, func(a, b Task) int { return cmp.Compare(a.Order, b.Order) })
 	}
 	whole.Cards = cards
 

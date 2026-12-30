@@ -26,8 +26,8 @@ func FuzzDecodePage(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
-		page, err := decodePage(text)
-		got, lastKey := page.items, page.lastKey
+		var got []storedItem
+		lastKey, err := decodePage(text, func(item storedItem) { got = append(got, item) })
 
 		if !utf8.ValidString(text) || !json.Valid([]byte(text)) {
 			return

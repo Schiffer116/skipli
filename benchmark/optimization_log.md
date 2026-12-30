@@ -123,3 +123,46 @@ half the time for a board's answer (43 -> 22 us by itself) and makes it 5%
 smaller. 618 -> 566 us (-8%), 1,527 -> 1,660 requests/s (+9%), p99 76 -> 72 ms.
 It is one more dependency, for one import; it does not depend on the changes
 before it.
+
+## Kept: decode a board straight into its cards
+
+Opening a board filled a 32 KB copy buffer, a list of items and a list of tasks,
+all thrown away, and sorted all tasks together. Now each item goes to its card
+as it is decoded, each card's tasks are sorted by themselves, and the copy
+buffer is reused. 552 -> 523 us (-5%), 1,708 -> 1,798 requests/s (+5%), medians
+of 12; an open by itself 286 -> 242 us with 133 KB allocated instead of 199 KB. Depends on
+decoding a board's items in one pass.
+
+## Not kept: read a single profile with GetItem
+
+A board with one member, and the profile page, need one profile, for which
+GetItem is a simpler call than BatchGetItem: 437 -> 428 us (-2%, p=0.03),
+requests/s within the noise (p=0.09). Boards with several members would gain
+nothing.
+
+## Not kept: read plain attribute values without the general scanner
+
+A shortcut for `{"S":"..."}` without escapes: an open by itself -5%, the server
+436 -> 422 us (-3.2%) and requests/s +3.2% (p=0.02). That is at the edge of the
+noise, for a second way to read the same text.
+
+## Running total
+
+All of the kept changes above against the start: 1,741 -> 531 us (-69%), 552 ->
+1,770 requests/s (3.2 times), p99 171 -> 70 ms, 34 -> 111 MB of memory, 3.03 ->
+2.56 read units per request, write units unchanged at 0.19. Medians of 7, with
+other programs running on the other cores.
+
+## Proposed, not built: DynamoDB calls without the SDK's request pipeline
+
+A prototype builds, signs and sends the workload's four kinds of call itself,
+through the SDK's own HTTP client and credentials, and leaves every call that
+does not succeed at once to the SDK. 435 -> 289 us (-34%), with tokens remembered as well.
+Its signatures equal the SDK's in a test.
+
+## Proposed, not built: remember members' names
+
+Opening a board reads its members' names each time. Without that read: 440 ->
+342 us (-22%) and 2.56 -> 2.18 read units; on top of the prototype above, 286
+-> 251 us (-12%). These are upper limits, as they never read a name, and were also
+measured with tokens remembered.
