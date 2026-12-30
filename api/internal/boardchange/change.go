@@ -238,5 +238,5 @@ func isConflict(err error) bool {
 func canceledBy(err error, i int) bool {
 	var canceled *types.TransactionCanceledException
 	return errors.As(err, &canceled) && i < len(canceled.CancellationReasons) &&
-		canceled.CancellationReasons[i].Code != nil && *canceled.CancellationReasons[i].Code == "ConditionalCheckFailed"
+		aws.ToString(canceled.CancellationReasons[i].Code) == "ConditionalCheckFailed"
 }

@@ -69,12 +69,12 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	}
 	h.rooms[boardID][conn] = person
 	h.mu.Unlock()
-	h.send(ctx, boardID, presence(h.Present(ctx, boardID)), "")
+	h.sendPresence(ctx, boardID, "")
 	defer func() {
 		h.mu.Lock()
 		delete(h.rooms[boardID], conn)
 		h.mu.Unlock()
-		h.send(context.WithoutCancel(ctx), boardID, presence(h.Present(context.WithoutCancel(ctx), boardID)), "")
+		h.sendPresence(context.WithoutCancel(ctx), boardID, "")
 	}()
 
 	// API Gateway closes a connection that's idle or at the end of its
@@ -109,11 +109,7 @@ func (h *Handler) broadcastLocal(ctx context.Context, boardID string, data []byt
 
 	var wg sync.WaitGroup
 	for _, peer := range peers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			peer.Write(ctx, websocket.MessageText, data)
-		}()
+		wg.Go(func() { peer.Write(ctx, websocket.MessageText, data) })
 	}
 	wg.Wait()
 }

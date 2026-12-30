@@ -2,12 +2,10 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -27,24 +25,16 @@ func listFiles(e *env, dir string) error {
 		for _, f := range found {
 			out = append(out, f.Board)
 		}
-		data, err := json.Marshal(out)
-		if err != nil {
-			return err
-		}
-		e.raw(data)
-		return nil
+		return e.printJSON(out)
 	}
 	for _, f := range found {
-		done, all := 0, 0
-		for _, c := range f.Board.Cards {
-			for _, t := range c.Tasks {
-				all++
-				if t.Status == "done" {
-					done++
-				}
+		tasks, done := allTasks(f.Board), 0
+		for _, t := range tasks {
+			if t.Status == "done" {
+				done++
 			}
 		}
-		fmt.Fprintf(e.Stdout, "board %s %s %d/%d done file %s\n", f.Board.ID, strconv.Quote(f.Board.Name), done, all, f.Path)
+		fmt.Fprintf(e.Stdout, "board %s %s %d/%d done file %s\n", f.Board.ID, strconv.Quote(f.Board.Name), done, len(tasks), f.Path)
 	}
 	return nil
 }
@@ -80,45 +70,47 @@ func runImport(ctx context.Context, e *env, a *args) error {
 	// The board keeps the file's id when it is free, so references to it
 	// survive a trip server to file to server; otherwise it gets a new one.
 	id := b.ID
-	_, err = e.client.call(ctx, "POST", "/api/boards", board.CreateRequest{ID: id, Name: b.Name, Description: b.Description}, nil)
+	create := func() error {
+		_, err := e.client.call(ctx, "POST", "/api/boards", board.CreateRequest{ID: id, Name: b.Name, Description: b.Description}, nil)
+		return err
+	}
+	err = create()
 	var api *apiError
 	if errors.As(err, &api) && api.Status == http.StatusConflict {
 		id = uuid.NewString()
-		_, err = e.client.call(ctx, "POST", "/api/boards", board.CreateRequest{ID: id, Name: b.Name, Description: b.Description}, nil)
+		err = create()
 	}
 	if err != nil {
 		return err
 	}
-	changes := func() []boardchange.Change {
-		var all []boardchange.Change
-		now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-		for _, c := range b.Cards {
-			all = append(all, boardchange.Change{Type: boardchange.CreateCard, BoardID: id, CardID: c.ID, Name: new(c.Name), CreatedAt: now})
-			if c.Description != "" {
-				all = append(all, boardchange.Change{Type: boardchange.UpdateCard, BoardID: id, CardID: c.ID, Description: new(c.Description)})
-			}
-			for _, t := range c.Tasks {
-				all = append(all, boardchange.Change{Type: boardchange.CreateTask, BoardID: id, CardID: c.ID, TaskID: t.ID, Name: new(t.Name)})
-				if t.Description != "" || t.Status != "pending" {
-					all = append(all, boardchange.Change{Type: boardchange.UpdateTask, BoardID: id, CardID: c.ID, TaskID: t.ID, Description: new(t.Description), Status: new(t.Status)})
-				}
-			}
-		}
-		return all
-	}()
+	changes := contents(id, b)
 	for i, c := range changes {
 		if _, err := e.client.call(ctx, "POST", "/api/boards/"+id+"/changes", c, changeHeader(uuid.NewString())); err != nil {
 			return fmt.Errorf("import stopped at change %d of %d, leaving board %s partly filled: %w", i+1, len(changes), id, err)
 		}
 	}
 	if e.json {
-		data, err := json.Marshal(board.Board{ID: id, Name: b.Name, Description: b.Description})
-		if err != nil {
-			return err
-		}
-		e.raw(data)
-		return nil
+		return e.printJSON(board.Board{ID: id, Name: b.Name, Description: b.Description})
 	}
 	fmt.Fprintf(e.Stdout, "board %s %s\n", id, strconv.Quote(b.Name))
 	return nil
+}
+
+// contents are the changes that make the cards and tasks of b on board id.
+func contents(id string, b board.Whole) []boardchange.Change {
+	var all []boardchange.Change
+	now := creationTime()
+	for _, c := range b.Cards {
+		all = append(all, boardchange.Change{Type: boardchange.CreateCard, BoardID: id, CardID: c.ID, Name: new(c.Name), CreatedAt: now})
+		if c.Description != "" {
+			all = append(all, boardchange.Change{Type: boardchange.UpdateCard, BoardID: id, CardID: c.ID, Description: new(c.Description)})
+		}
+		for _, t := range c.Tasks {
+			all = append(all, boardchange.Change{Type: boardchange.CreateTask, BoardID: id, CardID: c.ID, TaskID: t.ID, Name: new(t.Name)})
+			if t.Description != "" || t.Status != "pending" {
+				all = append(all, boardchange.Change{Type: boardchange.UpdateTask, BoardID: id, CardID: c.ID, TaskID: t.ID, Description: new(t.Description), Status: new(t.Status)})
+			}
+		}
+	}
+	return all
 }

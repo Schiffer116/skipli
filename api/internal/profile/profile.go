@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
 )
 
@@ -27,10 +28,7 @@ func NewStore(db *dynamodb.Client, table string) *Store {
 }
 
 func key(userID string) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{
-		"PK": &types.AttributeValueMemberS{Value: "USER#" + userID},
-		"SK": &types.AttributeValueMemberS{Value: "PROFILE"},
-	}
+	return access.Key("USER#"+userID, "PROFILE")
 }
 
 func DefaultName(email string) string {

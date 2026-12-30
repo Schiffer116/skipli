@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/board"
 	"github.com/Schiffer116/skipli/api/internal/boardchange"
 	"github.com/Schiffer116/skipli/api/internal/boardfile"
+	"github.com/Schiffer116/skipli/api/internal/clientid"
 )
 
 func findCommand(name string) *command {
@@ -242,6 +244,15 @@ func (e *env) raw(data []byte) {
 	fmt.Fprintln(e.Stdout, strings.TrimSpace(string(data)))
 }
 
+func (e *env) printJSON(value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	e.raw(data)
+	return nil
+}
+
 func runBoards(ctx context.Context, e *env, a *args) error {
 	if len(a.pos) > 0 {
 		return listFiles(e, a.pos[0])
@@ -272,7 +283,7 @@ func (e *env) boardID(ctx context.Context, ref string) (string, error) {
 		e.files[b.ID] = ref
 		return b.ID, nil
 	}
-	if isUUID(ref) {
+	if clientid.Valid(ref) {
 		return ref, nil
 	}
 	var list board.ListResponse
@@ -360,19 +371,20 @@ func (e *env) send(ctx context.Context, c boardchange.Change) error {
 		return err
 	}
 	if e.json {
-		data, err := json.Marshal(c)
-		if err != nil {
-			return err
-		}
-		e.raw(data)
+		return e.printJSON(c)
 	}
 	return nil
 }
 
-func (e *env) ok() {
+// sendAndConfirm is send for a change that makes nothing to print.
+func (e *env) sendAndConfirm(ctx context.Context, c boardchange.Change) error {
+	if err := e.send(ctx, c); err != nil {
+		return err
+	}
 	if !e.json {
 		fmt.Fprintln(e.Stdout, "ok")
 	}
+	return nil
 }
 
 func cardIDs(b board.Whole) []string {
@@ -383,39 +395,62 @@ func cardIDs(b board.Whole) []string {
 	return ids
 }
 
-func (e *env) card(b board.Whole, ref string) (board.Card, error) {
+func findCard(b board.Whole, ref string) (board.Card, error) {
 	id, err := pick("card", ref, cardIDs(b))
 	if err != nil {
 		return board.Card{}, err
 	}
-	for _, c := range b.Cards {
-		if c.ID == id {
-			return c, nil
-		}
-	}
-	panic("unreachable")
+	i := slices.IndexFunc(b.Cards, func(c board.Card) bool { return c.ID == id })
+	return b.Cards[i], nil
 }
 
-// task finds a task on any card of the board.
-func (e *env) task(b board.Whole, ref string) (board.Task, error) {
-	var ids []string
+// allTasks are the tasks of every card of the board, in order.
+func allTasks(b board.Whole) []board.Task {
+	var tasks []board.Task
 	for _, c := range b.Cards {
-		for _, t := range c.Tasks {
-			ids = append(ids, t.ID)
-		}
+		tasks = append(tasks, c.Tasks...)
+	}
+	return tasks
+}
+
+func findTask(b board.Whole, ref string) (board.Task, error) {
+	tasks := allTasks(b)
+	var ids []string
+	for _, t := range tasks {
+		ids = append(ids, t.ID)
 	}
 	id, err := pick("task", ref, ids)
 	if err != nil {
 		return board.Task{}, err
 	}
-	for _, c := range b.Cards {
-		for _, t := range c.Tasks {
-			if t.ID == id {
-				return t, nil
-			}
-		}
+	i := slices.IndexFunc(tasks, func(t board.Task) bool { return t.ID == id })
+	return tasks[i], nil
+}
+
+// boardAndCard reads the board and finds the card that a command's first two
+// arguments name.
+func (e *env) boardAndCard(ctx context.Context, a *args) (board.Whole, board.Card, error) {
+	b, _, err := e.readBoard(ctx, a.pos[0])
+	if err != nil {
+		return board.Whole{}, board.Card{}, err
 	}
-	panic("unreachable")
+	card, err := findCard(b, a.pos[1])
+	return b, card, err
+}
+
+// boardAndTask is boardAndCard for a command that names a task.
+func (e *env) boardAndTask(ctx context.Context, a *args) (board.Whole, board.Task, error) {
+	b, _, err := e.readBoard(ctx, a.pos[0])
+	if err != nil {
+		return board.Whole{}, board.Task{}, err
+	}
+	task, err := findTask(b, a.pos[1])
+	return b, task, err
+}
+
+// creationTime is now, written as the app writes it.
+func creationTime() string {
+	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
 func runAddCard(ctx context.Context, e *env, a *args) error {
@@ -425,7 +460,7 @@ func runAddCard(ctx context.Context, e *env, a *args) error {
 	}
 	c := boardchange.Change{
 		Type: boardchange.CreateCard, BoardID: id, CardID: uuid.NewString(), Name: new(a.pos[1]),
-		CreatedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		CreatedAt: creationTime(),
 	}
 	if err := e.send(ctx, c); err != nil {
 		return err
@@ -440,34 +475,18 @@ func runEditCard(ctx context.Context, e *env, a *args) error {
 	if !a.set("name") && !a.set("description") {
 		return usageError{"edit-card: give --name or --description"}
 	}
-	b, _, err := e.readBoard(ctx, a.pos[0])
+	b, card, err := e.boardAndCard(ctx, a)
 	if err != nil {
 		return err
 	}
-	card, err := e.card(b, a.pos[1])
-	if err != nil {
-		return err
-	}
-	c := boardchange.Change{Type: boardchange.UpdateCard, BoardID: b.ID, CardID: card.ID}
-	if a.set("name") {
-		c.Name = new(a.str("name"))
-	}
-	if a.set("description") {
-		c.Description = new(a.str("description"))
-	}
-	if err := e.send(ctx, c); err != nil {
-		return err
-	}
-	e.ok()
-	return nil
+	return e.sendAndConfirm(ctx, boardchange.Change{
+		Type: boardchange.UpdateCard, BoardID: b.ID, CardID: card.ID,
+		Name: a.optional("name"), Description: a.optional("description"),
+	})
 }
 
 func runMoveCard(ctx context.Context, e *env, a *args) error {
-	b, _, err := e.readBoard(ctx, a.pos[0])
-	if err != nil {
-		return err
-	}
-	card, err := e.card(b, a.pos[1])
+	b, card, err := e.boardAndCard(ctx, a)
 	if err != nil {
 		return err
 	}
@@ -481,35 +500,19 @@ func runMoveCard(ctx context.Context, e *env, a *args) error {
 	if err != nil {
 		return err
 	}
-	if err := e.send(ctx, boardchange.Change{Type: boardchange.MoveCard, BoardID: b.ID, CardID: card.ID, BeforeID: before, AfterID: after}); err != nil {
-		return err
-	}
-	e.ok()
-	return nil
+	return e.sendAndConfirm(ctx, boardchange.Change{Type: boardchange.MoveCard, BoardID: b.ID, CardID: card.ID, BeforeID: before, AfterID: after})
 }
 
 func runDeleteCard(ctx context.Context, e *env, a *args) error {
-	b, _, err := e.readBoard(ctx, a.pos[0])
+	b, card, err := e.boardAndCard(ctx, a)
 	if err != nil {
 		return err
 	}
-	card, err := e.card(b, a.pos[1])
-	if err != nil {
-		return err
-	}
-	if err := e.send(ctx, boardchange.Change{Type: boardchange.DeleteCard, BoardID: b.ID, CardID: card.ID}); err != nil {
-		return err
-	}
-	e.ok()
-	return nil
+	return e.sendAndConfirm(ctx, boardchange.Change{Type: boardchange.DeleteCard, BoardID: b.ID, CardID: card.ID})
 }
 
 func runAddTask(ctx context.Context, e *env, a *args) error {
-	b, _, err := e.readBoard(ctx, a.pos[0])
-	if err != nil {
-		return err
-	}
-	card, err := e.card(b, a.pos[1])
+	b, card, err := e.boardAndCard(ctx, a)
 	if err != nil {
 		return err
 	}
@@ -530,45 +533,24 @@ func runEditTask(ctx context.Context, e *env, a *args) error {
 	if a.set("status") && a.str("status") != "pending" && a.str("status") != "done" {
 		return usageError{"edit-task: --status is pending or done"}
 	}
-	b, _, err := e.readBoard(ctx, a.pos[0])
+	b, task, err := e.boardAndTask(ctx, a)
 	if err != nil {
 		return err
 	}
-	task, err := e.task(b, a.pos[1])
-	if err != nil {
-		return err
-	}
-	c := boardchange.Change{
+	return e.sendAndConfirm(ctx, boardchange.Change{
 		Type: boardchange.UpdateTask, BoardID: b.ID, CardID: task.CardID, TaskID: task.ID,
-	}
-	if a.set("name") {
-		c.Name = new(a.str("name"))
-	}
-	if a.set("description") {
-		c.Description = new(a.str("description"))
-	}
-	if a.set("status") {
-		c.Status = new(a.str("status"))
-	}
-	if err := e.send(ctx, c); err != nil {
-		return err
-	}
-	e.ok()
-	return nil
+		Name: a.optional("name"), Description: a.optional("description"), Status: a.optional("status"),
+	})
 }
 
 func runMoveTask(ctx context.Context, e *env, a *args) error {
-	b, _, err := e.readBoard(ctx, a.pos[0])
-	if err != nil {
-		return err
-	}
-	task, err := e.task(b, a.pos[1])
+	b, task, err := e.boardAndTask(ctx, a)
 	if err != nil {
 		return err
 	}
 	target := task.CardID
 	if a.set("card") {
-		card, err := e.card(b, a.str("card"))
+		card, err := findCard(b, a.str("card"))
 		if err != nil {
 			return err
 		}
@@ -589,30 +571,18 @@ func runMoveTask(ctx context.Context, e *env, a *args) error {
 	if err != nil {
 		return err
 	}
-	if err := e.send(ctx, boardchange.Change{
+	return e.sendAndConfirm(ctx, boardchange.Change{
 		Type: boardchange.MoveTask, BoardID: b.ID, CardID: task.CardID, TaskID: task.ID,
 		NewCardID: target, BeforeID: before, AfterID: after,
-	}); err != nil {
-		return err
-	}
-	e.ok()
-	return nil
+	})
 }
 
 func runDeleteTask(ctx context.Context, e *env, a *args) error {
-	b, _, err := e.readBoard(ctx, a.pos[0])
+	b, task, err := e.boardAndTask(ctx, a)
 	if err != nil {
 		return err
 	}
-	task, err := e.task(b, a.pos[1])
-	if err != nil {
-		return err
-	}
-	if err := e.send(ctx, boardchange.Change{Type: boardchange.DeleteTask, BoardID: b.ID, CardID: task.CardID, TaskID: task.ID}); err != nil {
-		return err
-	}
-	e.ok()
-	return nil
+	return e.sendAndConfirm(ctx, boardchange.Change{Type: boardchange.DeleteTask, BoardID: b.ID, CardID: task.CardID, TaskID: task.ID})
 }
 
 func runCleanUp(ctx context.Context, e *env, a *args) error {
@@ -621,11 +591,9 @@ func runCleanUp(ctx context.Context, e *env, a *args) error {
 		return err
 	}
 	done := []string{}
-	for _, card := range b.Cards {
-		for _, t := range card.Tasks {
-			if t.Status == "done" {
-				done = append(done, t.ID)
-			}
+	for _, t := range allTasks(b) {
+		if t.Status == "done" {
+			done = append(done, t.ID)
 		}
 	}
 	if err := e.send(ctx, boardchange.Change{Type: boardchange.CleanUp, BoardID: b.ID, TaskIDs: done}); err != nil {

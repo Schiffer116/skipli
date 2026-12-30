@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -67,6 +68,14 @@ func (a *args) set(name string) bool {
 	set := false
 	a.fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
 	return set
+}
+
+// optional is the flag's value, or nil when it was not given.
+func (a *args) optional(name string) *string {
+	if !a.set(name) {
+		return nil
+	}
+	return new(a.str(name))
 }
 
 // Run runs one skipli-cli command and returns its exit status.
@@ -144,7 +153,7 @@ func run(ctx context.Context, o Options) error {
 		return usageError{fmt.Sprintf("usage: %s", usageLine(cmd))}
 	}
 
-	base, envKey, err := baseURLFor(*envName, firstNonEmpty(*baseURL, o.Getenv("SKIPLI_URL")))
+	base, envKey, err := baseURLFor(*envName, cmp.Or(*baseURL, o.Getenv("SKIPLI_URL")))
 	if err != nil {
 		return usageError{err.Error()}
 	}
@@ -156,15 +165,6 @@ func run(ctx context.Context, o Options) error {
 	}
 	e.client = &client{base: base, http: o.HTTPClient, path: path, sess: sess}
 	return cmd.run(ctx, e, &args{pos: pos, fs: fs})
-}
-
-func firstNonEmpty(ss ...string) string {
-	for _, s := range ss {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
 }
 
 // baseURLFor picks the API: a URL override, else the Environment (Production

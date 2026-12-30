@@ -24,7 +24,7 @@ func cardSK(cardID string) string {
 }
 
 func taskSK(cardID, taskID string) string {
-	return "TASK#" + cardID + "#" + taskID
+	return taskPrefix(cardID) + taskID
 }
 
 func taskPrefix(cardID string) string {
@@ -214,29 +214,13 @@ func pause(ctx context.Context, attempt int) error {
 // only: a crash midway leaves a card with some tasks gone, and the retry
 // finishes the job. A card that is already gone counts as deleted.
 func (s *Store) deleteCard(ctx context.Context, c Change) error {
-	keyEx := expression.Key("PK").Equal(expression.Value(c.BoardID)).
-		And(expression.Key("SK").BeginsWith(taskPrefix(c.CardID)))
-	expr, err := expression.NewBuilder().WithKeyCondition(keyEx).Build()
+	tasks, err := s.siblings(ctx, c.BoardID, taskPrefix(c.CardID))
 	if err != nil {
 		return err
 	}
-
-	pages := dynamodb.NewQueryPaginator(s.db, &dynamodb.QueryInput{
-		TableName:                 aws.String(s.table),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
-		KeyConditionExpression:    expr.KeyCondition(),
-		ProjectionExpression:      aws.String("SK"),
-	})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
+	for batch := range slices.Chunk(tasks, batchSize) {
+		if err := s.deleteTasks(ctx, c.BoardID, batch); err != nil {
 			return err
-		}
-		for batch := range slices.Chunk(page.Items, batchSize) {
-			if err := s.deleteTasks(ctx, c.BoardID, batch); err != nil {
-				return err
-			}
 		}
 	}
 
@@ -247,13 +231,13 @@ func (s *Store) deleteCard(ctx context.Context, c Change) error {
 	return err
 }
 
-// deleteTasks deletes the tasks whose keys are given, trying again for those
-// DynamoDB leaves unprocessed.
-func (s *Store) deleteTasks(ctx context.Context, boardID string, tasks []map[string]types.AttributeValue) error {
+// deleteTasks deletes up to batchSize tasks, trying again for those DynamoDB
+// leaves unprocessed.
+func (s *Store) deleteTasks(ctx context.Context, boardID string, tasks []sibling) error {
 	requests := make([]types.WriteRequest, 0, len(tasks))
 	for _, task := range tasks {
 		requests = append(requests, types.WriteRequest{DeleteRequest: &types.DeleteRequest{
-			Key: map[string]types.AttributeValue{"PK": &types.AttributeValueMemberS{Value: boardID}, "SK": task["SK"]},
+			Key: access.Key(boardID, task.SK),
 		}})
 	}
 

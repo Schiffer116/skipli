@@ -16,9 +16,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/google/uuid"
-
 	"github.com/Schiffer116/skipli/api/internal/board"
+	"github.com/Schiffer116/skipli/api/internal/clientid"
 )
 
 const Format = "skipli-board/1"
@@ -91,7 +90,7 @@ func Decode(data []byte) (board.Whole, error) {
 
 	seen := map[string]bool{}
 	check := func(kind, id string) error {
-		if parsed, err := uuid.Parse(id); err != nil || parsed.String() != id {
+		if !clientid.Valid(id) {
 			return fmt.Errorf("%s id %q is not a lowercase UUID", kind, id)
 		}
 		if seen[id] {

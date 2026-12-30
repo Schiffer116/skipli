@@ -303,7 +303,7 @@ func TestPresenceListsEachPersonOnce(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("present %v, want %v", got, want)
 	}
-	if got := f.handler.Present(context.Background(), "b2"); len(got) != 0 {
+	if got := f.handler.Present(context.Background(), "b2"); got == nil || len(got) != 0 {
 		t.Errorf("another board's connection without a person listed: %v", got)
 	}
 }

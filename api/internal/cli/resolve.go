@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/google/uuid"
 )
 
 // pick finds the id that ref names among ids: an exact match, or the one id
@@ -30,11 +28,6 @@ func pick(kind, ref string, ids []string) (string, error) {
 		return matches[0], nil
 	}
 	return "", fmt.Errorf("ambiguous %s id %q, it matches %s", kind, ref, strings.Join(matches, ", "))
-}
-
-func isUUID(s string) bool {
-	id, err := uuid.Parse(s)
-	return err == nil && id.String() == s
 }
 
 // place turns --before and --after (the id the item goes right before, or

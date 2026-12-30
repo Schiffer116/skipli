@@ -262,7 +262,7 @@ func (s *Store) cleanUp(ctx context.Context, c Change) error {
 	}
 
 	for len(deletes) > 0 {
-		batch := deletes[:min(25, len(deletes))]
+		batch := deletes[:min(batchSize, len(deletes))]
 		deletes = deletes[len(batch):]
 
 		out, err := s.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
