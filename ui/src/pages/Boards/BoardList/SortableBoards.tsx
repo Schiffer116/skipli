@@ -5,26 +5,22 @@ import {
   closestCenter,
   DndContext,
   DragOverlay,
-  useSensor,
-  useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
 import {
-  arrayMove,
   rectSortingStrategy,
   SortableContext,
-  sortableKeyboardCoordinates,
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import UnsentMark from "@/components/UnsentMark";
+import useDragSensors from "@/hooks/useDragSensors";
 import { make, usePending } from "@/offline/pending";
 import { ago } from "@/offline/time";
 import { useListItemOpacity } from "@/utils/dropPreview";
-import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
-import { OwnMouseSensor, OwnTouchSensor } from "@/utils/pointerSensors";
+import { moveItem } from "@/utils/moveItem";
 
 import type { Board } from "./BoardList";
 import EditBoardDialog from "../EditBoardDialog";
@@ -50,28 +46,14 @@ export default function SortableBoards({
   const [activeId, setActiveId] = useState<string | null>(null);
   const activeBoard = boards.find((board) => board.id === activeId);
 
-  const sensors = useSensors(
-    useSensor(OwnMouseSensor, {
-      activationConstraint: { distance: 5 },
-    }),
-    useSensor(OwnTouchSensor, {
-      activationConstraint: { delay: 250, tolerance: 5 },
-    }),
-    useSensor(OwnKeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
+  const sensors = useDragSensors();
 
   const onDragEnd = async ({ active, over }: DragEndEvent) => {
     setActiveId(null);
     if (!over || active.id === over.id) return;
 
     const oldBoards = boards;
-    const newBoards = arrayMove(
-      boards,
-      boards.findIndex((board) => board.id === active.id),
-      boards.findIndex((board) => board.id === over.id),
-    );
+    const newBoards = moveItem(boards, active.id, over.id);
     setBoards(newBoards);
 
     const outcome = await make({

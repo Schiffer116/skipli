@@ -2,20 +2,17 @@ import { useNavigate, useParams, useRevalidator } from "react-router";
 import { Columns3, LayoutDashboard, Plus } from "lucide-react";
 
 import { DndContext, DragOverlay } from "@dnd-kit/core";
-import { useSensor, useSensors } from "@dnd-kit/core";
 import {
   horizontalListSortingStrategy,
   SortableContext,
-  sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 
 import { Button } from "@/components/ui/button";
 
 import useDnd from "@/hooks/useDnd";
+import useDragSensors from "@/hooks/useDragSensors";
 import { useSettledOrder } from "@/hooks/useSettledOrder";
 import { useSwipeSnap } from "@/hooks/useSwipeSnap";
-import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
-import { OwnMouseSensor, OwnTouchSensor } from "@/utils/pointerSensors";
 import {
   CREATE_CARD_KEY,
   measureMasonryTarget,
@@ -68,6 +65,7 @@ export default function Board({
   const { revalidate } = useRevalidator();
   const navigate = useNavigate();
   const [layout, setLayout] = useBoardLayout();
+  const masonry = layout === "masonry";
   const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
   const [masonryElement, setMasonryElement] = useState<HTMLDivElement | null>(
     null,
@@ -77,22 +75,14 @@ export default function Board({
   const [createTaskFormId, setCreateTaskFormId] = useState<string | null>(null);
 
   // While dragging, the cards as they'd be if dropped here.
-  const {
-    shown,
-    collisionDetection,
-    onDragStart,
-    onDragOver,
-    onDragMove,
-    onDragEnd,
-    onDragCancel,
-  } = useDnd(
+  const { shown, ...dragHandling } = useDnd(
     cards,
     make,
     activeCard,
     setActiveCard,
     activeTask,
     setActiveTask,
-    layout === "masonry",
+    masonry,
   );
 
   const boardContextValue = {
@@ -102,17 +92,7 @@ export default function Board({
     setCreateTaskFormId,
   };
 
-  const sensors = useSensors(
-    useSensor(OwnMouseSensor, {
-      activationConstraint: { distance: 5 },
-    }),
-    useSensor(OwnTouchSensor, {
-      activationConstraint: { delay: 250, tolerance: 5 },
-    }),
-    useSensor(OwnKeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
+  const sensors = useDragSensors();
 
   const createCard = (
     <div key={CREATE_CARD_KEY} className="flex-shrink-0 w-80">
@@ -134,7 +114,6 @@ export default function Board({
     </div>
   );
 
-  const masonry = layout === "masonry";
   const settledOrder = useSettledOrder(
     shown.map((card) => card.id),
     activeCard !== null,
@@ -216,13 +195,8 @@ export default function Board({
 
           <DndContext
             sensors={sensors}
-            collisionDetection={collisionDetection}
             measuring={{ droppable: { measure: measureMasonryTarget } }}
-            onDragStart={onDragStart}
-            onDragOver={onDragOver}
-            onDragMove={onDragMove}
-            onDragEnd={onDragEnd}
-            onDragCancel={onDragCancel}
+            {...dragHandling}
           >
             <div
               ref={setListElement}
