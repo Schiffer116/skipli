@@ -129,7 +129,6 @@ const TaskBody = memo(function TaskBody(
         cardId={cardId}
         name={name}
         description={description}
-        status={status}
       />
     </CardHeader>
   );

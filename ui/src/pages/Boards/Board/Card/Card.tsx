@@ -136,12 +136,7 @@ const CardBody = memo(function CardBody(
           </span>
         </CardTitle>
         {unsent && <UnsentMark className="mr-1" />}
-        <EditCardDialog
-          id={id}
-          name={name}
-          description={description}
-          tasks={tasks}
-        />
+        <EditCardDialog id={id} name={name} description={description} />
       </CardHeader>
       <CardContent className={tasks.length ? "px-3 pt-3" : "px-3"}>
         {staticTasks ? (

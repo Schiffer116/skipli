@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BoardContext } from "../../BoardContext";
+import { renderInBoard } from "../../renderInBoard";
 import CreateTaskForm from "./CreateTaskForm";
 
 afterEach(cleanup);
@@ -14,27 +14,7 @@ const make = vi.fn(async () => {});
 const setCreateTaskFormId = vi.fn();
 
 function open(element: React.ReactNode) {
-  const router = createMemoryRouter(
-    [
-      {
-        path: "/boards/:boardId",
-        element: (
-          <BoardContext.Provider
-            value={{
-              make,
-              setShowCreateCardForm: () => {},
-              createTaskFormId: "c1",
-              setCreateTaskFormId,
-            }}
-          >
-            {element}
-          </BoardContext.Provider>
-        ),
-      },
-    ],
-    { initialEntries: ["/boards/b1"] },
-  );
-  render(<RouterProvider router={router} />);
+  renderInBoard(element, { make, createTaskFormId: "c1", setCreateTaskFormId });
 }
 
 // Like the board: each card has its own "Create a task" button, and the

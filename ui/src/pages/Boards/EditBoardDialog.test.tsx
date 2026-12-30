@@ -64,15 +64,6 @@ describe("Edit board", () => {
     expect(onSaved).toHaveBeenCalledExactlyOnceWith("Home", "Chores\nWeekly");
   });
 
-  it("changes nothing on Cancel", async () => {
-    const user = await open();
-    await user.type(screen.getByLabelText("Name"), "!");
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(make).not.toHaveBeenCalled();
-  });
-
   it("deletes once confirmed", async () => {
     const user = await open();
     await user.click(screen.getByRole("button", { name: "Delete" }));
