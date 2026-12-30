@@ -86,3 +86,12 @@ The scanner is some 130 lines more than `encoding/json`, and was kept because
 it nearly doubles the gain. It is checked against `encoding/json` by a fuzz
 test. Afterwards its search for the end of each string was made simpler, which
 took another 6% off an open and is not in the table.
+
+## Kept: edit a task without reading it first
+
+An edit read the task to learn which card it is in now, then wrote it. The
+write already fails when the task isn't where the change saw it, so only then is
+it searched for. 671 -> 643 us (-4%), 1,397 -> 1,460 requests/s (+4%); an edit
+by itself 390 -> 288 us, 1,290 -> 885 allocations, and 0.5 read units instead
+of 1. A task that a teammate has moved costs one failed write more than before
+and one small read less.
