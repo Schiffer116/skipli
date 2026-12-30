@@ -142,3 +142,28 @@ fast. `TestRequestUnits` already fails when a request uses other DynamoDB units.
 Allocations hardly vary (0.1%) and could be compared with the target branch in
 the same job, but they say little about speed: worth adding once a change has
 slipped through, not before.
+
+## Kept: decode a board's items in one pass
+
+The SDK decodes a Query's answer into generic maps, then into attribute values;
+the API then turned those into structs, reading each item twice. A decoder of
+our own now replaces the SDK's for this one call, through its middleware; the
+SDK still sends, signs, retries and makes the errors. Two versions:
+
+| | Processor time | Requests/s | An open: allocations | memory |
+|---|---|---|---|---|
+| Before | 1,209 us | 794 | 4,818 | 446 KB |
+| `encoding/json` into structs | 967 us | not usable, the machine was busy | 1,316 | 165 KB |
+| **A scanner for this format** | 676 us (-44%) | 1,393 (+76%) | 927 | 204 KB |
+
+The scanner is some 130 lines more than `encoding/json`, and was kept because
+it nearly doubles the gain. It is checked against `encoding/json` by a fuzz
+test. Afterwards its search for the end of each string was made simpler, which
+took another 6% off an open and is not in the table.
+
+The table was measured with `WORKLOAD=small`'s traffic, before the board hash.
+With realistic traffic, against 3e8bfde: 2,865 -> 1,908 us (-33%), 324 -> 473
+requests/s (+46%), p95 160 -> 119 ms, p99 314 -> 217 ms, 421 -> 362 MB of
+memory, DynamoDB units unchanged. The share is smaller, as WebSockets and
+presence are part of the work now, but more time is saved per request, as some
+boards are large.
