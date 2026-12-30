@@ -2,63 +2,152 @@ package awsfake
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 )
 
 // Table is an in-memory DynamoDB table, for tests that need writes to be
-// read back. It understands the operations and expressions this API uses:
-// keys PK and SK, SET updates, attribute_exists / attribute_not_exists
-// conditions, and = / begins_with comparisons joined by AND. Projections
-// are ignored and queries return everything in one page.
+// read back and for measurements that need its capacity units. It understands
+// the operations and expressions this API uses: keys PK and SK, the keys-only
+// Member index, projections of whole attributes, SET updates,
+// attribute_exists / attribute_not_exists conditions, and = / begins_with
+// comparisons joined by AND. Queries return everything in one page.
 type Table struct {
-	mu    sync.Mutex
-	items map[string]map[string]any
+	mu         sync.Mutex
+	partitions map[string]map[string]map[string]any // PK, then SK
+	readUnits  float64
+	writeUnits float64
 }
 
 func NewTable() *Table {
-	return &Table{items: map[string]map[string]any{}}
+	return &Table{partitions: map[string]map[string]map[string]any{}}
 }
 
 // Put stores an item as it is, for seeding a test.
 func (t *Table) Put(item map[string]any) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.items[key(item)] = item
+	t.put(item)
 }
 
 // Items returns every item, in key order.
 func (t *Table) Items() []map[string]any {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.sorted(func(map[string]any) bool { return true })
-}
-
-func (t *Table) sorted(keep func(map[string]any) bool) []map[string]any {
-	keys := make([]string, 0, len(t.items))
-	for k, item := range t.items {
-		if keep(item) {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	items := make([]map[string]any, len(keys))
-	for i, k := range keys {
-		items[i] = t.items[k]
+	var items []map[string]any
+	for _, pk := range slices.Sorted(maps.Keys(t.partitions)) {
+		items = append(items, t.partition(pk)...)
 	}
 	return items
+}
+
+// Units returns the read and write capacity units used so far. Writes to the
+// Member index are not counted; edits to cards and tasks cause none.
+func (t *Table) Units() (read, write float64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.readUnits, t.writeUnits
+}
+
+// partition returns the items under one PK, in key order.
+func (t *Table) partition(pk string) []map[string]any {
+	partition := t.partitions[pk]
+	items := make([]map[string]any, 0, len(partition))
+	for _, sk := range slices.Sorted(maps.Keys(partition)) {
+		items = append(items, partition[sk])
+	}
+	return items
+}
+
+// index returns the keys of every item in the Member index.
+func (t *Table) index() []map[string]any {
+	var items []map[string]any
+	for _, pk := range slices.Sorted(maps.Keys(t.partitions)) {
+		for _, item := range t.partition(pk) {
+			if _, ok := item["Member"]; ok {
+				items = append(items, project(item, "PK, SK, Member", nil))
+			}
+		}
+	}
+	return items
+}
+
+// get returns nil when there is no such item.
+func (t *Table) get(key map[string]any) map[string]any {
+	return t.partitions[str(key["PK"])][str(key["SK"])]
+}
+
+func (t *Table) put(item map[string]any) {
+	pk := str(item["PK"])
+	if t.partitions[pk] == nil {
+		t.partitions[pk] = map[string]map[string]any{}
+	}
+	t.partitions[pk][str(item["SK"])] = item
+}
+
+func (t *Table) remove(key map[string]any) {
+	delete(t.partitions[str(key["PK"])], str(key["SK"]))
+}
+
+const (
+	readUnitSize  = 4096
+	writeUnitSize = 1024
+)
+
+// countRead counts one read of size bytes, where a read that finds nothing
+// still uses the minimum.
+func (t *Table) countRead(size int, consistent any) {
+	units := float64(max(1, (size+readUnitSize-1)/readUnitSize))
+	if consistent != true {
+		units /= 2
+	}
+	t.readUnits += units
+}
+
+// size is an item's length as DynamoDB bills it. A number's is approximate.
+func size(item map[string]any) int {
+	total := 0
+	for name, v := range item {
+		total += len(name)
+		for kind, value := range v.(map[string]any) {
+			text, _ := value.(string)
+			switch kind {
+			case "N":
+				total += len(text)/2 + 1
+			case "BOOL", "NULL":
+				total++
+			default:
+				total += len(text)
+			}
+		}
+	}
+	return total
+}
+
+// project keeps the attributes a ProjectionExpression names, or all of them
+// when there is none.
+func project(item map[string]any, expr any, names map[string]any) map[string]any {
+	s, _ := expr.(string)
+	if s == "" || item == nil {
+		return item
+	}
+	kept := map[string]any{}
+	for name := range strings.SplitSeq(s, ",") {
+		name = resolve(strings.TrimSpace(name), names)
+		if v, ok := item[name]; ok {
+			kept[name] = v
+		}
+	}
+	return kept
 }
 
 func str(v any) string {
 	s, _ := v.(map[string]any)["S"].(string)
 	return s
-}
-
-func key(item map[string]any) string {
-	return str(item["PK"]) + "\x00" + str(item["SK"])
 }
 
 // Respond serves the table's operations, for New.
@@ -72,32 +161,61 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 
 	switch op {
 	case "GetItem":
-		if item, ok := t.items[key(body["Key"].(map[string]any))]; ok {
-			return 200, map[string]any{"Item": item}
+		item := t.get(body["Key"].(map[string]any))
+		t.countRead(size(item), body["ConsistentRead"])
+		if item == nil {
+			return 200, map[string]any{}
 		}
-		return 200, map[string]any{}
+		return 200, map[string]any{"Item": project(item, body["ProjectionExpression"], names)}
+
+	case "BatchGetItem":
+		responses := map[string]any{}
+		for table, raw := range body["RequestItems"].(map[string]any) {
+			request := raw.(map[string]any)
+			n, _ := request["ExpressionAttributeNames"].(map[string]any)
+			found := []any{}
+			for _, key := range request["Keys"].([]any) {
+				item := t.get(key.(map[string]any))
+				t.countRead(size(item), request["ConsistentRead"])
+				if item != nil {
+					found = append(found, project(item, request["ProjectionExpression"], n))
+				}
+			}
+			responses[table] = found
+		}
+		return 200, map[string]any{"Responses": responses, "UnprocessedKeys": map[string]any{}}
 
 	case "PutItem", "UpdateItem", "DeleteItem":
 		w := write{op: strings.TrimSuffix(op, "Item"), body: body}
 		if !t.holds(w.target(), body["ConditionExpression"], names, values) {
 			return 400, conditionFailed
 		}
-		if err := t.apply(w, names, values); err != nil {
+		if err := t.apply(w, 1, names, values); err != nil {
 			return 400, map[string]any{"__type": "ValidationException", "message": err.Error()}
 		}
 		return 200, map[string]any{}
 
 	case "Query":
-		keyCond := body["KeyConditionExpression"]
-		filter := body["FilterExpression"]
-		items := t.sorted(func(item map[string]any) bool {
-			return eval(item, keyCond, names, values) && eval(item, filter, names, values)
-		})
-		out := make([]any, len(items))
-		for i, item := range items {
-			out[i] = item
+		var candidates []map[string]any
+		if body["IndexName"] == nil {
+			candidates = t.partition(partitionKey(body["KeyConditionExpression"], names, values))
+		} else {
+			candidates = t.index()
 		}
-		return 200, map[string]any{"Items": out, "Count": len(out)}
+		out := []any{}
+		read, scanned := 0, 0
+		for _, item := range candidates {
+			if !eval(item, body["KeyConditionExpression"], names, values) {
+				continue
+			}
+			read += size(item)
+			scanned++
+			if eval(item, body["FilterExpression"], names, values) {
+				out = append(out, project(item, body["ProjectionExpression"], names))
+			}
+		}
+		t.countRead(read, body["ConsistentRead"])
+		return 200, map[string]any{"Items": out, "Count": len(out), "ScannedCount": scanned}
 
 	case "TransactWriteItems":
 		var writes []write
@@ -127,7 +245,7 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 		for _, w := range writes {
 			n, _ := w.body["ExpressionAttributeNames"].(map[string]any)
 			v, _ := w.body["ExpressionAttributeValues"].(map[string]any)
-			if err := t.apply(w, n, v); err != nil {
+			if err := t.apply(w, 2, n, v); err != nil {
 				return 400, map[string]any{"__type": "ValidationException", "message": err.Error()}
 			}
 		}
@@ -138,11 +256,10 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 			for _, raw := range requests.([]any) {
 				request := raw.(map[string]any)
 				if put, ok := request["PutRequest"].(map[string]any); ok {
-					item := put["Item"].(map[string]any)
-					t.items[key(item)] = item
+					t.apply(write{op: "Put", body: put}, 1, nil, nil)
 				}
 				if del, ok := request["DeleteRequest"].(map[string]any); ok {
-					delete(t.items, key(del["Key"].(map[string]any)))
+					t.apply(write{op: "Delete", body: del}, 1, nil, nil)
 				}
 			}
 		}
@@ -158,39 +275,35 @@ type write struct {
 	body map[string]any
 }
 
-func (w write) target() string {
+// target is the key of the item it writes, or for a Put the item itself.
+func (w write) target() map[string]any {
 	if w.op == "Put" {
-		return key(w.body["Item"].(map[string]any))
+		return w.body["Item"].(map[string]any)
 	}
-	return key(w.body["Key"].(map[string]any))
+	return w.body["Key"].(map[string]any)
 }
 
-func (t *Table) holds(k string, cond any, names, values map[string]any) bool {
-	item, ok := t.items[k]
-	if !ok {
-		item = nil
-	}
-	return eval(item, cond, names, values)
+func (t *Table) holds(key map[string]any, cond any, names, values map[string]any) bool {
+	return eval(t.get(key), cond, names, values)
 }
 
 var setClause = regexp.MustCompile(`^\s*(\S+)\s*=\s*(\S+)\s*$`)
 
-func (t *Table) apply(w write, names, values map[string]any) error {
+// apply makes one write and counts its units, as many times over as factor: a
+// transaction uses double.
+func (t *Table) apply(w write, factor float64, names, values map[string]any) error {
+	before := t.get(w.target())
+	after := before
 	switch w.op {
 	case "Put":
-		item := w.body["Item"].(map[string]any)
-		t.items[key(item)] = item
+		after = w.target()
+		t.put(after)
 	case "Delete":
-		delete(t.items, w.target())
+		t.remove(w.target())
 	case "Update":
-		k := w.target()
-		item := map[string]any{}
-		for name, v := range t.items[k] {
-			item[name] = v
-		}
-		for name, v := range w.body["Key"].(map[string]any) {
-			item[name] = v
-		}
+		after = map[string]any{}
+		maps.Copy(after, before)
+		maps.Copy(after, w.target())
 		update, _ := w.body["UpdateExpression"].(string)
 		update = strings.TrimSpace(update)
 		if !strings.HasPrefix(update, "SET ") {
@@ -201,11 +314,24 @@ func (t *Table) apply(w write, names, values map[string]any) error {
 			if m == nil {
 				return fmt.Errorf("unsupported update %q", update)
 			}
-			item[resolve(m[1], names)] = values[m[2]]
+			after[resolve(m[1], names)] = values[m[2]]
 		}
-		t.items[k] = item
+		t.put(after)
 	}
+	t.writeUnits += factor * float64(max(1, (max(size(before), size(after))+writeUnitSize-1)/writeUnitSize))
 	return nil
+}
+
+// partitionKey is the PK a key condition names.
+func partitionKey(cond any, names, values map[string]any) string {
+	s, _ := cond.(string)
+	for _, part := range splitAnd(s) {
+		m := equals.FindStringSubmatch(strings.Trim(part, "() "))
+		if m != nil && resolve(m[1], names) == "PK" {
+			return str(values[m[2]])
+		}
+	}
+	panic(fmt.Sprintf("awsfake: no partition key in %q", s))
 }
 
 func resolve(name string, names map[string]any) string {

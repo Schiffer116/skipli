@@ -4,10 +4,12 @@ package awsfake
 
 import (
 	"encoding/json"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,40 +32,47 @@ type Call struct {
 type Respond func(op string, body map[string]any) (int, any)
 
 type Server struct {
-	srv     *httptest.Server
-	respond Respond
+	srv *httptest.Server
 
 	mu    sync.Mutex
 	calls []Call
 }
 
 func New(t *testing.T, respond Respond) *Server {
-	s := &Server{respond: respond}
-	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
+	s := &Server{}
+	s.srv = httptest.NewServer(Handler(func(op string, body map[string]any) (int, any) {
+		s.mu.Lock()
+		s.calls = append(s.calls, Call{Op: op, Body: body})
+		s.mu.Unlock()
+		return respond(op, body)
+	}))
 	t.Cleanup(s.srv.Close)
 	return s
 }
 
-func (s *Server) serve(w http.ResponseWriter, req *http.Request) {
-	target := req.Header.Get("X-Amz-Target")
-	_, op, _ := strings.Cut(target, ".")
+// Handler serves the AWS JSON protocol from respond, with the length and
+// checksum DynamoDB sends.
+func Handler(respond Respond) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		target := req.Header.Get("X-Amz-Target")
+		_, op, _ := strings.Cut(target, ".")
 
-	var body map[string]any
-	raw, _ := io.ReadAll(req.Body)
-	json.Unmarshal(raw, &body)
+		var body map[string]any
+		raw, _ := io.ReadAll(req.Body)
+		json.Unmarshal(raw, &body)
 
-	s.mu.Lock()
-	s.calls = append(s.calls, Call{Op: op, Body: body})
-	s.mu.Unlock()
-
-	status, out := s.respond(op, body)
-	if strings.HasPrefix(target, "DynamoDB") {
-		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
-	} else {
-		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-	}
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(out)
+		status, out := respond(op, body)
+		answer, _ := json.Marshal(out)
+		if strings.HasPrefix(target, "DynamoDB") {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+			w.Header().Set("X-Amz-Crc32", strconv.FormatUint(uint64(crc32.ChecksumIEEE(answer)), 10))
+		} else {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
+		w.WriteHeader(status)
+		w.Write(answer)
+	})
 }
 
 // Calls returns every request received so far whose operation is in ops, or
