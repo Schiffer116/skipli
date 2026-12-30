@@ -95,3 +95,31 @@ it searched for. 671 -> 643 us (-4%), 1,397 -> 1,460 requests/s (+4%); an edit
 by itself 390 -> 288 us, 1,290 -> 885 allocations, and 0.5 read units instead
 of 1. A task that a teammate has moved costs one failed write more than before
 and one small read less.
+
+## Not kept: profile-guided build
+
+A build guided by a processor profile of opening boards and editing tasks:
+620 -> 627 us, no difference (p=0.09). Little of the time is in the API's own
+code. This entry and the next two were measured with tokens remembered as well,
+which has since been taken out of this sequence.
+
+## No option of the SDK saves anything
+
+Response checksums, endpoint discovery, account endpoints, clock correction,
+retries and a fixed endpoint, each switched off by itself: a call stays at 47
+us without the network, within 1 us. That cost is the SDK building, signing and
+cloning each request; two calls are about a fifth of the average request.
+
+## Not kept: Go 1.27
+
+Its rewritten compression made no difference: 526 -> 522 us (p=0.18), the same
+requests/s and memory.
+
+## Kept: compress with klauspost/compress
+
+Compression was the largest single cost left, 15% of the processor time, most
+of it in building code tables for each answer. This library's encoder needs
+half the time for a board's answer (43 -> 22 us by itself) and makes it 5%
+smaller. 618 -> 566 us (-8%), 1,527 -> 1,660 requests/s (+9%), p99 76 -> 72 ms.
+It is one more dependency, for one import; it does not depend on the changes
+before it.
