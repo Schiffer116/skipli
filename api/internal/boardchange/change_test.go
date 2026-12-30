@@ -281,3 +281,14 @@ func TestDeleteCardKeepsTheCardWhenATaskBatchFails(t *testing.T) {
 		t.Errorf("card deleted although its tasks were not")
 	}
 }
+
+// A task edited in the card where the change saw it takes one call.
+func TestUpdateTaskWritesWithoutReading(t *testing.T) {
+	fake, err := apply(t, `{"type":"updateTask","boardId":"b1","cardId":"c1","taskId":"t1","status":"done"}`, ok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := fake.Calls(); len(calls) != 1 || calls[0].Op != "UpdateItem" {
+		t.Errorf("made the calls %v, want one UpdateItem", calls)
+	}
+}

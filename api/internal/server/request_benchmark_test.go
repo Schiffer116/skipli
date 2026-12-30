@@ -141,7 +141,7 @@ func TestRequestUnits(t *testing.T) {
 	want := map[string][2]float64{ // read, write
 		"Profile":   {0.5, 0},
 		"BoardList": {7.5, 0},
-		"EditTask":  {1, 1},
+		"EditTask":  {0.5, 1},
 		"OpenBoard": {3, 0},
 	}
 	for i, kind := range workload.Kinds {

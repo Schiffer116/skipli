@@ -142,3 +142,23 @@ fast. `TestRequestUnits` already fails when a request uses other DynamoDB units.
 Allocations hardly vary (0.1%) and could be compared with the target branch in
 the same job, but they say little about speed: worth adding once a change has
 slipped through, not before.
+
+## Undecided: edit a task without reading it first
+
+An edit read the task to learn which card it is in now, then wrote it. The
+write already fails when the task isn't where the change saw it, so only then is
+it searched for. 671 -> 643 us (-4%), 1,397 -> 1,460 requests/s (+4%); an edit
+by itself 390 -> 288 us, 1,290 -> 885 allocations, and 0.5 read units instead
+of 1, all with the traffic from before January 2027.
+
+A task that a teammate has moved costs one failed write more than before, 1
+write unit. The search for it reads consistently at once, for twice the read
+units, as an edit right after a move would otherwise be refused as gone.
+
+With realistic traffic, against c42f173, the server gains nothing that can be
+measured: 2,830 -> 2,807 us (p=0.49), 334 -> 336 requests/s (p=0.36), p99 the
+same. p95 fell from 153 to 137 ms (p=0.02), but single measurements of it vary
+by 9%. 11.39 -> 11.29 read units per request, write units unchanged at 0.22, as
+this traffic edits no moved tasks. An edit by itself still takes 384 -> 284 us
+(-26%) and 1,298 -> 890 allocations. Edits are 12 of 63 requests, so that is
+some 19 us of the average request, under 1%.

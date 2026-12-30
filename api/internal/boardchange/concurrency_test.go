@@ -236,13 +236,14 @@ func TestChangesOfATaskMissingFromAnOutdatedRead(t *testing.T) {
 	}
 }
 
-// Only a change of a task that isn't found pays for consistent reads.
+// Only a change of a task that isn't found pays for consistent reads. An edit
+// reads nothing until its first write finds no task.
 func TestReadUnitsOfTaskChanges(t *testing.T) {
 	for _, tc := range []struct {
 		change        string
 		present, gone float64
 	}{
-		{editTask, 0.5, 3},
+		{editTask, 0, 1},
 		{moveWithinCard, 1, 3},
 		{moveToCard2, 1, 3},
 		{removeTask, 0.5, 3},
@@ -265,5 +266,22 @@ func TestReadUnitsOfTaskChanges(t *testing.T) {
 				t.Errorf("%s, task gone %v: %v read units, want %v", tc.change, gone, read, want)
 			}
 		}
+	}
+}
+
+// An edit of a task that a teammate has moved pays for the write that missed
+// it, one consistent search and the write that finds it.
+func TestUnitsOfEditingAMovedTask(t *testing.T) {
+	table := awsfake.NewTable()
+	seed(table, []tableCard{{ID: "c1"}, {ID: "c2", Tasks: []tableTask{{ID: "t1", Name: "original"}}}})
+	fake := awsfake.New(t, table.Respond)
+	if err := NewStore(fake.DynamoDB(), "Skipli").Apply(context.Background(), taskChanges()[editTask]); err != nil {
+		t.Fatal(err)
+	}
+	if cards, name := locate(table); !slices.Equal(cards, []string{"c2"}) || name != "edited" {
+		t.Errorf("task is %q in %v, want it edited in c2", name, cards)
+	}
+	if read, write := table.Units(); read != 1 || write != 2 {
+		t.Errorf("took %v read and %v write units, want 1 and 2", read, write)
 	}
 }

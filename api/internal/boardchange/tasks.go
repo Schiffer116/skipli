@@ -2,6 +2,7 @@ package boardchange
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -32,7 +33,12 @@ func (s *Store) findTask(ctx context.Context, boardID, cardID, taskID string) (t
 		err = attributevalue.UnmarshalMap(out.Item, &t)
 		return t, err == nil, err
 	}
+	return s.searchTask(ctx, boardID, taskID)
+}
 
+// searchTask finds a task among all of the board's, for one that isn't in the
+// card where the change saw it.
+func (s *Store) searchTask(ctx context.Context, boardID, taskID string) (t sibling, ok bool, err error) {
 	expr, err := expression.NewBuilder().
 		WithKeyCondition(expression.Key("PK").Equal(expression.Value(boardID)).
 			And(expression.Key("SK").BeginsWith("TASK#"))).
@@ -127,8 +133,16 @@ func (s *Store) createTask(ctx context.Context, c Change) error {
 	return err
 }
 
+// updateTask writes to where the change saw the task, without reading it
+// first: the write itself fails when the task isn't there, and only then is it
+// searched for. A task moved or created a moment ago can be missing from a read
+// that isn't consistent, and would be refused as gone.
 func (s *Store) updateTask(ctx context.Context, c Change) error {
-	t, ok, err := s.findExistingTask(ctx, c)
+	err := s.update(ctx, c.BoardID, taskSK(c.CardID, c.TaskID), fields(c), errTaskChanged)
+	if !errors.Is(err, errTaskChanged) {
+		return err
+	}
+	t, ok, err := s.withConsistentReads().searchTask(ctx, c.BoardID, c.TaskID)
 	if err != nil {
 		return err
 	}
