@@ -7,7 +7,7 @@
 # Usage: AWS_PROFILE=<profile> benchmark/run_benchmark.sh [options] [terraform options]
 #   --servers 1,2,4      find the Capacity of each of these numbers of servers
 #   --rate 10000         hold this many requests per second instead, on one number of servers
-#   --hold-seconds 600   for this long
+#   --hold-seconds 300   for this long
 #   --spot               use Spot servers; the load generator stays On-Demand
 # Terraform options, such as -var table_warm_read_units=40000 (all are in
 # infra/benchmark/variables.tf), are given to both plan and destroy.

@@ -59,7 +59,7 @@ variable "request_rate" {
 variable "hold_seconds" {
   description = "How long to hold request_rate."
   type        = number
-  default     = 600
+  default     = 300
 
   validation {
     condition     = var.hold_seconds >= 10 && var.hold_seconds <= 3000 && floor(var.hold_seconds) == var.hold_seconds

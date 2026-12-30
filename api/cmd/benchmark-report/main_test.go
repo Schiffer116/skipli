@@ -18,7 +18,7 @@ var testPrices = Prices{
 func settings(counts ...int) Settings {
 	return Settings{
 		Region: "r", ServerCounts: counts, ServerInstanceType: "small", ServerPurchaseOption: "on-demand",
-		LoadGeneratorType: "large", HoldSeconds: 600, TableMaximumReadUnits: 40000, TableMaximumWrites: 3000,
+		LoadGeneratorType: "large", HoldSeconds: 300, TableMaximumReadUnits: 40000, TableMaximumWrites: 3000,
 	}
 }
 
@@ -87,14 +87,14 @@ func TestReportsAHeldRate(t *testing.T) {
 	s := settings(2)
 	rate := 1000
 	s.RequestRate = &rate
-	step := Step{Run: 1, Servers: 2, Rate: 1000, Seconds: 600, Requests: 594000, Passed: true}
+	step := Step{Run: 1, Servers: 2, Rate: 1000, Seconds: 300, Requests: 297000, Passed: true}
 	got := reportOf(t, Results{Settings: s, Steps: []Step{step}, Servers: [][]Sample{{}, {}}})
-	expect(t, got, "| 2 | 1000 | 990 | 495 | 600 s | **pass** |")
+	expect(t, got, "| 2 | 1000 | 990 | 495 | 300 s | **pass** |")
 	refuse(t, got, "## Capacity", "never failed")
 
 	step.Passed = false
 	got = reportOf(t, Results{Settings: s, Steps: []Step{step}, Servers: [][]Sample{{}, {}}})
-	expect(t, got, "| 600 s | **fail** |")
+	expect(t, got, "| 300 s | **fail** |")
 	refuse(t, got, "## Cost")
 }
 
@@ -204,20 +204,20 @@ func TestEstimatesAHeldRate(t *testing.T) {
 	s := settings(26)
 	rate, warm := 10000, 40000
 	s.RequestRate, s.TableWarmReadUnits, s.ServerPurchaseOption = &rate, &warm, "spot"
-	// 60 s at 5,000 and 600 s at 10,000 requests/s are 6.3 million requests,
-	// and with 900 s around them and 35 s after each, take 1,630 s.
+	// 60 s at 5,000 and 300 s at 10,000 requests/s are 3.3 million requests,
+	// and with 900 s around them and 35 s after each, take 1,330 s.
 	got := estimateOf(t, s)
 	expect(t, got,
-		"for about 27 minutes",
-		"  0.42  26 small, spot", "On-Demand price, which Spot does not exceed",
-		"  0.16  1 large, on-demand",
-		"  0.12  27 public addresses",
-		// 6.3 x (3.15 x 0.1 + 0.2 x 0.5)
-		"  2.61  DynamoDB, 6.3 million requests",
+		"for about 22 minutes",
+		"  0.35  26 small, spot", "On-Demand price, which Spot does not exceed",
+		"  0.13  1 large, on-demand",
+		"  0.10  27 public addresses",
+		// 3.3 x (3.15 x 0.1 + 0.2 x 0.5)
+		"  1.37  DynamoDB, 3.3 million requests",
 		"  2.80  DynamoDB, warm throughput of 40000 read and 4000 write",
-		"  6.12  in total",
-		// 660 s x (40,000 x 0.1 + 3,000 x 0.5) / 1e6
-		"at most 3.63")
+		"  4.75  in total",
+		// 360 s x (40,000 x 0.1 + 3,000 x 0.5) / 1e6
+		"at most 1.98")
 	refuse(t, got, "WARNING")
 
 	s.TableWarmReadUnits = nil

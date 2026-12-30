@@ -16,7 +16,7 @@ read -ra server_urls <<< "${SERVER_URLS:?}"
 read -ra profile_urls <<< "${PROFILE_URLS:-}"
 read -ra server_counts <<< "${SERVER_COUNTS:-${#server_urls[@]}}"
 request_rate=${REQUEST_RATE:-}
-hold_seconds=${HOLD_SECONDS:-600}
+hold_seconds=${HOLD_SECONDS:-300}
 runs=${RUNS:-1}
 refinements=${REFINEMENTS:-3}
 # Per server, so every server count is measured equally finely.

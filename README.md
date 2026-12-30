@@ -100,9 +100,9 @@ asks before it creates anything, and needs `aws`, `terraform`, `go` and `jq`:
 # Capacity of 1, 2 and 4 servers, to see whether it grows evenly (about 50 minutes)
 AWS_PROFILE=<profile> benchmark/run_benchmark.sh --servers 1,2,4
 
-# 26 servers at 10,000 requests per second for 10 minutes
+# 26 servers at 10,000 requests per second for 5 minutes
 AWS_PROFILE=<profile> benchmark/run_benchmark.sh --servers 26 --spot \
-  --rate 10000 --hold-seconds 600 -var table_warm_read_units=40000
+  --rate 10000 -var table_warm_read_units=40000
 ```
 
 Servers have one core (`c7g.medium`), and larger ones are refused: the Benchmark
