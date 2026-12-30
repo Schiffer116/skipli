@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
@@ -67,38 +66,23 @@ func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole
 	var users []auth.User
 	cards := []Card{}
 	var tasks []Task
+	var page itemDecoder
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
+		if _, err := pages.NextPage(ctx, page.use); err != nil {
 			return Whole{}, 0, err
 		}
-		for _, item := range page.Items {
-			var key struct{ SK string }
-			if err := attributevalue.UnmarshalMap(item, &key); err != nil {
-				return Whole{}, 0, err
-			}
-			switch {
-			case key.SK == "META":
+		for _, item := range page.items {
+			switch sk := item.SK; {
+			case sk == "META":
 				exists = true
-				var board Board
-				err = attributevalue.UnmarshalMap(item, &board)
-				whole.ID, whole.Owner, whole.Name, whole.Description = board.ID, board.Owner, board.Name, board.Description
-			case strings.HasPrefix(key.SK, "MEMBER#"):
-				var m struct{ Member, Email string }
-				err = attributevalue.UnmarshalMap(item, &m)
-				users = append(users, auth.User{ID: m.Member, Email: m.Email})
-				member = member || key.SK == "MEMBER#"+userID
-			case strings.HasPrefix(key.SK, "CARD#"):
-				card := Card{Tasks: []Task{}}
-				err = attributevalue.UnmarshalMap(item, &card)
-				cards = append(cards, card)
-			case strings.HasPrefix(key.SK, "TASK#"):
-				var task Task
-				err = attributevalue.UnmarshalMap(item, &task)
-				tasks = append(tasks, task)
-			}
-			if err != nil {
-				return Whole{}, 0, err
+				whole.ID, whole.Owner, whole.Name, whole.Description = item.ID, item.Owner, item.Name, item.Description
+			case strings.HasPrefix(sk, "MEMBER#"):
+				users = append(users, auth.User{ID: item.Member, Email: item.Email})
+				member = member || sk == "MEMBER#"+userID
+			case strings.HasPrefix(sk, "CARD#"):
+				cards = append(cards, Card{ID: item.ID, Name: item.Name, Description: item.Description, Tasks: []Task{}, Order: item.Order})
+			case strings.HasPrefix(sk, "TASK#"):
+				tasks = append(tasks, Task{ID: item.ID, CardID: item.CardID, Name: item.Name, Description: item.Description, Status: item.Status, Order: item.Order})
 			}
 		}
 		// Members come before the board item, in key order, so by now the

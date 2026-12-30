@@ -68,3 +68,21 @@ stayed at 112 ms.
 An outsider who asks for a board now costs the pages of its Query up to the
 board item (2.5 read units for a board of 50 tasks) instead of two small reads
 (1). They get nothing of it.
+
+## Kept: decode a board's items in one pass
+
+The SDK decodes a Query's answer into generic maps, then into attribute values;
+the API then turned those into structs, reading each item twice. A decoder of
+our own now replaces the SDK's for this one call, through its middleware; the
+SDK still sends, signs, retries and makes the errors. Two versions:
+
+| | Processor time | Requests/s | An open: allocations | memory |
+|---|---|---|---|---|
+| Before | 1,209 us | 794 | 4,818 | 446 KB |
+| `encoding/json` into structs | 967 us | not usable, the machine was busy | 1,316 | 165 KB |
+| **A scanner for this format** | 676 us (-44%) | 1,393 (+76%) | 927 | 204 KB |
+
+The scanner is some 130 lines more than `encoding/json`, and was kept because
+it nearly doubles the gain. It is checked against `encoding/json` by a fuzz
+test. Afterwards its search for the end of each string was made simpler, which
+took another 6% off an open and is not in the table.
