@@ -1,5 +1,5 @@
 import type { CardType } from "@/pages/Boards/Board/Card";
-import type { TaskType } from "@/pages/Boards/Board/Card/Task";
+import type { TaskType } from "@/pages/Boards/Board/Card/Task/Task";
 import {
   closestCenter,
   getFirstCollision,

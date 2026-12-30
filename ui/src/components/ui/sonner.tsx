@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { Toaster as Sonner, type ToasterProps } from "sonner";
+import { Toaster as Sonner } from "sonner";
 
 // Toasts match the page: dark while <html> has the dark class.
 function subscribe(onChange: () => void) {
@@ -13,7 +13,7 @@ function subscribe(onChange: () => void) {
 
 const isDark = () => document.documentElement.classList.contains("dark");
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = () => {
   const dark = useSyncExternalStore(subscribe, isDark);
 
   return (
@@ -28,7 +28,6 @@ const Toaster = ({ ...props }: ToasterProps) => {
           fontFamily: "inherit",
         } as React.CSSProperties
       }
-      {...props}
     />
   );
 };
