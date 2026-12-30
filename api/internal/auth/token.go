@@ -2,8 +2,11 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
@@ -44,7 +47,19 @@ type TokenVerifier struct {
 	keys     jwt.Keyfunc
 	issuer   string
 	clientID string
+
+	mu sync.RWMutex
+	// verified are the tokens found valid, by the SHA-256 of the whole token.
+	verified map[[sha256.Size]byte]verifiedToken
 }
+
+type verifiedToken struct {
+	user    User
+	expires time.Time
+}
+
+// maxVerified bounds the memory of verified to a few megabytes.
+const maxVerified = 10_000
 
 func NewTokenVerifier(ctx context.Context, region, poolID, clientID string) (*TokenVerifier, error) {
 	issuer := fmt.Sprintf("https://cognito-idp.%s.amazonaws.com/%s", region, poolID)
@@ -59,10 +74,35 @@ func NewTokenVerifier(ctx context.Context, region, poolID, clientID string) (*To
 // supplied directly instead of fetched from the user pool, so tests can
 // verify tokens they sign themselves.
 func NewTokenVerifierWithKeyfunc(keys jwt.Keyfunc, issuer, clientID string) *TokenVerifier {
-	return &TokenVerifier{keys: keys, issuer: issuer, clientID: clientID}
+	return &TokenVerifier{keys: keys, issuer: issuer, clientID: clientID, verified: map[[sha256.Size]byte]verifiedToken{}}
 }
 
+// Verify returns the user a valid token names. A browser sends the same token
+// with every request until it expires, so its signature, which can't change,
+// is checked once; whether it has expired is checked every time.
 func (t *TokenVerifier) Verify(tokenString string) (User, error) {
+	key := sha256.Sum256([]byte(tokenString))
+	t.mu.RLock()
+	known, ok := t.verified[key]
+	t.mu.RUnlock()
+	if ok && time.Now().Before(known.expires) {
+		return known.user, nil
+	}
+
+	user, expires, err := t.verify(tokenString)
+	if err != nil {
+		return User{}, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.verified) >= maxVerified {
+		clear(t.verified)
+	}
+	t.verified[key] = verifiedToken{user, expires}
+	return user, nil
+}
+
+func (t *TokenVerifier) verify(tokenString string) (User, time.Time, error) {
 	token, err := jwt.Parse(tokenString, t.keys,
 		jwt.WithValidMethods([]string{"RS256"}),
 		jwt.WithIssuer(t.issuer),
@@ -70,21 +110,25 @@ func (t *TokenVerifier) Verify(tokenString string) (User, error) {
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil || !token.Valid {
-		return User{}, fmt.Errorf("invalid token: %w", err)
+		return User{}, time.Time{}, fmt.Errorf("invalid token: %w", err)
 	}
 
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok || claims["token_use"] != "id" {
-		return User{}, fmt.Errorf("invalid token claims")
+		return User{}, time.Time{}, fmt.Errorf("invalid token claims")
 	}
 
 	id, _ := claims["sub"].(string)
 	email, _ := claims["email"].(string)
 	if id == "" || email == "" {
-		return User{}, fmt.Errorf("invalid token claims")
+		return User{}, time.Time{}, fmt.Errorf("invalid token claims")
 	}
 
-	return User{ID: id, Email: email}, nil
+	expires, err := claims.GetExpirationTime()
+	if err != nil {
+		return User{}, time.Time{}, fmt.Errorf("invalid token claims: %w", err)
+	}
+	return User{ID: id, Email: email}, expires.Time, nil
 }
 
 func (t *TokenVerifier) VerifyCookies(cookieHeader string) (User, error) {

@@ -166,3 +166,24 @@ Opening a board reads its members' names each time. Without that read: 440 ->
 342 us (-22%) and 2.56 -> 2.18 read units; on top of the prototype above, 286
 -> 251 us (-12%). These are upper limits, as they never read a name, and were also
 measured with tokens remembered.
+
+## Undecided: check a token's signature once
+
+A browser sends the same token until it expires, and checking its signature
+takes about 80 us of every request. Here tokens found valid are remembered by
+their hash, at most 10,000; the expiry is still checked every time.
+
+The gain depends on how often a server sees the same token again:
+
+| Different tokens | Processor time |
+|---|---|
+| 50 (the measurement's own) | 531 -> 434 us (-18%) |
+| 17,000 | -7% |
+| 40,000 | 1,024 -> 1,005 us (-2%) |
+
+The last two rows are from a review. Behind
+several servers almost nothing should be left, as the requests of one person
+are spread over them. It stands at the end, by itself, and is in no total.
+
+If AWS withdrew a signing key, a token already found valid would be accepted
+until it expires, at most an hour after it was issued.
