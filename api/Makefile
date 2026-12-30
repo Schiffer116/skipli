@@ -1,4 +1,4 @@
-.PHONY: build run dev install-cli test smoke fmt vet clean
+.PHONY: build run dev install-cli test fmt vet clean
 
 run dev: export AWS_PROFILE ?= lambda-role
 run dev: export AWS_REGION ?= $(shell terraform -chdir=../infra output -raw region)
