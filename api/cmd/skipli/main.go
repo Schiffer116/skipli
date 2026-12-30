@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
@@ -28,6 +29,7 @@ func main() {
 		return
 	}
 
+	reduceCollections()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/ws", rt.ServeLocal(socketLimits()))
 	mux.Handle("/", router)
@@ -39,6 +41,26 @@ func main() {
 
 	fmt.Println("Server is running on port", port)
 	log.Fatal(http.ListenAndServe(":"+port, mux))
+}
+
+// A server holds only a few megabytes between requests but allocates hundreds
+// of kilobytes for each one, so by default it collects garbage many times a
+// second. It has 2 GB of memory: let the heap grow to nine times what is in
+// use, but collect sooner as it nears memoryLimit.
+const (
+	heapGrowth  = 800 // percent
+	memoryLimit = 1500 << 20
+)
+
+// reduceCollections trades memory for processor time on a server. A Lambda has
+// far less memory and keeps Go's defaults. GOGC and GOMEMLIMIT take precedence.
+func reduceCollections() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(heapGrowth)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(memoryLimit)
+	}
 }
 
 // socketLimits are API Gateway's, unless WS_IDLE or WS_LIFETIME (such as

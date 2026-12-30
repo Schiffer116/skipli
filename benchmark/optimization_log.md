@@ -30,3 +30,23 @@ About 550 requests/s, 1,760 us of processor time per request, p95 154 ms, p99
 
 The requests by themselves leave out the network and its encryption, which the
 whole server includes.
+
+## Kept: collect garbage less often on a server
+
+A server holds about 4 MB between requests and allocates 480 KB to open a
+board, so Go's default (collect when the heap has doubled) collects many times
+a second. `GOGC` alone, one comparison of four measurements each:
+
+| GOGC | Processor time | Requests/s | Memory |
+|---|---|---|---|
+| 100 (default) | 1,690 us | 570 | 34 MB |
+| 400 | 1,310 us | 735 | 72 MB |
+| **800** | 1,245 us | 775 | 130 MB |
+| 1600 | 1,220 us | 790 | 240 MB |
+| off, limited to 1,500 MB | 1,420 us | 680 | 890 MB |
+
+800 with a limit of 1,500 MB was built: 1,700 -> 1,274 us (-25%), 568 -> 754
+requests/s (+33%), p99 167 -> 125 ms. 1600 adds under 3% for twice the memory.
+Without collections the heap keeps growing into memory the system must first
+hand out, which costs more than collecting; the measurement is too short to
+show how that settles.
