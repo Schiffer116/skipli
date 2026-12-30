@@ -21,7 +21,6 @@ function open() {
           <BoardContext.Provider
             value={{
               make,
-              showCreateCardForm: true,
               setShowCreateCardForm,
               createTaskFormId: null,
               setCreateTaskFormId: () => {},

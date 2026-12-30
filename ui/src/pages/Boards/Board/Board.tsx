@@ -97,7 +97,6 @@ export default function Board({
 
   const boardContextValue = {
     make,
-    showCreateCardForm,
     setShowCreateCardForm,
     createTaskFormId,
     setCreateTaskFormId,

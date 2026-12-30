@@ -9,7 +9,7 @@ import {
 import type { Person } from "@/utils/socket";
 
 // How many avatars show before the rest fold into "+N".
-export const SHOWN = 4;
+const SHOWN = 4;
 
 // The other people with the board open, overlapping like in Google Docs. A
 // name shows on hover, or on tap where there is no hover.

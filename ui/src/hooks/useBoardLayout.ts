@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { CardType } from "@/pages/Boards/Board/Card";
 import { estimateHeight, placeColumns } from "@/utils/masonry";
 
-export type BoardLayout = "scroll" | "masonry";
+type BoardLayout = "scroll" | "masonry";
 
 const LAYOUT_KEY = "skipli:boardLayout";
 const CARD_WIDTH = 320;

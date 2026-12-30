@@ -17,8 +17,6 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
@@ -27,19 +25,6 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
   --color-link: var(--link);
   --color-success: var(--success);
   --color-nav: var(--nav);
@@ -62,8 +47,6 @@
   --popover-foreground: #16191f;
   --primary: #ec7211;
   --primary-foreground: #ffffff;
-  --secondary: #ffffff;
-  --secondary-foreground: #0972d3;
   --muted: #fafafa;
   --muted-foreground: #5f6b7a;
   --accent: #f2f8fd;
@@ -77,19 +60,6 @@
   --nav: #232f3e;
   --nav-foreground: #ffffff;
   --nav-muted: #d1d5db;
-  --chart-1: #ec7211;
-  --chart-2: #0972d3;
-  --chart-3: #037f0c;
-  --chart-4: #8456ce;
-  --chart-5: #d91515;
-  --sidebar: #ffffff;
-  --sidebar-foreground: #16191f;
-  --sidebar-primary: #ec7211;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #f2f8fd;
-  --sidebar-accent-foreground: #0972d3;
-  --sidebar-border: #e9ebed;
-  --sidebar-ring: #0972d3;
 }
 
 /* Cloudscape's dark mode, so dark reads as the AWS Console the light theme
@@ -106,8 +76,6 @@
      ring, link         color-border-item-focused, color-text-link-default
      accent             color-background-button-normal-hover,
                         color-text-link-hover
-     secondary          color-background-button-normal-default,
-                        color-text-button-normal-default
      primary-foreground color-text-button-primary-default
      destructive        color-text-status-error
      success            color-text-status-success
@@ -127,8 +95,6 @@
   --popover-foreground: #c6c6cd;
   --primary: #ff9900;
   --primary-foreground: #0f141a;
-  --secondary: #161d26;
-  --secondary-foreground: #42b4ff;
   --muted: #1b232d;
   --muted-foreground: #a4a4ad;
   --accent: #1b232d;
@@ -142,19 +108,6 @@
   --nav: #0f141a;
   --nav-foreground: #f9f9fa;
   --nav-muted: #c6c6cd;
-  --chart-1: #ff9900;
-  --chart-2: #42b4ff;
-  --chart-3: #2bb534;
-  --chart-4: #b88af6;
-  --chart-5: #ff7a7a;
-  --sidebar: #161d26;
-  --sidebar-foreground: #c6c6cd;
-  --sidebar-primary: #ff9900;
-  --sidebar-primary-foreground: #0f141a;
-  --sidebar-accent: #1b232d;
-  --sidebar-accent-foreground: #75cfff;
-  --sidebar-border: #424650;
-  --sidebar-ring: #42b4ff;
 }
 
 @layer base {

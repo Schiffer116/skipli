@@ -62,7 +62,7 @@ export type Member = Me;
 // for: nobody has signed in on this device yet, or this board was never
 // opened here.
 export const NOT_OFFLINE = 503;
-export type NotOffline = "signed-out" | "board";
+type NotOffline = "signed-out" | "board";
 
 function notAvailableOffline(what: NotOffline): never {
   throw data(what, {
