@@ -70,3 +70,56 @@ func TestTableAnswers(t *testing.T) {
 		})
 	}
 }
+
+func TestTablePages(t *testing.T) {
+	table := NewTable()
+	table.PutLater("b", func() []map[string]any {
+		var items []map[string]any
+		for _, sk := range []string{"3", "1", "4", "2"} {
+			items = append(items, map[string]any{"PK": s("b"), "SK": s(sk), "Text": s(strings.Repeat("t", 400_000))})
+		}
+		return items
+	})
+	query := map[string]any{
+		"KeyConditionExpression":    "PK = :0",
+		"ProjectionExpression":      "SK",
+		"ExpressionAttributeValues": map[string]any{":0": s("b")},
+	}
+	for _, want := range []map[string]any{
+		{"Items": []any{map[string]any{"SK": s("1")}, map[string]any{"SK": s("2")}}, "Count": 2, "ScannedCount": 2, "LastEvaluatedKey": map[string]any{"PK": s("b"), "SK": s("2")}},
+		{"Items": []any{map[string]any{"SK": s("3")}, map[string]any{"SK": s("4")}}, "Count": 2, "ScannedCount": 2},
+	} {
+		_, got := table.Respond("Query", query)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("answered %v, want %v", got, want)
+		}
+		query["ExclusiveStartKey"] = want["LastEvaluatedKey"]
+	}
+}
+
+func TestTableIndexFollowsWrites(t *testing.T) {
+	table := newTestTable()
+	key := map[string]any{"PK": s("b1"), "SK": s("MEMBER#u1")}
+	table.Respond("PutItem", map[string]any{"Item": map[string]any{"PK": s("b3"), "SK": s("MEMBER#u1"), "Member": s("u1")}})
+	table.Respond("DeleteItem", map[string]any{"Key": key})
+	_, got := table.Respond("Query", map[string]any{
+		"IndexName":                 "Member",
+		"KeyConditionExpression":    "Member = :0",
+		"ProjectionExpression":      "PK",
+		"ExpressionAttributeValues": map[string]any{":0": s("u1")},
+	})
+	want := map[string]any{"Items": []any{map[string]any{"PK": s("b3")}}, "Count": 1, "ScannedCount": 1}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("answered %v, want %v", got, want)
+	}
+}
+
+func TestTableLimitsBatchGetItem(t *testing.T) {
+	keys := make([]any, batchGetLimit+1)
+	for i := range keys {
+		keys[i] = map[string]any{"PK": s("b1"), "SK": s(strings.Repeat("k", i))}
+	}
+	if status, _ := newTestTable().Respond("BatchGetItem", map[string]any{"RequestItems": map[string]any{"T": map[string]any{"Keys": keys}}}); status != 400 {
+		t.Errorf("answered %d to too many keys", status)
+	}
+}

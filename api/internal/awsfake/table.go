@@ -15,16 +15,23 @@ import (
 // the operations and expressions this API uses: keys PK and SK, the keys-only
 // Member index, projections of whole attributes, SET updates,
 // attribute_exists / attribute_not_exists conditions, and = / begins_with
-// comparisons joined by AND. Queries return everything in one page.
+// comparisons joined by AND.
 type Table struct {
 	mu         sync.Mutex
-	partitions map[string]map[string]map[string]any // PK, then SK
+	partitions map[string]*partition                // by PK
+	members    map[string]map[string]map[string]any // the Member index: by Member, then indexKey
 	readUnits  float64
 	writeUnits float64
 }
 
+type partition struct {
+	items map[string]map[string]any // by SK
+	keys  []string                  // sorted, or nil when one was added or removed
+	load  func() []map[string]any   // makes the items not made yet, if any
+}
+
 func NewTable() *Table {
-	return &Table{partitions: map[string]map[string]map[string]any{}}
+	return &Table{partitions: map[string]*partition{}, members: map[string]map[string]map[string]any{}}
 }
 
 // Put stores an item as it is, for seeding a test.
@@ -34,13 +41,21 @@ func (t *Table) Put(item map[string]any) {
 	t.put(item)
 }
 
+// PutLater has items of a partition made when it is first used, for tables too
+// large to make whole. Items in the Member index need Put.
+func (t *Table) PutLater(pk string, load func() []map[string]any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.partition(pk).load = load
+}
+
 // Items returns every item, in key order.
 func (t *Table) Items() []map[string]any {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var items []map[string]any
 	for _, pk := range slices.Sorted(maps.Keys(t.partitions)) {
-		items = append(items, t.partition(pk)...)
+		items = append(items, t.loaded(pk).sorted()...)
 	}
 	return items
 }
@@ -53,49 +68,87 @@ func (t *Table) Units() (read, write float64) {
 	return t.readUnits, t.writeUnits
 }
 
-// partition returns the items under one PK, in key order.
-func (t *Table) partition(pk string) []map[string]any {
-	partition := t.partitions[pk]
-	items := make([]map[string]any, 0, len(partition))
-	for _, sk := range slices.Sorted(maps.Keys(partition)) {
-		items = append(items, partition[sk])
+func (t *Table) partition(pk string) *partition {
+	p := t.partitions[pk]
+	if p == nil {
+		p = &partition{items: map[string]map[string]any{}}
+		t.partitions[pk] = p
+	}
+	return p
+}
+
+// loaded is a partition with all its items made. One that does not exist is
+// empty, and is not created.
+func (t *Table) loaded(pk string) *partition {
+	p := t.partitions[pk]
+	if p == nil {
+		return &partition{}
+	}
+	if load := p.load; load != nil {
+		p.load = nil
+		for _, item := range load() {
+			t.put(item)
+		}
+	}
+	return p
+}
+
+// sorted returns the partition's items in key order.
+func (p *partition) sorted() []map[string]any {
+	if p.keys == nil {
+		p.keys = slices.Sorted(maps.Keys(p.items))
+	}
+	items := make([]map[string]any, 0, len(p.keys))
+	for _, sk := range p.keys {
+		items = append(items, p.items[sk])
 	}
 	return items
 }
 
-// index returns the keys of every item in the Member index.
-func (t *Table) index() []map[string]any {
+// index returns the keys of one member's items in the Member index.
+func (t *Table) index(member string) []map[string]any {
 	var items []map[string]any
-	for _, pk := range slices.Sorted(maps.Keys(t.partitions)) {
-		for _, item := range t.partition(pk) {
-			if _, ok := item["Member"]; ok {
-				items = append(items, project(item, "PK, SK, Member", nil))
-			}
-		}
+	for _, key := range slices.Sorted(maps.Keys(t.members[member])) {
+		items = append(items, project(t.members[member][key], "PK, SK, Member", nil))
 	}
 	return items
 }
+
+func indexKey(key map[string]any) string { return str(key["PK"]) + "\x00" + str(key["SK"]) }
 
 // get returns nil when there is no such item.
 func (t *Table) get(key map[string]any) map[string]any {
-	return t.partitions[str(key["PK"])][str(key["SK"])]
+	return t.loaded(str(key["PK"])).items[str(key["SK"])]
 }
 
 func (t *Table) put(item map[string]any) {
-	pk := str(item["PK"])
-	if t.partitions[pk] == nil {
-		t.partitions[pk] = map[string]map[string]any{}
+	p, sk := t.partition(str(item["PK"])), str(item["SK"])
+	before, exists := p.items[sk]
+	if !exists {
+		p.keys = nil
 	}
-	t.partitions[pk][str(item["SK"])] = item
+	p.items[sk] = item
+	delete(t.members[str(before["Member"])], indexKey(item))
+	if member := str(item["Member"]); member != "" {
+		if t.members[member] == nil {
+			t.members[member] = map[string]map[string]any{}
+		}
+		t.members[member][indexKey(item)] = item
+	}
 }
 
 func (t *Table) remove(key map[string]any) {
-	delete(t.partitions[str(key["PK"])], str(key["SK"]))
+	p, sk := t.loaded(str(key["PK"])), str(key["SK"])
+	delete(t.members[str(p.items[sk]["Member"])], indexKey(key))
+	delete(p.items, sk)
+	p.keys = nil
 }
 
 const (
 	readUnitSize  = 4096
 	writeUnitSize = 1024
+	pageSize      = 1 << 20 // of the items a Query reads for one answer
+	batchGetLimit = 100     // keys in one BatchGetItem
 )
 
 // countRead counts one read of size bytes, where a read that finds nothing
@@ -145,8 +198,10 @@ func project(item map[string]any, expr any, names map[string]any) map[string]any
 	return kept
 }
 
+// str is a string attribute's value, or "" when there is none.
 func str(v any) string {
-	s, _ := v.(map[string]any)["S"].(string)
+	attribute, _ := v.(map[string]any)
+	s, _ := attribute["S"].(string)
 	return s
 }
 
@@ -173,6 +228,9 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 		for table, raw := range body["RequestItems"].(map[string]any) {
 			request := raw.(map[string]any)
 			n, _ := request["ExpressionAttributeNames"].(map[string]any)
+			if len(request["Keys"].([]any)) > batchGetLimit {
+				return 400, map[string]any{"__type": "ValidationException", "message": "Too many items requested for the BatchGetItem call"}
+			}
 			found := []any{}
 			for _, key := range request["Keys"].([]any) {
 				item := t.get(key.(map[string]any))
@@ -198,16 +256,24 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 	case "Query":
 		var candidates []map[string]any
 		if body["IndexName"] == nil {
-			candidates = t.partition(partitionKey(body["KeyConditionExpression"], names, values))
+			candidates = t.loaded(partitionKey("PK", body["KeyConditionExpression"], names, values)).sorted()
 		} else {
-			candidates = t.index()
+			candidates = t.index(partitionKey("Member", body["KeyConditionExpression"], names, values))
 		}
+		start, _ := body["ExclusiveStartKey"].(map[string]any)
+		answer := map[string]any{}
 		out := []any{}
 		read, scanned := 0, 0
+		var last map[string]any
 		for _, item := range candidates {
-			if !eval(item, body["KeyConditionExpression"], names, values) {
+			if start != nil && indexKey(item) <= indexKey(start) || !eval(item, body["KeyConditionExpression"], names, values) {
 				continue
 			}
+			if read+size(item) > pageSize {
+				answer["LastEvaluatedKey"] = project(last, "PK, SK, Member", nil)
+				break
+			}
+			last = item
 			read += size(item)
 			scanned++
 			if eval(item, body["FilterExpression"], names, values) {
@@ -215,7 +281,8 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 			}
 		}
 		t.countRead(read, body["ConsistentRead"])
-		return 200, map[string]any{"Items": out, "Count": len(out), "ScannedCount": scanned}
+		answer["Items"], answer["Count"], answer["ScannedCount"] = out, len(out), scanned
+		return 200, answer
 
 	case "TransactWriteItems":
 		var writes []write
@@ -322,12 +389,12 @@ func (t *Table) apply(w write, factor float64, names, values map[string]any) err
 	return nil
 }
 
-// partitionKey is the PK a key condition names.
-func partitionKey(cond any, names, values map[string]any) string {
+// partitionKey is the value a key condition gives to the attribute key.
+func partitionKey(key string, cond any, names, values map[string]any) string {
 	s, _ := cond.(string)
 	for _, part := range splitAnd(s) {
 		m := equals.FindStringSubmatch(strings.Trim(part, "() "))
-		if m != nil && resolve(m[1], names) == "PK" {
+		if m != nil && resolve(m[1], names) == key {
 			return str(values[m[2]])
 		}
 	}

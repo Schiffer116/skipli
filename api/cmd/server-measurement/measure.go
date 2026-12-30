@@ -8,8 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,92 +17,119 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/workload"
 )
 
-// measure runs one build under load and returns its result as a line of Go
-// benchmark output, with its answers to one request of each kind.
-func measure(o options, aws *standIn, binary string) (result string, answers []string, err error) {
-	aws.reset()
+// measurement is one line of results.
+type measurement []metric
+
+type metric struct {
+	unit, format string
+	value        float64
+}
+
+// String is the measurement as Go benchmarks write theirs.
+func (m measurement) String() string {
+	var line strings.Builder
+	for _, metric := range m {
+		fmt.Fprintf(&line, " "+metric.format+" %s", metric.value, metric.unit)
+	}
+	return line.String()
+}
+
+// measure runs one build under load and returns its result, with its answers
+// to a sample of the requests.
+func measure(o options, aws *standIn, binary string, w *workload.Workload) (result measurement, answers []string, err error) {
+	aws.reset(w)
 	api, err := startServer(binary, o.core, aws)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	defer api.stop()
 
-	if answers, err = sampleAnswers(api.address, aws.tokens); err != nil {
-		return "", nil, err
+	if answers, err = sampleAnswers(api.address, aws.tokens, w); err != nil {
+		return nil, nil, err
+	}
+	sockets, err := openSockets(o, api.address, aws.tokens, w)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer sockets.close()
+	if _, err := send(o, api.address, aws.tokens, w.Present(), w.Opening); err != nil {
+		return nil, nil, err
+	}
+	if _, err := send(o, api.address, aws.tokens, o.warmUp, w.Nth); err != nil {
+		return nil, nil, err
 	}
 
-	var recording, stopped atomic.Bool
+	used, err := api.processorTime()
+	readUnits, writeUnits := aws.table.Load().Units()
+	received := sockets.received.Load()
+	begun := time.Now()
+	times, errLoad := send(o, api.address, aws.tokens, o.requests, func(n int) workload.Request { return w.Nth(o.warmUp + n) })
+	elapsed := time.Since(begun)
+	usedAfter, errAfter := api.processorTime()
+	readAfter, writeAfter := aws.table.Load().Units()
+	memory, errMemory := api.peakMemory()
+	if err := errors.Join(err, errLoad, errAfter, errMemory); err != nil {
+		return nil, nil, err
+	}
+
+	slices.Sort(times)
+	count := float64(len(times))
+	percentile := func(p int) float64 { return float64(times[len(times)*p/100].Microseconds()) / 1000 }
+	result = measurement{
+		{"requests/s", "%.0f", count / elapsed.Seconds()},
+		{"cpu-us/request", "%.1f", float64((usedAfter - used).Microseconds()) / count},
+		{"p95-ms", "%.1f", percentile(95)},
+		{"p99-ms", "%.1f", percentile(99)},
+		{"read-units/request", "%.3f", (readAfter - readUnits) / count},
+		{"write-units/request", "%.3f", (writeAfter - writeUnits) / count},
+		{"peak-MB", "%.1f", float64(memory) / 1e6},
+		{"core-%", "%.0f", 100 * (usedAfter - used).Seconds() / elapsed.Seconds()},
+	}
+	if w.Sockets > 0 {
+		result = append(result, metric{"live-messages/request", "%.3f", float64(sockets.received.Load()-received) / count})
+	}
+	return result, answers, nil
+}
+
+// send sends count requests, as many at once as there are connections, and
+// returns how long each took once all are answered. A fixed number of
+// requests, rather than of seconds, has every build do the same work.
+func send(o options, address string, tokens []string, count int, request func(n int) workload.Request) ([]time.Duration, error) {
 	var sent atomic.Int64
-	times := make([][]time.Duration, o.connections)
+	times := make([]time.Duration, count)
 	failures := make([]error, o.connections)
 	var clients sync.WaitGroup
 	for i := range o.connections {
 		clients.Go(func() {
-			c, err := dial(api.address, aws.tokens)
+			c, err := dial(address, tokens)
 			if err != nil {
 				failures[i] = err
 				return
 			}
 			defer c.conn.Close()
-			for !stopped.Load() {
+			for n := int(sent.Add(1)) - 1; n < count; n = int(sent.Add(1)) - 1 {
+				r := request(n)
 				begun := time.Now()
-				if _, err := c.send(workload.Nth(int(sent.Add(1))), "gzip"); err != nil {
+				if _, err := c.send(r, "gzip"); err != nil {
 					failures[i] = err
 					return
 				}
-				if recording.Load() {
-					times[i] = append(times[i], time.Since(begun))
-				}
+				times[n] = time.Since(begun)
 			}
 		})
 	}
-
-	time.Sleep(o.warmUp)
-	used, err := api.processorTime()
-	readUnits, writeUnits := aws.table.Load().Units()
-	begun := time.Now()
-	recording.Store(true)
-	time.Sleep(o.duration)
-	recording.Store(false)
-	elapsed := time.Since(begun)
-	usedAfter, errAfter := api.processorTime()
-	readAfter, writeAfter := aws.table.Load().Units()
-	stopped.Store(true)
 	clients.Wait()
-
-	memory, errMemory := api.peakMemory()
-	if err := errors.Join(append(failures, err, errAfter, errMemory)...); err != nil {
-		return "", nil, err
-	}
-	all := slices.Concat(times...)
-	if len(all) == 0 {
-		return "", nil, errors.New("no request was answered")
-	}
-	slices.Sort(all)
-	count := float64(len(all))
-	percentile := func(p int) float64 { return float64(all[len(all)*p/100].Microseconds()) / 1000 }
-	return fmt.Sprintf("BenchmarkServer %d %.0f requests/s %.1f cpu-us/request %.1f p95-ms %.1f p99-ms %.3f read-units/request %.3f write-units/request %.1f peak-MB %.0f core-%%",
-		len(all), count/elapsed.Seconds(), float64((usedAfter-used).Microseconds())/count,
-		percentile(95), percentile(99), (readAfter-readUnits)/count, (writeAfter-writeUnits)/count,
-		float64(memory)/1e6, 100*(usedAfter-used).Seconds()/elapsed.Seconds()), answers, nil
+	return times, errors.Join(failures...)
 }
 
-var description = regexp.MustCompile(`"description":"[^"]*"`)
-
-// sampleAnswers asks for one of each kind of request, then for the board
-// edit, so its answer shows it.
-func sampleAnswers(address string, tokens []string) ([]string, error) {
+func sampleAnswers(address string, tokens []string, w *workload.Workload) ([]string, error) {
 	c, err := dial(address, tokens)
 	if err != nil {
 		return nil, err
 	}
 	defer c.conn.Close()
 	var answers []string
-	for _, kind := range workload.Kinds {
-		request := kind.New(0, 0)
-		if request.Method == http.MethodPost {
-			request.Body = description.ReplaceAllString(request.Body, `"description":"edited"`)
-		}
+	for _, request := range w.Sample() {
 		answer, err := c.send(request, "identity")
 		if err != nil {
 			return nil, err

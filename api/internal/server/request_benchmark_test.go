@@ -83,11 +83,13 @@ func processorTime() time.Duration {
 	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
-// workloadAPI is the real router on a table holding one user's boards.
+// workloadAPI is the real router on a table holding the small workload, which
+// earlier revisions were measured with too.
 type workloadAPI struct {
-	router http.Handler
-	table  *recordedTable
-	tokens []string
+	router   http.Handler
+	table    *recordedTable
+	token    string
+	requests []workload.Request // one of each kind, by workload.Kinds
 }
 
 func newWorkloadAPI(tb testing.TB) workloadAPI {
@@ -95,13 +97,19 @@ func newWorkloadAPI(tb testing.TB) workloadAPI {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	tokens, err := signer.Tokens()
+	settings, err := workload.Load("small")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	w := workload.New(settings)
+	requests := w.On(0)
+	token, err := signer.Token(requests[0].User)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	verifier := auth.NewTokenVerifierWithKeyfunc(func(*jwt.Token) (any, error) { return signer.PublicKey(), nil }, workload.Issuer, workload.ClientID)
 	table := &recordedTable{table: awsfake.NewTable(), answers: map[string]recordedAnswer{}}
-	workload.Seed(table.table, 1)
+	w.Seed(table.table)
 	db := dynamodb.New(dynamodb.Options{
 		Region:     "us-east-1",
 		HTTPClient: &http.Client{Transport: table},
@@ -111,12 +119,12 @@ func newWorkloadAPI(tb testing.TB) workloadAPI {
 		}),
 	})
 	router := newRouter(db, nil, verifier, workload.PoolID, workload.ClientID, "Skipli", nil, noBroadcast{}, noBroadcast{})
-	return workloadAPI{router, table, tokens}
+	return workloadAPI{router, table, token, requests}
 }
 
 func (a workloadAPI) send(tb testing.TB, request workload.Request) {
 	req := httptest.NewRequest(request.Method, request.Path, strings.NewReader(request.Body))
-	req.Header.Set("Cookie", "id_token="+a.tokens[request.User])
+	req.Header.Set("Cookie", "id_token="+a.token)
 	req.Header.Set("Accept-Encoding", "gzip")
 	rec := httptest.NewRecorder()
 	a.router.ServeHTTP(rec, req)
@@ -134,11 +142,11 @@ func TestRequestUnits(t *testing.T) {
 		"EditTask":  {1, 1},
 		"OpenBoard": {3, 0},
 	}
-	for _, kind := range workload.Kinds {
+	for i, kind := range workload.Kinds {
 		api := newWorkloadAPI(t)
-		api.send(t, kind.New(0, 0))
-		if got := [2]float64{api.table.read, api.table.write}; got != want[kind.Name] {
-			t.Errorf("%s uses %v read and write units, want %v", kind.Name, got, want[kind.Name])
+		api.send(t, api.requests[i])
+		if got := [2]float64{api.table.read, api.table.write}; got != want[kind] {
+			t.Errorf("%s uses %v read and write units, want %v", kind, got, want[kind])
 		}
 	}
 }
@@ -146,10 +154,10 @@ func TestRequestUnits(t *testing.T) {
 // BenchmarkRequest measures each request of the Benchmark's workload, from
 // the router to the encoded answer.
 func BenchmarkRequest(b *testing.B) {
-	for _, kind := range workload.Kinds {
-		b.Run(kind.Name, func(b *testing.B) {
+	for i, kind := range workload.Kinds {
+		b.Run(kind, func(b *testing.B) {
 			api := newWorkloadAPI(b)
-			request := kind.New(0, 0)
+			request := api.requests[i]
 			b.ReportAllocs()
 			begun := processorTime()
 			for b.Loop() {

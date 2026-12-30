@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -36,16 +37,22 @@ type standIn struct {
 	servers     []*http.Server
 }
 
-func startStandIn() (*standIn, error) {
+// startStandIn starts it with a token for each of as many users.
+func startStandIn(users int) (*standIn, error) {
 	signer, err := workload.NewSigner()
 	if err != nil {
 		return nil, err
 	}
-	s := &standIn{}
-	if s.tokens, err = signer.Tokens(); err != nil {
+	s := &standIn{tokens: make([]string, users)}
+	failures := make([]error, users)
+	var signatures sync.WaitGroup
+	for user := range users {
+		signatures.Go(func() { s.tokens[user], failures[user] = signer.Token(user) })
+	}
+	signatures.Wait()
+	if err := errors.Join(failures...); err != nil {
 		return nil, err
 	}
-	s.reset()
 
 	issuer, err := url.Parse(workload.Issuer)
 	if err != nil {
@@ -85,9 +92,9 @@ func startStandIn() (*standIn, error) {
 }
 
 // reset puts the boards back as they were, so every build reads the same ones.
-func (s *standIn) reset() {
+func (s *standIn) reset(w *workload.Workload) {
 	table := awsfake.NewTable()
-	workload.Seed(table, workload.AllUsers)
+	w.Seed(table)
 	s.table.Store(table)
 }
 
