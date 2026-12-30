@@ -10,12 +10,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { signOut } from "@/offline/signOut";
+
 import Header from "./Header";
 import type { Favorite, Me } from "./loaders";
 
-vi.mock("@/offline/pending", () => ({
-  usePending: () => ({ queued: 0 }),
-}));
+const unsent = vi.hoisted(() => ({ queued: 0 }));
+vi.mock("@/offline/pending", () => ({ usePending: () => unsent }));
 vi.mock("@/offline/network", () => ({ useOffline: () => false }));
 vi.mock("@/offline/signOut", () => ({ signOut: vi.fn() }));
 vi.mock("@/utils/theme", () => ({
@@ -26,6 +27,8 @@ vi.mock("@/utils/theme", () => ({
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.mocked(signOut).mockReset();
+  unsent.queued = 0;
 });
 
 const me: Me = { id: "u1", email: "me@example.com", name: "Me" };
@@ -125,5 +128,59 @@ describe("favorites bar", () => {
     vi.advanceTimersByTime(50);
     fireEvent.click(link("Bravo"));
     expect(where()).toBe("/boards/b");
+  });
+});
+
+describe("signing out", () => {
+  // Signing out takes until finish is called.
+  function holdSignOut() {
+    let finish = () => {};
+    vi.mocked(signOut).mockImplementation(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    return () => finish();
+  }
+
+  it("says it's working, and takes one click only", async () => {
+    const finish = holdSignOut();
+    const user = userEvent.setup();
+    const { where } = renderBar();
+    await user.click(screen.getByRole("button", { name: /Me/ }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Signing out…",
+    });
+    expect(button.disabled).toBe(true);
+    await user.click(button);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(signOut).toHaveBeenCalledOnce();
+
+    finish();
+    await vi.waitFor(() => expect(where()).toBe("/login"));
+  });
+
+  it("says so too when it discards unsaved changes", async () => {
+    unsent.queued = 2;
+    const finish = holdSignOut();
+    const user = userEvent.setup();
+    const { where } = renderBar();
+    await user.click(screen.getByRole("button", { name: /Me/ }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(
+      screen.getByRole("button", { name: "Sign out and discard" }),
+    );
+
+    const dialog = within(screen.getByRole("alertdialog"));
+    const button = dialog.getByRole<HTMLButtonElement>("button", {
+      name: "Signing out…",
+    });
+    expect(button.disabled).toBe(true);
+    await user.click(button);
+    expect(signOut).toHaveBeenCalledOnce();
+
+    finish();
+    await vi.waitFor(() => expect(where()).toBe("/login"));
   });
 });

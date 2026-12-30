@@ -1,0 +1,195 @@
+import "fake-indexeddb/auto";
+
+import { deleteDB } from "idb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LoaderFunctionArgs } from "react-router";
+
+const me = { id: "u1", email: "me@example.com", name: "Me" };
+const onServer = {
+  id: "b1",
+  name: "Board",
+  description: "",
+  owner: me.id,
+  members: [me],
+  cards: [],
+};
+
+// A fake server, whose answers can be held back. As in a browser, aborting
+// a request rejects it.
+const requests: string[] = [];
+const held = new Map<string, Promise<void>>();
+function hold(url: string) {
+  let release = () => {};
+  held.set(url, new Promise((resolve) => (release = resolve)));
+  return () => {
+    held.delete(url);
+    release();
+  };
+}
+vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+  requests.push(url);
+  await Promise.race([
+    held.get(url),
+    new Promise((_, reject) =>
+      init?.signal?.addEventListener("abort", () =>
+        reject(new DOMException("Aborted", "AbortError")),
+      ),
+    ),
+  ]);
+  if (url === "/api/me") return Response.json(me);
+  if (url === "/api/boards/b1") return Response.json(onServer);
+  if (url === "/api/boards") {
+    return Response.json({ boards: [onServer], teamBoards: [] });
+  }
+  return new Response(null, { status: 204 });
+});
+
+vi.mock("@/utils/socket", () => ({
+  socket: { joinEarly: () => () => {} },
+}));
+vi.stubGlobal("navigator", { onLine: true });
+vi.stubGlobal("window", new EventTarget());
+const stored = new Map<string, string>();
+vi.stubGlobal("localStorage", {
+  getItem: (key: string) => stored.get(key) ?? null,
+  setItem: (key: string, value: string) => stored.set(key, value),
+  removeItem: (key: string) => stored.delete(key),
+});
+
+const copy = await import("./copy");
+const session = await import("./session");
+const { signOut } = await import("./signOut");
+const { make, stopPending } = await import("./pending");
+const { boardsLoader, boardListLoader, boardViewLoader, forgetMe } =
+  await import("@/pages/Boards/loaders");
+
+const openBoard = () =>
+  boardViewLoader({
+    params: { boardId: "b1" },
+  } as unknown as LoaderFunctionArgs);
+const requested = (url: string) =>
+  vi.waitFor(() => expect(requests).toContain(url));
+const databases = async () =>
+  (await indexedDB.databases()).map(({ name }) => name);
+const toSignIn = async (loading: Promise<unknown>) => {
+  const answer = await loading.catch((error: unknown) => error);
+  expect(answer).toBeInstanceOf(Response);
+  expect((answer as Response).headers.get("Location")).toBe("/login");
+};
+
+// What main.tsx does when another tab deleted the copy.
+copy.onDeletedElsewhere(() => {
+  stopPending();
+  session.endSession();
+});
+// Another tab signing out, as far as this one can tell.
+async function signOutElsewhere() {
+  session.countSignOut();
+  session.setActiveUser(null);
+  await deleteDB(`skipli-offline-${me.id}`);
+}
+
+beforeEach(() => {
+  requests.length = 0;
+});
+
+afterEach(async () => {
+  held.clear();
+  stopPending();
+  forgetMe();
+  await copy.deleteCopy(me.id);
+  stored.clear();
+});
+
+describe.each([
+  ["in this tab", signOut],
+  ["in another tab", signOutElsewhere],
+])("signing out %s", (_, signOut) => {
+  it.each([
+    ["a board", "/api/boards/b1", openBoard],
+    ["the board list", "/api/boards", boardListLoader],
+  ])("while %s loads leaves nothing here", async (_, url, load) => {
+    await boardsLoader();
+    requests.length = 0;
+    const release = hold(url);
+    const left = toSignIn(load());
+    await requested(url);
+
+    await signOut();
+    release();
+
+    await left;
+    expect(await databases()).toEqual([]);
+  });
+
+  it("keeps an answer from before it out of the next session", async () => {
+    await boardsLoader();
+    const release = hold("/api/boards/b1");
+    const left = toSignIn(openBoard());
+    await requested("/api/boards/b1");
+
+    await signOut();
+    await boardsLoader();
+    release();
+    await left;
+    expect(await copy.loadBoards(me.id)).toEqual([]);
+
+    await openBoard();
+    expect(await copy.loadBoards(me.id)).toMatchObject([{ id: "b1" }]);
+  });
+
+  it("while finding out who is signed in leaves nothing here", async () => {
+    const release = hold("/api/me");
+    const left = toSignIn(boardsLoader());
+    await requested("/api/me");
+
+    await signOut();
+    release();
+
+    await left;
+    expect(await databases()).toEqual([]);
+    expect(session.activeUser()).toBeNull();
+  });
+
+  it("leaves nothing for a later write to bring back", async () => {
+    await boardsLoader();
+    await openBoard();
+    await signOut();
+
+    await copy.saveMe(me);
+    await copy.saveList(me.id, { boards: [], teamBoards: [] });
+    await copy.saveBoard(me.id, onServer);
+    await copy.updateBoard(me.id, "b1", { name: "Late" });
+    await copy.forgetBoard(me.id, "b1");
+    const store = copy.pendingStore(me);
+    const change = { type: "deleteBoard", boardId: "b1" } as const;
+    await expect(store.queue(change, "c1")).rejects.toThrow();
+    await expect(copy.queueAll(me, [{ id: "c1", change }])).rejects.toThrow();
+    await store.remove(1);
+    await store.drop({ seq: 1, id: "c1", change, at: 0 });
+    expect(await store.all()).toEqual([]);
+    await copy.openCopy(me.id);
+
+    expect(await databases()).toEqual([]);
+  });
+});
+
+it("asks the server to end the session before trusting it again", async () => {
+  await boardsLoader();
+  session.setSignOutPending(true);
+  forgetMe();
+  requests.length = 0;
+
+  await toSignIn(boardsLoader());
+  expect(requests).toEqual(["/api/auth/signout"]);
+});
+
+it("signed in again, changes are kept as before", async () => {
+  await boardsLoader();
+  await signOut();
+  await boardsLoader();
+  expect(
+    await make({ type: "updateBoard", boardId: "b1", name: "Renamed" }),
+  ).toBe("accepted");
+  expect((await copy.loadList(me.id))?.boards[0].name).toBe("Renamed");
+});

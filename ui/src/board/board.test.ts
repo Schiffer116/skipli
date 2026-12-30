@@ -23,7 +23,7 @@ const network = { onLine: true };
 vi.stubGlobal("navigator", network);
 vi.stubGlobal("window", new EventTarget());
 
-const { deleteCopy, loadBoard, loadPending, saveBoard } =
+const { createCopy, deleteCopy, loadBoard, loadPending, saveBoard } =
   await import("@/offline/copy");
 const { pending, startPending, stopPending } =
   await import("@/offline/pending");
@@ -101,6 +101,7 @@ beforeEach(async () => {
   fetches.length = 0;
   answer = () => 200;
   network.onLine = true;
+  await createCopy(me.id);
   startPending(me);
   await pending().settled();
   serverCards = loaded;

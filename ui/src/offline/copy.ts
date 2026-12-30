@@ -54,16 +54,47 @@ interface Schema extends DBSchema {
   pending: { key: number; value: PendingChange };
 }
 
-const databases = new Map<string, Promise<IDBPDatabase<Schema>>>();
+type Database = IDBPDatabase<Schema>;
+
+// The copies this tab has open. A copy is opened when a session starts and
+// stays open until it's deleted, here or in another tab. Everything below
+// works on an open one only and never opens it again, so whatever arrives
+// after signing out can't bring the copy back.
+const databases = new Map<string, Promise<Database | null>>();
 
 const nameFor = (userId: string) => `skipli-offline-${userId}`;
 
-function open(userId: string) {
-  let db = databases.get(userId);
-  if (!db) {
-    db = openDB<Schema>(nameFor(userId), 3, {
+const deletedListeners = new Set<() => void>();
+
+// Calls back when a copy open in this tab was deleted from outside it:
+// another tab signed out, or moved a guest's boards into an account.
+export function onDeletedElsewhere(listener: () => void) {
+  deletedListeners.add(listener);
+  return () => void deletedListeners.delete(listener);
+}
+
+// Opens the copy, or resolves to null when there is none and create is false.
+async function connect(userId: string, create: boolean) {
+  let missing = false;
+  let db: Database | undefined;
+  let blocked = false;
+  // Leaves a copy opened since alone.
+  const forget = () => {
+    if (databases.get(userId) === connection) databases.delete(userId);
+  };
+  const connection: Promise<Database | null> = openDB<Schema>(
+    nameFor(userId),
+    3,
+    {
       async upgrade(db, oldVersion, _, tx) {
         if (oldVersion < 1) {
+          if (!create) {
+            missing = true;
+            // Aborted, the database is never made.
+            tx.done.catch(() => {});
+            tx.abort();
+            return;
+          }
           db.createObjectStore("meta");
           db.createObjectStore("boards", { keyPath: "id" });
           db.createObjectStore("pending", {
@@ -97,40 +128,85 @@ function open(userId: string) {
           }
         }
       },
-      // Another tab is deleting this copy (signing out, or a guest's boards
-      // moving into an account): let it.
-      blocking() {
-        databases.delete(userId);
-        void db?.then((db) => db.close());
+      // Another tab is deleting this copy, or a newer version of the app is
+      // upgrading it: let it.
+      blocking(_, newVersion) {
+        blocked = true;
+        db?.close();
+        if (databases.get(userId) !== connection) return;
+        forget();
+        if (newVersion === null) {
+          deletedListeners.forEach((listener) => listener());
+        }
       },
-    });
-    databases.set(userId, db);
-  }
+      // The browser closed it, as when the site's data is cleared.
+      terminated() {
+        if (databases.get(userId) !== connection) return;
+        forget();
+        deletedListeners.forEach((listener) => listener());
+      },
+    },
+  ).then(
+    (opened) => {
+      db = opened;
+      if (blocked) db.close();
+      return db;
+    },
+    (error) => {
+      forget();
+      if (missing) return null;
+      throw error;
+    },
+  );
+  databases.set(userId, connection);
+  return connection;
+}
+
+// Opens this person's copy as their session starts, making it if this
+// device has none. Only signing in, or starting as a guest, makes one.
+export async function createCopy(userId: string) {
+  if (await databases.get(userId)) return;
+  await connect(userId, true);
+}
+
+// Opens this person's copy if this device has one.
+export async function openCopy(userId: string) {
+  if (await databases.get(userId)) return;
+  await connect(userId, false);
+}
+
+const opened = async (userId: string) => (await databases.get(userId)) ?? null;
+
+// For a change being kept, which must not be lost without a word.
+async function required(userId: string) {
+  const db = await opened(userId);
+  if (!db) throw new Error("There is no Offline copy to keep this in");
   return db;
 }
 
 export async function deleteCopy(userId: string) {
   const db = databases.get(userId);
   databases.delete(userId);
-  (await db)?.close();
+  (await db?.catch(() => null))?.close();
   await deleteDB(nameFor(userId));
 }
 
 export async function loadMe(userId: string) {
-  return (await (await open(userId)).get("meta", "me")) as Me | undefined;
+  return (await (await opened(userId))?.get("meta", "me")) as Me | undefined;
 }
 
 export async function saveMe(me: Me) {
-  await (await open(me.id)).put("meta", me, "me");
+  await (await opened(me.id))?.put("meta", me, "me");
 }
 
 export async function loadList(userId: string) {
-  return (await (await open(userId)).get("meta", "list")) as
+  return (await (await opened(userId))?.get("meta", "list")) as
     SavedList | undefined;
 }
 
 export async function saveList(userId: string, list: BoardList) {
-  const db = await open(userId);
+  const db = await opened(userId);
+  if (!db) return;
   const tx = db.transaction(["meta", "boards"], "readwrite");
   await tx.objectStore("meta").put({ ...list, savedAt: Date.now() }, "list");
 
@@ -146,18 +222,19 @@ export async function saveList(userId: string, list: BoardList) {
 }
 
 export async function loadBoard(userId: string, boardId: string) {
-  return (await open(userId)).get("boards", boardId);
+  return (await opened(userId))?.get("boards", boardId);
 }
 
 export async function loadBoards(userId: string) {
-  return (await open(userId)).getAll("boards");
+  return (await (await opened(userId))?.getAll("boards")) ?? [];
 }
 
 export async function saveBoard(
   userId: string,
   board: Omit<SavedBoard, "savedAt">,
 ) {
-  await (await open(userId)).put("boards", { ...board, savedAt: Date.now() });
+  const db = await opened(userId);
+  await db?.put("boards", { ...board, savedAt: Date.now() });
 }
 
 // Updates part of a saved board, if this device has it.
@@ -166,7 +243,8 @@ export async function updateBoard(
   boardId: string,
   update: Partial<Omit<SavedBoard, "id" | "savedAt">>,
 ) {
-  const db = await open(userId);
+  const db = await opened(userId);
+  if (!db) return;
   const tx = db.transaction("boards", "readwrite");
   const board = await tx.store.get(boardId);
   if (board) await tx.store.put({ ...board, ...update, savedAt: Date.now() });
@@ -174,7 +252,7 @@ export async function updateBoard(
 }
 
 export async function forgetBoard(userId: string, boardId: string) {
-  await (await open(userId)).delete("boards", boardId);
+  await (await opened(userId))?.delete("boards", boardId);
 }
 
 // A board with a change laid on top: a Board change to its cards, or a
@@ -194,7 +272,7 @@ export function withChange<B extends Omit<SavedBoard, "savedAt">>(
 }
 
 export async function loadPending(userId: string) {
-  return (await open(userId)).getAll("pending");
+  return (await (await opened(userId))?.getAll("pending")) ?? [];
 }
 
 type QueueTransaction = IDBPTransaction<
@@ -241,7 +319,10 @@ async function queueIn(
 }
 
 const queueTransaction = async (userId: string) =>
-  (await open(userId)).transaction(["pending", "meta", "boards"], "readwrite");
+  (await required(userId)).transaction(
+    ["pending", "meta", "boards"],
+    "readwrite",
+  );
 
 // Queues changes made elsewhere (a guest's, moving into this person's
 // account) as this person's Pending changes, all or none, in order. One
@@ -274,12 +355,13 @@ export function pendingStore(me: Me): PendingStore {
     all: () => loadPending(me.id),
 
     async remove(seq) {
-      await (await open(me.id)).delete("pending", seq);
+      await (await opened(me.id))?.delete("pending", seq);
     },
 
     // Discards a change, and marks what it touched as out of date.
     async drop({ seq, change }) {
-      const db = await open(me.id);
+      const db = await opened(me.id);
+      if (!db) return;
       const tx = db.transaction(["pending", "meta", "boards"], "readwrite");
       await tx.objectStore("pending").delete(seq);
       if (!isBoardChange(change)) {

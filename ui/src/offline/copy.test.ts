@@ -1,17 +1,19 @@
 import "fake-indexeddb/auto";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { Change } from "./changes";
 
 import { openDB } from "idb";
 
 import {
+  createCopy,
   deleteCopy,
   loadBoard,
   loadBoards,
   loadList,
   loadPending,
+  openCopy,
   pendingStore,
   saveBoard,
   saveList,
@@ -37,6 +39,11 @@ const saved = (id: string) => ({
   owner: me.id,
   members: [me],
   cards: [],
+});
+
+beforeEach(async () => {
+  await createCopy(me.id);
+  await createCopy(other.id);
 });
 
 afterEach(async () => {
@@ -158,6 +165,7 @@ describe("dropping a change", () => {
 
 describe("an Offline copy from before change ids", () => {
   it("discards refused changes and gives pending ones an id", async () => {
+    await deleteCopy(me.id);
     const old = await openDB(`skipli-offline-${me.id}`, 1, {
       upgrade(db) {
         db.createObjectStore("meta");
@@ -177,6 +185,7 @@ describe("an Offline copy from before change ids", () => {
     await old.add("rejected", { change, status: 404, message: "", at: 1 });
     await old.put("meta", 1, "rejectedSeen");
     old.close();
+    await openCopy(me.id);
 
     const [pending] = await loadPending(me.id);
     expect(pending).toMatchObject({ seq: 1, change });

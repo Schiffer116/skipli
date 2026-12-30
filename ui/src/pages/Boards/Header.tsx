@@ -18,7 +18,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { LogIn, LogOut } from "lucide-react";
+import { Loader2, LogIn, LogOut } from "lucide-react";
 
 import AppearanceMenu from "@/components/AppearanceMenu";
 import UserAvatar from "@/components/UserAvatar";
@@ -53,7 +53,7 @@ import { apiFetch } from "@/utils/apiFetch";
 import { SpaceKeyboardSensor } from "@/utils/keyboardSensor";
 
 import { clampToBar } from "./clampToBar";
-import { forgetMe, type Favorite, type Me } from "./loaders";
+import type { Favorite, Me } from "./loaders";
 
 type HeaderProps = {
   me: Me;
@@ -72,13 +72,21 @@ export default function Header({
   const [error, setError] = useState("");
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const offline = useOffline();
-  const unsaved = usePending().queued;
+  const [signingOut, setSigningOut] = useState(false);
+  const { queued } = usePending();
+  // Signing out empties the queue, while the dialog still says what was in it.
+  const [discarded, setDiscarded] = useState(0);
+  const unsaved = signingOut ? discarded : queued;
   const navigate = useNavigate();
 
   const finishSignOut = async () => {
-    await signOut();
-    forgetMe();
-    navigate("/login", { replace: true });
+    setDiscarded(queued);
+    setSigningOut(true);
+    try {
+      await signOut();
+    } finally {
+      navigate("/login", { replace: true });
+    }
   };
 
   const saveName = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -121,6 +129,7 @@ export default function Header({
             <Dialog
               open={open}
               onOpenChange={(open) => {
+                if (signingOut) return;
                 setOpen(open);
                 setError("");
               }}
@@ -174,6 +183,7 @@ export default function Header({
                       variant="ghost"
                       type="button"
                       className="sm:mr-auto"
+                      disabled={signingOut}
                       onClick={() => {
                         if (unsaved === 0) {
                           void finishSignOut();
@@ -184,15 +194,23 @@ export default function Header({
                         setConfirmSignOut(true);
                       }}
                     >
-                      <LogOut />
-                      Sign out
+                      {signingOut ? (
+                        <Loader2 className="animate-spin" />
+                      ) : (
+                        <LogOut />
+                      )}
+                      {signingOut ? "Signing out…" : "Sign out"}
                     </Button>
                     <DialogClose asChild>
-                      <Button variant="outline" type="button">
+                      <Button
+                        variant="outline"
+                        type="button"
+                        disabled={signingOut}
+                      >
                         Cancel
                       </Button>
                     </DialogClose>
-                    <Button type="submit" disabled={offline}>
+                    <Button type="submit" disabled={offline || signingOut}>
                       Save
                     </Button>
                   </DialogFooter>
@@ -203,7 +221,12 @@ export default function Header({
         </div>
       </div>
 
-      <AlertDialog open={confirmSignOut} onOpenChange={setConfirmSignOut}>
+      <AlertDialog
+        open={confirmSignOut}
+        onOpenChange={(open) => {
+          if (!signingOut) setConfirmSignOut(open);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -215,9 +238,19 @@ export default function Header({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Stay signed in</AlertDialogCancel>
-            <AlertDialogAction onClick={finishSignOut}>
-              Sign out and discard
+            <AlertDialogCancel disabled={signingOut}>
+              Stay signed in
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={signingOut}
+              onClick={(e) => {
+                // Stays open to show that it's working.
+                e.preventDefault();
+                void finishSignOut();
+              }}
+            >
+              {signingOut && <Loader2 className="animate-spin" />}
+              {signingOut ? "Signing out…" : "Sign out and discard"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

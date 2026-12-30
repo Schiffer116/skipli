@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { loadBoard } from "@/offline/copy";
+import { sessionSignal } from "@/offline/session";
 import { useMe } from "@/pages/Boards/favorites";
 import type { CardType } from "@/pages/Boards/Board/Card";
 
@@ -34,13 +35,16 @@ export default function useOpenBoard(
       boardId,
       loaded,
       async () => {
+        const session = sessionSignal();
         try {
           const fresh = await fetchBoard(userId, boardId);
           onFresh(fresh);
           return fresh.cards;
         } catch (error) {
-          // A board that's gone has left the Offline copy.
-          if (!(await loadBoard(userId, boardId))) onFresh("gone");
+          // A board that's gone has left the Offline copy; signing out
+          // leaves no copy at all.
+          if (!session.aborted && !(await loadBoard(userId, boardId)))
+            onFresh("gone");
           throw error;
         }
       },
