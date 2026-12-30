@@ -43,7 +43,7 @@ func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, u
 
 func (h *Handler) RegisterRoutes(router *http.ServeMux) {
 	router.HandleFunc("GET /boards", h.tokens.RequireAuth(h.list))
-	router.HandleFunc("GET /boards/{id}", h.member(h.get))
+	router.HandleFunc("GET /boards/{id}", h.tokens.RequireAuth(h.get))
 	router.HandleFunc("POST /boards", h.tokens.RequireAuth(h.create))
 	router.HandleFunc("PUT /boards/order", h.tokens.RequireAuth(h.order))
 	router.HandleFunc("PUT /boards/favorites/order", h.tokens.RequireAuth(h.orderFavorites))
@@ -59,8 +59,8 @@ func (h *Handler) member(next http.HandlerFunc) http.HandlerFunc {
 
 // RequireMember is tokens.RequireAuth plus a check that the caller is a
 // member of the board named by the {param} path value. Every route under a
-// board goes through it: a non-member gets 403, and a board that doesn't
-// exist gets 404.
+// board goes through it, except opening the board, whose own Query finds the
+// members: a non-member gets 403, and a board that doesn't exist gets 404.
 func RequireMember(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, param string, next http.HandlerFunc) http.HandlerFunc {
 	return tokens.RequireAuth(func(w http.ResponseWriter, req *http.Request) {
 		ctx := req.Context()
@@ -78,12 +78,20 @@ func RequireMember(db *dynamodb.Client, table string, tokens *auth.TokenVerifier
 			http.Error(w, "failed to check membership", http.StatusInternalServerError)
 		case status == http.StatusOK:
 			next(w, req)
-		case status == http.StatusNotFound:
-			http.NotFound(w, req)
 		default:
-			http.Error(w, "not a member of this board", http.StatusForbidden)
+			refuse(w, req, status)
 		}
 	})
+}
+
+// refuse answers someone who may not open the board: 404 when it doesn't
+// exist, otherwise 403.
+func refuse(w http.ResponseWriter, req *http.Request, status int) {
+	if status == http.StatusNotFound {
+		http.NotFound(w, req)
+		return
+	}
+	http.Error(w, "not a member of this board", http.StatusForbidden)
 }
 
 type CreateRequest struct {

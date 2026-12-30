@@ -290,8 +290,13 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 					if len(sent) != 0 {
 						t.Errorf("rejected request was broadcast: %v", sent)
 					}
+					// Opening a board finds its members in the board's own Query.
+					lookup := "GetItem"
+					if r.method == "GET" && strings.HasSuffix(r.path, "{board}") {
+						lookup = "Query"
+					}
 					for _, call := range calls {
-						if call != "GetItem" {
+						if call != lookup {
 							t.Errorf("rejected request made a %s call: %v", call, calls)
 						}
 					}
@@ -300,8 +305,8 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 		}
 	}
 
-	// A member opening the board gets all of it from one membership check,
-	// one Query and one profile lookup.
+	// A member opening the board gets all of it from one Query, which also
+	// shows the membership, and one profile lookup.
 	t.Run("whole board", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/boards/b1", nil)
 		req.AddCookie(&http.Cookie{Name: "id_token", Value: signToken(t, key, "u-member")})
@@ -316,8 +321,8 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 		if got := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || got != want {
 			t.Errorf("got %d %s\nwant 200 %s", rec.Code, got, want)
 		}
-		if got := strings.Join(calls, ","); got != "GetItem,Query,BatchGetItem" {
-			t.Errorf("calls = %s, want GetItem,Query,BatchGetItem", got)
+		if got := strings.Join(calls, ","); got != "Query,BatchGetItem" {
+			t.Errorf("calls = %s, want Query,BatchGetItem", got)
 		}
 	})
 }
