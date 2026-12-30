@@ -1,6 +1,6 @@
 # Sending a board only when it changed
 
-Design for approval, 29 December 2026. Nothing is built.
+Approved on 30 December 2026. The API change is built (`api/internal/board/entity_tag.go`); the Benchmark change is not.
 
 ## Recommendation
 
@@ -10,18 +10,20 @@ Now that responses are compressed, a stored version costs more in DynamoDB write
 
 ## The design
 
-**Server.** `GET /boards/{id}` runs `RequireMember` and reads the board as today. It hashes the JSON (SHA-256, 14 µs for 14 KB on a development machine) and sends:
+**Server.** `GET /boards/{id}` runs `RequireMember` and reads the board as today. It hashes the JSON (SHA-256, about 9 µs for 14 KB on a development machine) and sends:
 
 - `ETag: W/"<hash>"`. It is weak because the gzip and plain bodies share it.
 - `Cache-Control: private, no-cache`: the browser may keep the body, but must ask before each use.
 
 If `If-None-Match` names the same hash, the answer is 304 with those headers and no body. `Vary: Accept-Encoding` stays, and `compression.go` already passes answers without a body.
 
-**App.** No change. The browser keeps the body, sends `If-None-Match` and gives `fetch` a normal 200 with the kept body. I confirmed this in Chromium with a small test server. `fetchBoard` then lays Pending changes on top as today. The Offline copy cannot serve as the body for a 304, because it also holds Pending and live changes.
+**App.** No change. The browser keeps the body, sends `If-None-Match` and gives `fetch` a normal 200 with the kept body. This was confirmed in Chromium with the app itself. `fetchBoard` then lays Pending changes on top as today. The Offline copy cannot serve as the body for a 304, because it also holds Pending and live changes.
 
 Older app versions benefit too. skipli-cli sends no `If-None-Match`, so it always gets the whole board.
 
-**CloudFront and API Gateway.** Caching is disabled for `/api/*` and all viewer headers but Host are forwarded. AWS's documentation conflicts here: it lists `If-None-Match` as forwarded, but says conditional requests are "not supported" when cookies are forwarded, as ours are. This must be tested on Development first. If the header is lost, a CloudFront function can copy it to another header that the server also reads.
+**CloudFront and API Gateway.** Caching is disabled for `/api/*` and all viewer headers but Host are forwarded. AWS's documentation conflicts on `If-None-Match`, so it was tested on Development on 30 December 2026: API Gateway refuses requests with more than about 10 KB of headers (431, with its own request id). An 11 KB `If-None-Match` sent through CloudFront gets that refusal, with and without a cookie, just as an 11 KB unrelated header does, and a 6 KB one passes. So CloudFront forwards the header. The remaining step, from API Gateway to the Lambda, is checked after deployment.
+
+If the header were ever lost, copying it to another name in a CloudFront function is **not proven safe**: the server would answer 304 to a request that CloudFront considers unconditional. That would first have to be tested on Development, with cookies.
 
 ## Correctness
 
@@ -31,7 +33,7 @@ Older app versions benefit too. skipli-cli sends no `If-None-Match`, so it alway
 | Write that fails halfway, concurrent writes, read during a write | The hash describes exactly what was read. The next open compares again, so no copy is wrongly labelled for good |
 | Boards that exist already | Nothing to migrate |
 | New response format after a deployment | The hash changes by itself |
-| Eventually consistent read | **Can miss a write from moments before**, as today. A 304 then confirms the same outdated board that a full answer would have sent. See question 1 |
+| Eventually consistent read | **Can miss a write from moments before**, as today. A 304 then confirms the same outdated board that a full answer would have sent. See decision 2 |
 
 ## Units and cost
 
@@ -76,26 +78,27 @@ It would replace the hash behind the same `ETag`.
 
 ## Risks
 
-- CloudFront may drop `If-None-Match` (above). The result is today's behaviour, not a wrong answer.
-- The browser's kept body outlives sign-out, while the Offline copy is deleted. Sign-out should answer `Clear-Site-Data: "cache"`; support must be checked in each browser. Another person still gets 403 from the server.
+- `If-None-Match` could still be lost on the way to the Lambda. The result is today's behaviour, not a wrong answer.
+- What the browser keeps can outlive a session. This is not new: Chromium already keeps `/api/boards/{id}`, `/api/boards` and `/api/me` today. Sign-out and a successful sign-in now answer `Clear-Site-Data: "cache"`, which deletes all three; the sign-in covers an account change without sign-out and a sign-out made offline. The service worker's copy of the app stays. Clearing added about 3 ms to an answer with nothing kept, 0.14 s with 1,000 answers kept and 0.45 s with 4,000 (Chromium 155). Firefox 94 to 137 and Safari before 17 ignore the header, and Chromium's support is listed as partial. Another person still gets 403 from the server.
 - Browsers may discard the body, and real use may differ from the Benchmark's 80%.
 - DynamoDB remains the largest cost. Only caching (capacity report, change 3) would reduce it.
 
 ## Tests
 
-- **Go:** an unchanged board gives 304 with headers and no body, also through the Lambda adapter; every kind of Board change, board edit, invite and rename gives 200; a non-member with a matching hash gets 403, and a deleted board 404.
-- **End to end, local, then through CloudFront on Development:** open a board twice (304); edit it from skipli-cli (200, edit shown); rename a member; edit offline and reconnect; sign out and find no kept body.
+- **Go:** an unchanged board gives 304 with headers and no body, also through the Lambda adapter, which splits an `If-None-Match` list into several values; every kind of Board change, board edit, invite and rename gives 200; a non-member with a matching hash gets 403 without an ETag, and a deleted board 404.
+- **End to end, local, then through CloudFront on Development:** open a board twice (304); edit it from skipli-cli (200, edit shown); rename a member; edit offline and reconnect; sign out, or sign in again without signing out, and find nothing kept. The Offline copy in IndexedDB after sign-out is outside these tests; the Division `sign-out-offline-copy` changes it.
 
 ## Pull requests
 
-1. **API:** hash, 304 and headers, sign-out header, tests, and the CloudFront function only if Development shows it is needed.
+1. **API:** hash, 304 and headers, the header that clears at sign-out and sign-in, and tests.
 2. **Benchmark:** `workload.js` sends `If-None-Match`; record data sent and the share of 304 answers; correct the capacity report's data cost.
 3. **Stored version**, only if real use shows fewer than about 9 edits per 100 opens: first every write advances it, then, once that is deployed everywhere, the check uses it.
 
-## Questions for the user
+## Decisions of the user, 30 December 2026
 
-1. **Is a check as fresh as today's reads enough?** Strongly consistent reads would close the moment described above, but cost about $270 per hour more at the target, which exceeds the saving. I recommend yes.
-2. **May the browser keep board contents on disk until sign-out,** as the Offline copy already does? I recommend yes.
-3. **Is the Benchmark's 24 edits per 100 opens realistic?** If real use is mostly reading, the stored version becomes worthwhile.
+1. **The hash is approved.** The stored version stays a later option.
+2. **A check as fresh as today's reads is enough.** A person who opens a board just as a teammate changes it can miss the change until they reload, as today; [issue 61](https://github.com/Schiffer116/skipli/issues/61) tracks that. Strongly consistent reads would cost about $270 per hour more at the target.
+3. **The browser may keep board contents until sign-out,** as the Offline copy does.
+4. **24 edits per 100 opens is accepted as realistic.**
 
-Sources: AWS on [transaction isolation and cost](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html), [CloudFront request headers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/RequestAndResponseBehaviorCustomOrigin.html) and [cookies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Cookies.html).
+Sources: AWS on [transaction isolation and cost](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html), [CloudFront request headers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/RequestAndResponseBehaviorCustomOrigin.html) and [cookies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Cookies.html), and [browser support for `Clear-Site-Data`](https://github.com/mdn/browser-compat-data/blob/main/http/headers/Clear-Site-Data.json).
