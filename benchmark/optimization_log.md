@@ -167,3 +167,55 @@ requests/s (+46%), p95 160 -> 119 ms, p99 314 -> 217 ms, 421 -> 362 MB of
 memory, DynamoDB units unchanged. The share is smaller, as WebSockets and
 presence are part of the work now, but more time is saved per request, as some
 boards are large.
+
+## Not kept: edit a task without reading it first
+
+An edit read the task to learn which card it is in now, then wrote it. The
+write already fails when the task isn't where the change saw it, so only then is
+it searched for. 671 -> 643 us (-4%), 1,397 -> 1,460 requests/s (+4%); an edit
+by itself 390 -> 288 us, 1,290 -> 885 allocations, and 0.5 read units instead
+of 1, all with the traffic from before January 2027.
+
+A task that a teammate has moved costs one failed write more than before, 1
+write unit. The search for it reads consistently at once, for twice the read
+units, as an edit right after a move would otherwise be refused as gone.
+
+With realistic traffic, against c42f173, the server gains nothing that can be
+measured: 2,830 -> 2,807 us (p=0.49), 334 -> 336 requests/s (p=0.36), p99 the
+same. p95 fell from 153 to 137 ms (p=0.02), but single measurements of it vary
+by 9%. 11.39 -> 11.29 read units per request, write units unchanged at 0.22, as
+this traffic edits no moved tasks. An edit by itself still takes 384 -> 284 us
+(-26%) and 1,298 -> 890 allocations. Edits are 12 of 63 requests, so that is
+some 19 us of the average request, under 1%.
+
+## Not kept: profile-guided build
+
+A build guided by a processor profile of opening boards and editing tasks:
+620 -> 627 us, no difference (p=0.09). Little of the time is in the API's own
+code. This entry and the next two were measured with tokens remembered as well,
+which has since been taken out of this sequence.
+
+## No option of the SDK saves anything
+
+Response checksums, endpoint discovery, account endpoints, clock correction,
+retries and a fixed endpoint, each switched off by itself: a call stays at 47
+us without the network, within 1 us. That cost is the SDK building, signing and
+cloning each request; two calls are about a fifth of the average request.
+
+## Not kept: Go 1.27
+
+Its rewritten compression made no difference: 526 -> 522 us (p=0.18), the same
+requests/s and memory.
+
+## Not kept: compress with klauspost/compress
+
+Compression was the largest single cost left, 15% of the processor time, most
+of it in building code tables for each answer. This library's encoder needs
+half the time for a board's answer (43 -> 22 us by itself) and makes it 5%
+smaller. 618 -> 566 us (-8%), 1,527 -> 1,660 requests/s (+9%), p99 76 -> 72 ms.
+That was with the traffic from before January 2027.
+
+With realistic traffic, against 5edeea1: 1,859 -> 1,824 us (-1.9%, p=0.03), 487
+-> 494 requests/s (p=0.42), p95 and p99 the same, answers 5.5% smaller. Three of
+four opens are now answered with 304 and no body, so little is left to compress.
+That is under 3%, and not worth a dependency.
