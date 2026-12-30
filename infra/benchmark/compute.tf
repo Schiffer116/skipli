@@ -90,16 +90,30 @@ resource "aws_iam_instance_profile" "instance" {
 }
 
 resource "aws_instance" "server" {
+  count                  = max(var.server_counts...)
   ami                    = data.aws_ssm_parameter.amazon_linux.insecure_value
   instance_type          = var.server_instance_type
   subnet_id              = aws_subnet.benchmark.id
   vpc_security_group_ids = [aws_security_group.server.id]
   iam_instance_profile   = aws_iam_instance_profile.instance["Server"].name
 
+  dynamic "instance_market_options" {
+    for_each = var.server_purchase_option == "spot" ? [1] : []
+    content {
+      market_type = "spot"
+      spot_options {
+        spot_instance_type             = "one-time"
+        instance_interruption_behavior = "terminate"
+      }
+    }
+  }
+
   # Each instance shuts itself down after two hours; this makes that final.
   instance_initiated_shutdown_behavior = "terminate"
   user_data_replace_on_change          = true
   user_data = templatefile("${path.module}/server_user_data.sh.tftpl", {
+    server_number       = count.index + 1
+    profiling           = var.profile_seconds > 0
     bucket              = aws_s3_bucket.benchmark.id
     region              = var.region
     table_name          = aws_dynamodb_table.benchmark.name
@@ -127,7 +141,7 @@ resource "aws_instance" "server" {
     aws_vpc_security_group_egress_rule.https,
   ]
 
-  tags = { Name = "skipli-benchmark-server" }
+  tags = { Name = "skipli-benchmark-server-${count.index + 1}" }
 }
 
 resource "aws_instance" "load_generator" {
@@ -142,7 +156,11 @@ resource "aws_instance" "load_generator" {
   user_data = templatefile("${path.module}/load_generator_user_data.sh.tftpl", {
     bucket              = aws_s3_bucket.benchmark.id
     region              = var.region
-    server_address      = aws_instance.server.private_ip
+    server_addresses    = join(" ", aws_instance.server[*].private_ip)
+    server_counts       = join(" ", var.server_counts)
+    request_rate        = var.request_rate == null ? "" : var.request_rate
+    hold_seconds        = var.hold_seconds
+    profile_seconds     = var.profile_seconds
     user_count          = local.user_count
     password_parameter  = aws_ssm_parameter.user_password.name
     user_pool_client_id = aws_cognito_user_pool_client.benchmark.id
@@ -163,6 +181,8 @@ resource "aws_instance" "load_generator" {
     aws_iam_role_policy.password_access,
     aws_vpc_security_group_egress_rule.api,
     aws_vpc_security_group_ingress_rule.api,
+    aws_vpc_security_group_egress_rule.profiles,
+    aws_vpc_security_group_ingress_rule.profiles,
   ]
 
   tags = { Name = "skipli-benchmark-load-generator" }

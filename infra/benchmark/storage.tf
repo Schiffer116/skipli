@@ -1,10 +1,24 @@
 # The same keys and index as the Skipli table in infra/api.tf, without its
-# throughput limits, which would be reached long before the server's own.
+# low throughput limits, which would be reached long before the servers' own.
 resource "aws_dynamodb_table" "benchmark" {
   name         = "SkipliBenchmark"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "PK"
   range_key    = "SK"
+
+  # Reaching this is throttling, which the report flags.
+  on_demand_throughput {
+    max_read_request_units  = var.table_maximum_read_units
+    max_write_request_units = var.table_maximum_write_units
+  }
+
+  dynamic "warm_throughput" {
+    for_each = var.table_warm_read_units == null && var.table_warm_write_units == null ? [] : [1]
+    content {
+      read_units_per_second  = coalesce(var.table_warm_read_units, 12000)
+      write_units_per_second = coalesce(var.table_warm_write_units, 4000)
+    }
+  }
 
   attribute {
     name = "PK"
@@ -35,6 +49,11 @@ resource "aws_dynamodb_table" "benchmark" {
     }
 
     projection_type = "KEYS_ONLY"
+
+    on_demand_throughput {
+      max_read_request_units  = var.table_maximum_read_units
+      max_write_request_units = var.table_maximum_write_units
+    }
   }
 }
 

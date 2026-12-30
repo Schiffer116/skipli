@@ -9,7 +9,7 @@ data "aws_ec2_instance_type_offerings" "available" {
 }
 
 locals {
-  # Both instances share a zone, so the network between them adds as little
+  # All instances share a zone, so the network between them adds as little
   # as possible to the response times.
   availability_zones = sort(setintersection([
     for offering in data.aws_ec2_instance_type_offerings.available : toset(offering.locations)
@@ -32,7 +32,7 @@ resource "aws_internet_gateway" "benchmark" {
 
 # Public addresses are for outbound traffic only (Cognito, packages): no
 # security group rule admits anything from the internet. A NAT gateway would
-# cost more than both instances.
+# cost more than a few instances.
 resource "aws_subnet" "benchmark" {
   vpc_id                  = aws_vpc.benchmark.id
   cidr_block              = "10.20.0.0/24"
@@ -77,7 +77,7 @@ resource "aws_vpc_endpoint" "gateway" {
 
 resource "aws_security_group" "server" {
   name        = "skipli-benchmark-server"
-  description = "Benchmarked server"
+  description = "Benchmarked servers"
   vpc_id      = aws_vpc.benchmark.id
 
   tags = { Name = "skipli-benchmark-server" }
@@ -100,6 +100,27 @@ resource "aws_vpc_security_group_ingress_rule" "api" {
   to_port                      = 3000
 }
 
+# Profiles have a port of their own, which only the load generator reaches.
+resource "aws_vpc_security_group_ingress_rule" "profiles" {
+  count                        = var.profile_seconds > 0 ? 1 : 0
+  security_group_id            = aws_security_group.server.id
+  description                  = "Profiles, from the load generator only"
+  referenced_security_group_id = aws_security_group.load_generator.id
+  ip_protocol                  = "tcp"
+  from_port                    = 6060
+  to_port                      = 6060
+}
+
+resource "aws_vpc_security_group_egress_rule" "profiles" {
+  count                        = var.profile_seconds > 0 ? 1 : 0
+  security_group_id            = aws_security_group.load_generator.id
+  description                  = "Profiles of the benchmarked servers"
+  referenced_security_group_id = aws_security_group.server.id
+  ip_protocol                  = "tcp"
+  from_port                    = 6060
+  to_port                      = 6060
+}
+
 resource "aws_vpc_security_group_egress_rule" "https" {
   for_each = {
     server         = aws_security_group.server.id
@@ -115,7 +136,7 @@ resource "aws_vpc_security_group_egress_rule" "https" {
 
 resource "aws_vpc_security_group_egress_rule" "api" {
   security_group_id            = aws_security_group.load_generator.id
-  description                  = "API of the benchmarked server"
+  description                  = "API of the benchmarked servers"
   referenced_security_group_id = aws_security_group.server.id
   ip_protocol                  = "tcp"
   from_port                    = 3000

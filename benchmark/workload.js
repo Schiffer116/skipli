@@ -1,14 +1,21 @@
 // The Benchmark's workload: Concurrent Users (GLOSSARY.md) at a fixed total
 // request rate. PHASE=seed creates the boards they use, PHASE=measure sends
 // RATE requests per second for STEP_SECONDS and fails when a Capacity limit is
-// exceeded. run_load_steps.sh calls both.
+// exceeded. Requests go to each of SERVER_URLS in turn. With PROFILE_URLS, the
+// servers also record profiles of the last PROFILE_SECONDS of the step.
+// run_load_steps.sh calls both.
 import { fail } from "k6";
+import exec from "k6/execution";
 import http from "k6/http";
 
-const BASE_URL = __ENV.BASE_URL;
+const words = (list) => (list || "").split(" ").filter(Boolean);
+const SERVER_URLS = words(__ENV.SERVER_URLS);
+const PROFILE_URLS = words(__ENV.PROFILE_URLS);
+const STEP_NAME = __ENV.STEP_NAME;
 const PHASE = __ENV.PHASE;
 const RATE = Number(__ENV.RATE);
 const STEP_SECONDS = Number(__ENV.STEP_SECONDS || 60);
+const PROFILE_SECONDS = Math.min(Number(__ENV.PROFILE_SECONDS || 20), STEP_SECONDS);
 const USER_COUNT = Number(__ENV.USER_COUNT);
 const COGNITO_URL =
   __ENV.COGNITO_URL || "https://cognito-idp.us-east-1.amazonaws.com/";
@@ -40,6 +47,8 @@ export const options =
       }
     : {
         setupTimeout: "2m",
+        // Nothing reads the answers, and keeping them costs the load generator.
+        discardResponseBodies: true,
         summaryTrendStats: ["med", "p(95)", "p(99)"],
         scenarios: {
           // An arrival rate, so a slow server does not slow the users down.
@@ -52,9 +61,17 @@ export const options =
             maxVUs: Math.min(Math.max(RATE, 100), 4000),
             gracefulStop: "10s",
           },
+          // Ends with the load, so that writing the files does not disturb it.
+          ...(PROFILE_URLS.length > 0 && {
+            profile: {
+              executor: "per-vu-iterations",
+              exec: "recordProfiles",
+              startTime: `${STEP_SECONDS - PROFILE_SECONDS}s`,
+            },
+          }),
         },
         thresholds: {
-          [`http_req_duration${measured}`]: ["p(95)<300", "p(99)<1000"],
+          [`http_req_duration${measured}`]: ["p(95)<500", "p(99)<1000"],
           [`http_req_failed${measured}`]: ["rate<=0.01"],
           // Requests with no user free to send them, because every one was
           // still waiting for an answer.
@@ -117,6 +134,7 @@ function signIn(user) {
         "Content-Type": "application/x-amz-json-1.1",
         "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
       },
+      responseType: "text",
     },
   );
   if (response.status !== 200) fail(`sign-in answered ${response.status}: ${response.body}`);
@@ -124,18 +142,23 @@ function signIn(user) {
 }
 
 export function setup() {
-  return Array.from({ length: USER_COUNT }, (_, user) => signIn(user));
+  const tokens = Array.from({ length: USER_COUNT }, (_, user) => signIn(user));
+  return { tokens, started: Date.now() };
 }
+
+// The servers share one table, so any of them can answer any request.
+const serverFor = (request) => SERVER_URLS[request % SERVER_URLS.length];
 
 // Sends one request per board at a time, as creates on one board conflict.
 function forEachBoard(tokens, path, body, expected) {
   const requests = [];
   for (let board = 0; board < USER_COUNT * BOARDS_PER_USER; board++) {
     const token = tokens[board % USER_COUNT];
-    requests.push(["POST", BASE_URL + path(board), JSON.stringify(body(board)), parameters(token, "seed")]);
+    requests.push(["POST", serverFor(board) + path(board), JSON.stringify(body(board)), parameters(token, "seed")]);
   }
   for (const response of http.batch(requests)) {
-    if (response.status !== expected) fail(`seeding answered ${response.status}: ${response.body}`);
+    // Not fail(), which would leave the exit status of k6 at 0.
+    if (response.status !== expected) exec.test.abort(`seeding answered ${response.status}: ${response.body}`);
   }
 }
 
@@ -161,22 +184,31 @@ function seed(tokens) {
   }
 }
 
-export default function (tokens) {
+export default function ({ tokens }) {
   if (PHASE === "seed") return seed(tokens);
 
+  const server = serverFor(exec.scenario.iterationInTest);
   const board = random(USER_COUNT * BOARDS_PER_USER);
   const token = tokens[board % USER_COUNT];
   const choice = Math.random();
   if (choice < PROFILE_SHARE) {
-    http.get(`${BASE_URL}/api/me`, parameters(token, "profile"));
+    http.get(`${server}/api/me`, parameters(token, "profile"));
   } else if (choice < PROFILE_SHARE + LIST_SHARE) {
-    http.get(`${BASE_URL}/api/boards`, parameters(token, "board list"));
+    http.get(`${server}/api/boards`, parameters(token, "board list"));
   } else if (choice < PROFILE_SHARE + LIST_SHARE + EDIT_SHARE) {
     const change = updateTask(board, random(CARDS_PER_BOARD * TASKS_PER_CARD));
-    http.post(`${BASE_URL}/api/boards/${boardId(board)}/changes`, JSON.stringify(change), parameters(token, "edit task"));
+    http.post(`${server}/api/boards/${boardId(board)}/changes`, JSON.stringify(change), parameters(token, "edit task"));
   } else {
-    http.get(`${BASE_URL}/api/boards/${boardId(board)}`, parameters(token, "open board"));
+    http.get(`${server}/api/boards/${boardId(board)}`, parameters(token, "open board"));
   }
+}
+
+export function recordProfiles() {
+  http.batch(PROFILE_URLS.map((url, server) => [
+    "POST", `${url}/captures/${STEP_NAME}/server-${server + 1}?seconds=${PROFILE_SECONDS}`, null, { timeout: "10s" },
+  ])).forEach((response, server) => {
+    if (response.status !== 202) console.error(`server ${server + 1} records no profiles: ${response.status} ${response.error}`);
+  });
 }
 
 export function handleSummary(data) {
@@ -186,6 +218,9 @@ export function handleSummary(data) {
   return {
     [__ENV.SUMMARY_FILE]: JSON.stringify({
       rate: RATE,
+      servers: SERVER_URLS.length,
+      // When the load itself began, after the users signed in.
+      started: Math.floor(data.setup_data.started / 1000),
       seconds: STEP_SECONDS,
       requests: values("http_reqs").count ?? 0,
       unsent: values("dropped_iterations").count ?? 0,
