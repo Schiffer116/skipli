@@ -50,3 +50,21 @@ requests/s (+33%), p99 167 -> 125 ms. 1600 adds under 3% for twice the memory.
 Without collections the heap keeps growing into memory the system must first
 hand out, which costs more than collecting; the measurement is too short to
 show how that settles.
+
+The gain was not seen with many people connected: a review held 10,000 and
+20,000 WebSockets open on either revision and measured 290 against 270 and 222
+against 216 requests/s, one measurement each. The server also held more memory
+after the load, 1,478 MB instead of 714 MB at 10,000 sockets, which is close to
+the limit of 1,500 MB.
+
+## Kept: check membership in the board's own Query
+
+Opening a board first asked whether the caller is a member, then read the whole
+partition, which holds every member. Now only the second. 1,288 -> 1,193 us
+(-7%), 744 -> 806 requests/s (+8%); an open uses 3 read units instead of 3.5,
+the mix 2.65 instead of 3.04. p99 rose from 122 to 133 ms at full load, p95
+stayed at 112 ms.
+
+An outsider who asks for a board now costs the pages of its Query up to the
+board item (2.5 read units for a board of 50 tasks) instead of two small reads
+(1). They get nothing of it.

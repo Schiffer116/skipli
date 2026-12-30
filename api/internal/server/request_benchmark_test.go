@@ -132,7 +132,7 @@ func TestRequestUnits(t *testing.T) {
 		"Profile":   {0.5, 0},
 		"BoardList": {7.5, 0},
 		"EditTask":  {1, 1},
-		"OpenBoard": {3.5, 0},
+		"OpenBoard": {3, 0},
 	}
 	for _, kind := range workload.Kinds {
 		api := newWorkloadAPI(t)

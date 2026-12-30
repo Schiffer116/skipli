@@ -47,14 +47,15 @@ type Task struct {
 
 // read reads a whole board. Its board item, members, cards and tasks all
 // share the board's partition, so one Query (paged past 1 MB) finds them
-// all; members' names then come from their profiles. ok is false when the
-// board doesn't exist.
-func (h *Handler) read(ctx context.Context, boardID string) (whole Whole, ok bool, err error) {
+// all, and shows whether userID is a member; members' names then come from
+// their profiles. Like access.Check, it answers 200 with the board for a
+// member, 403 for anyone else, and 404 when the board doesn't exist.
+func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole, status int, err error) {
 	expr, err := expression.NewBuilder().
 		WithKeyCondition(expression.Key("PK").Equal(expression.Value(boardID))).
 		Build()
 	if err != nil {
-		return Whole{}, false, err
+		return Whole{}, 0, err
 	}
 	pages := dynamodb.NewQueryPaginator(h.db, &dynamodb.QueryInput{
 		TableName:                 aws.String(h.table),
@@ -63,22 +64,23 @@ func (h *Handler) read(ctx context.Context, boardID string) (whole Whole, ok boo
 		KeyConditionExpression:    expr.KeyCondition(),
 	})
 
+	exists, member := false, false
 	var users []auth.User
 	cards := []Card{}
 	var tasks []Task
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return Whole{}, false, err
+			return Whole{}, 0, err
 		}
 		for _, item := range page.Items {
 			var key struct{ SK string }
 			if err := attributevalue.UnmarshalMap(item, &key); err != nil {
-				return Whole{}, false, err
+				return Whole{}, 0, err
 			}
 			switch {
 			case key.SK == "META":
-				ok = true
+				exists = true
 				var board Board
 				err = attributevalue.UnmarshalMap(item, &board)
 				whole.ID, whole.Owner, whole.Name, whole.Description = board.ID, board.Owner, board.Name, board.Description
@@ -86,6 +88,7 @@ func (h *Handler) read(ctx context.Context, boardID string) (whole Whole, ok boo
 				var m struct{ Member, Email string }
 				err = attributevalue.UnmarshalMap(item, &m)
 				users = append(users, auth.User{ID: m.Member, Email: m.Email})
+				member = member || key.SK == "MEMBER#"+userID
 			case strings.HasPrefix(key.SK, "CARD#"):
 				card := Card{Tasks: []Task{}}
 				err = attributevalue.UnmarshalMap(item, &card)
@@ -96,12 +99,17 @@ func (h *Handler) read(ctx context.Context, boardID string) (whole Whole, ok boo
 				tasks = append(tasks, task)
 			}
 			if err != nil {
-				return Whole{}, false, err
+				return Whole{}, 0, err
 			}
 		}
+		// Members come before the board item, in key order, so by now the
+		// caller's would have been seen. The rest is only read for a member.
+		if exists && !member {
+			return Whole{}, http.StatusForbidden, nil
+		}
 	}
-	if !ok {
-		return Whole{}, false, nil
+	if !exists {
+		return Whole{}, http.StatusNotFound, nil
 	}
 
 	// Items come back in key order, so a stable sort keeps ties in a fixed
@@ -121,24 +129,30 @@ func (h *Handler) read(ctx context.Context, boardID string) (whole Whole, ok boo
 
 	names, err := h.profiles.Names(ctx, users)
 	if err != nil {
-		return Whole{}, false, err
+		return Whole{}, 0, err
 	}
 	whole.Members = []Member{}
 	for _, u := range users {
 		whole.Members = append(whole.Members, Member{ID: u.ID, Email: u.Email, Name: names[u.ID]})
 	}
-	return whole, true, nil
+	return whole, http.StatusOK, nil
 }
 
 func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
-	whole, ok, err := h.read(req.Context(), req.PathValue("id"))
-	if err != nil {
-		log.Printf("failed to read board: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	user, ok := auth.UserFromContext(req.Context())
+	if !ok {
+		http.Error(w, "missing user in context", http.StatusInternalServerError)
 		return
 	}
-	if !ok {
-		http.NotFound(w, req)
+	whole, status, err := h.read(req.Context(), req.PathValue("id"), user.ID)
+	if err != nil {
+		// The caller may not be a member, so the detail is only logged.
+		log.Printf("failed to read board: %v", err)
+		http.Error(w, "failed to read board", http.StatusInternalServerError)
+		return
+	}
+	if status != http.StatusOK {
+		refuse(w, req, status)
 		return
 	}
 
