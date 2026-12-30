@@ -16,7 +16,6 @@ import { throwIfNotOk } from "@/utils/throwIfNotOk";
 import { isUnreachable } from "@/utils/unreachable";
 
 import type { Board } from "./BoardList/BoardList";
-import type { CardType } from "./Board/Card";
 import { apiFetch } from "@/utils/apiFetch";
 import { fetchBoard, type FetchedBoard } from "@/board/fetch";
 import { applyToList, type BoardList } from "@/offline/changes";
@@ -29,7 +28,6 @@ import {
   loadMe,
   loadPending,
   openCopy,
-  type SavedBoard,
   saveList,
   saveMe,
 } from "@/offline/copy";
@@ -79,14 +77,18 @@ export const favoritesOf = ({ boards, teamBoards }: BoardList): Favorite[] =>
     .sort((a, b) => (a.favoriteOrder ?? 0) - (b.favoriteOrder ?? 0))
     .map(({ id, name, owner }) => ({ id, name, owner }));
 
-// The board list as the server has it, with any Pending changes laid on
-// top, so boards made offline and not sent yet still show.
-async function withPending(userId: string, list: BoardList, me: string) {
+// Reads the board list the server answered with, lays any Pending changes on
+// top, so boards made offline and not sent yet still show, and keeps the
+// result in the Offline copy.
+async function readBoardList(userId: string, res: Response) {
+  const answered: BoardList = await res.json();
   const pending = await loadPending(userId);
-  return pending.reduce(
-    (list, { change }) => applyToList(list, change, me),
-    list,
+  const list = pending.reduce(
+    (list, { change }) => applyToList(list, change, userId),
+    answered,
   );
+  await saveList(userId, list);
+  return list;
 }
 
 // Loads from the server, or from the Offline copy when offline or when the
@@ -175,7 +177,6 @@ async function meFromServer(): Promise<Me> {
 
   const before = signOuts();
   const res = await apiFetch("/api/me");
-  if (res.status === 401) throw redirect("/login");
   throwIfNotOk(res);
 
   const me: Me = await res.json();
@@ -215,11 +216,9 @@ async function loadBoardsLayout() {
   return serverOrCopy(
     async () => {
       const res = await apiFetch("/api/boards");
-      if (res.status === 401) throw redirect("/login");
       throwIfNotOk(res);
 
-      const list = await withPending(me.id, await res.json(), me.id);
-      await saveList(me.id, list);
+      const list = await readBoardList(me.id, res);
       boardsLoadedOffline = false;
       return { me, favorites: favoritesOf(list) };
     },
@@ -241,9 +240,7 @@ async function loadBoardsLayout() {
 }
 export const boardsLoader = whileSignedIn(loadBoardsLayout);
 
-export type BoardListData = {
-  boards: Board[];
-  teamBoards: Board[];
+export type BoardListData = BoardList & {
   // Offline only: when each board was last saved on this device, and
   // whether some boards in the list aren't on this device at all.
   offline?: {
@@ -269,16 +266,7 @@ async function serverBoardList(userId: string): Promise<BoardListData> {
   if (!res.ok) {
     throw redirect("/login");
   }
-  const list = await withPending(userId, await res.json(), userId);
-  await saveList(userId, list);
-  const boardIds = list.boards.map((board: Board) => board.id);
-
-  return {
-    boards: list.boards,
-    teamBoards: list.teamBoards.filter(
-      (board: Board) => !boardIds.includes(board.id),
-    ),
-  };
+  return readBoardList(userId, res);
 }
 
 async function offlineBoardList(userId: string): Promise<BoardListData> {
@@ -307,9 +295,7 @@ async function offlineBoardList(userId: string): Promise<BoardListData> {
     });
 
   const boards = available(list?.boards ?? []);
-  const teamBoards = available(list?.teamBoards ?? []).filter(
-    (board) => !boards.some((own) => own.id === board.id),
-  );
+  const teamBoards = available(list?.teamBoards ?? []);
   const listed = (list?.boards.length ?? 0) + (list?.teamBoards.length ?? 0);
 
   return {
@@ -329,12 +315,7 @@ async function guestBoardList(): Promise<BoardListData> {
   return { boards, teamBoards };
 }
 
-export type BoardViewData = {
-  cardsWithTasks: CardType[];
-  name: string;
-  description: string;
-  owner: string;
-  members: Member[];
+export type BoardViewData = FetchedBoard & {
   // When this was saved on the device, if it comes from the Offline copy.
   savedAt?: number;
   // When this was read from the server (performance.now()), if it was.
@@ -360,21 +341,21 @@ async function loadBoardView({
     // the server: online, the board loads again once its socket opens
     // (useOpenBoard). One a dropped change left out of date waits for the
     // server, unless offline.
-    if (saved && (!saved.outOfDate || isOffline())) return fromCopy(saved);
+    if (saved && (!saved.outOfDate || isOffline())) return saved;
     if (userId === GUEST.id) {
       throw data(null, { status: 404, statusText: "Not Found" });
     }
 
-    return await serverOrCopy(
+    return await serverOrCopy<BoardViewData>(
       async () => {
         // Changes made offline go first, so the server has as many of them
         // as it can take; those it can't yet are laid on top of what it
         // answers.
         await pending().send();
         const fetchedAt = performance.now();
-        return { ...fromServer(await fetchBoard(userId, boardId)), fetchedAt };
+        return { ...(await fetchBoard(userId, boardId)), fetchedAt };
       },
-      async () => (saved ? fromCopy(saved) : notAvailableOffline("board")),
+      async () => saved ?? notAvailableOffline("board"),
     );
   } catch (error) {
     leaveEarly();
@@ -382,17 +363,3 @@ async function loadBoardView({
   }
 }
 export const boardViewLoader = whileSignedIn(loadBoardView);
-
-export function fromServer(board: FetchedBoard): BoardViewData {
-  return {
-    cardsWithTasks: board.cards,
-    name: board.name,
-    description: board.description,
-    owner: board.owner,
-    members: board.members,
-  };
-}
-
-function fromCopy(saved: SavedBoard): BoardViewData {
-  return { ...fromServer(saved), savedAt: saved.savedAt };
-}

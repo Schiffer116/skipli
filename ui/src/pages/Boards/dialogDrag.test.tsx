@@ -28,7 +28,7 @@ const board = {
   owner: me.id,
   favorite: false,
   members: [],
-  cardsWithTasks: cards,
+  cards,
   taskCount: 0,
   doneCount: 0,
 };

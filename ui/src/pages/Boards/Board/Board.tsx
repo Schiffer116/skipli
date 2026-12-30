@@ -50,7 +50,7 @@ export default function Board({
   const [activeTask, setActiveTask] = useState<TaskType | null>(null);
   const [activeCard, setActiveCard] = useState<CardType | null>(null);
   const { cards, make } = useOpenBoard(boardId!, {
-    cards: board.cardsWithTasks,
+    cards: board.cards,
     // Newer cards from the server wait for a drag to end.
     held: activeCard !== null || activeTask !== null,
     onFresh,

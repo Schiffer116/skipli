@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLoaderData, useRevalidator } from "react-router";
 
-import { fromServer, type BoardViewData } from "@/pages/Boards/loaders";
+import type { BoardViewData } from "@/pages/Boards/loaders";
 
 import type { FetchedBoard } from "./fetch";
 
@@ -17,7 +17,7 @@ export default function useFreshBoard() {
 
   const onFresh = (board: FetchedBoard | "gone") => {
     if (board === "gone") void revalidate();
-    else setFresh({ loaded, board: fromServer(board) });
+    else setFresh({ loaded, board });
   };
   // Loading the page again starts over from what it loaded.
   const board = fresh?.loaded === loaded ? fresh.board : loaded;

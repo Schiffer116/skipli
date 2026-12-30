@@ -108,7 +108,7 @@ describe("opening a board", () => {
   it("with no Offline copy, shows it from one request", async () => {
     const board = await load();
     expect(board.name).toBe("Board");
-    expect(board.cardsWithTasks).toEqual(onServer.cards);
+    expect(board.cards).toEqual(onServer.cards);
     expect(boardReads()).toEqual(["/api/boards/b1"]);
     expect((await loadBoard(me.id, "b1"))?.cards).toEqual(onServer.cards);
   });
@@ -119,7 +119,7 @@ describe("opening a board", () => {
 
     const board = await load();
     expect(board.name).toBe("Old name");
-    expect(board.cardsWithTasks).toEqual(saved.cards);
+    expect(board.cards).toEqual(saved.cards);
     expect(boardReads()).toEqual([]);
   });
 
@@ -146,7 +146,7 @@ describe("opening a board", () => {
 
     expect(await load()).toMatchObject({
       name: "Renamed offline",
-      cardsWithTasks: [card("c1", "t1"), card("c2", "t2")],
+      cards: [card("c1", "t1"), card("c2", "t2")],
     });
   });
 
@@ -268,7 +268,7 @@ describe("a guest", () => {
     const board = await boardViewLoader({
       params: { boardId: "g1" },
     } as unknown as LoaderFunctionArgs);
-    expect(board.cardsWithTasks.map((card) => card.id)).toEqual(["gc1"]);
+    expect(board.cards.map((card) => card.id)).toEqual(["gc1"]);
 
     expect(requests).toEqual([]);
   });
