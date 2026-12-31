@@ -295,19 +295,30 @@ func (w writer) cost(all []Fleet) {
 func (w writer) steps() {
 	w.p("## Steps")
 	w.p("")
-	w.p("| Servers | Run | Requests/s | p50 ms | p95 ms | p99 ms | Failed | Unsent | Servers' processor | Load generator processor | Result |")
-	w.p("|---|---|---|---|---|---|---|---|---|---|---|")
+	w.p("| Servers | Run | Requests/s | p50 ms | p95 ms | p99 ms | Failed | Unsent | Boards unchanged | Received per request | Servers' processor | Load generator processor | Result |")
+	w.p("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, step := range w.Steps {
 		loadProcessor := "-"
 		if use, ok := during(w.LoadGenerator, step); ok {
 			loadProcessor = fmt.Sprintf("%.0f%%", use.Processor)
 		}
-		w.p("| %d | %d | %d | %.0f | %.0f | %.0f | %.2f%% | %.0f | %s | %s | %s |", step.Servers, step.Run, step.Rate, step.P50, step.P95, step.P99,
-			step.FailedShare*100, step.Unsent, w.processors(step), loadProcessor, w.result(step))
+		notModified, received := "-", "-"
+		if step.NotModifiedShare != nil {
+			notModified = fmt.Sprintf("%.1f%%", *step.NotModifiedShare*100)
+		}
+		if step.ReceivedBytes != nil && step.Requests > 0 {
+			received = fmt.Sprintf("%.2f KB", *step.ReceivedBytes/step.Requests/1000)
+		}
+		w.p("| %d | %d | %d | %.0f | %.0f | %.0f | %.2f%% | %.0f | %s | %s | %s | %s | %s |", step.Servers, step.Run, step.Rate, step.P50, step.P95, step.P99,
+			step.FailedShare*100, step.Unsent, notModified, received, w.processors(step), loadProcessor, w.result(step))
 	}
 	w.p("")
 	w.p("A step passes with at most 1%% of requests failed, at most 1%% unsent, p95 under 500 ms and p99 under 1 second. Requests go over plain HTTP inside the network, so the cost of HTTPS is not included, and live updates are not exercised.")
 	w.p("")
+	if w.Settings.UnchangedShare != nil {
+		w.p("Boards unchanged is the share of board opens answered with 304, so without the board. The Benchmark assumes that %.0f%% are by a browser that holds the board as it is (`unchangedShare` in `api/internal/workload/settings.json`).", *w.Settings.UnchangedShare*100)
+		w.p("")
+	}
 }
 
 // processors is the mean processor utilization of a step's servers, and its

@@ -1,7 +1,7 @@
 // Package workload is the traffic the API is measured with, without AWS: users
 // with a token each, their boards, and the requests they send. Settings says
 // how much of each there is. The small workload is that of
-// benchmark/workload.js.
+// benchmark/workload.js, which takes unchangedShare from the realistic one.
 package workload
 
 import (

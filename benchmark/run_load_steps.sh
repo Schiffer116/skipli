@@ -8,12 +8,14 @@
 # interval between the last pass and the first failure REFINEMENTS times.
 #
 # Usage: run_load_steps.sh <results directory>
-# Needs SERVER_URLS, USER_COUNT, USER_PASSWORD and USER_POOL_CLIENT_ID. With
-# PROFILE_URLS, in the order of SERVER_URLS, the servers record profiles.
+# Needs SERVER_URLS, USER_COUNT, USER_PASSWORD, USER_POOL_CLIENT_ID and
+# UNCHANGED_SHARE, the share of board opens by a browser that holds the board as
+# it is (unchangedShare in api/internal/workload/settings.json). With PROFILE_URLS, in the order of SERVER_URLS, the servers record profiles.
 set -euo pipefail
 
 results=$1
 read -ra server_urls <<< "${SERVER_URLS:?}"
+: "${UNCHANGED_SHARE:?}"
 read -ra profile_urls <<< "${PROFILE_URLS:-}"
 read -ra server_counts <<< "${SERVER_COUNTS:-${#server_urls[@]}}"
 request_rate=${REQUEST_RATE:-}

@@ -26,6 +26,10 @@ run "one_on_demand_server_by_default" {
     error_message = "A rate is held for five minutes by default."
   }
   assert {
+    condition     = output.settings.unchanged_share == 0.8
+    error_message = "The share of unchanged boards is that of the realistic workload."
+  }
+  assert {
     condition     = one(aws_dynamodb_table.benchmark.on_demand_throughput).max_read_request_units == 40000 && one(aws_dynamodb_table.benchmark.on_demand_throughput).max_write_request_units == 3000
     error_message = "The table must have a maximum throughput."
   }
