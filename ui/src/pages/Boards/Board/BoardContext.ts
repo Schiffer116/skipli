@@ -5,7 +5,6 @@ import type { BoardChange } from "@/offline/changes";
 type BoardContextType = {
   // Makes a Board change: the only way the board's cards change.
   make: (change: BoardChange) => Promise<void>;
-  showCreateCardForm: boolean;
   setShowCreateCardForm: React.Dispatch<React.SetStateAction<boolean>>;
   createTaskFormId: string | null;
   setCreateTaskFormId: React.Dispatch<React.SetStateAction<string | null>>;

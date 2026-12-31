@@ -1,7 +1,7 @@
 // Package clientid lets clients choose the IDs of the boards, cards and
 // tasks they create, so the app can refer to something it made offline
 // before the server has seen it, and a retried create can't make a
-// duplicate (see docs/adr/0003-offline-editing-for-solo-boards-only.md).
+// duplicate.
 package clientid
 
 import (

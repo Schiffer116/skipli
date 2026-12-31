@@ -22,7 +22,6 @@ function open(dialog: React.ReactNode) {
           <BoardContext.Provider
             value={{
               make,
-              showCreateCardForm: false,
               setShowCreateCardForm: () => {},
               createTaskFormId: null,
               setCreateTaskFormId: () => {},

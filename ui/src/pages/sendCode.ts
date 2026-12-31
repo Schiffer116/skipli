@@ -1,4 +1,4 @@
-export type SendCodeResult =
+type SendCodeResult =
   { ok: true; session: string } | { ok: false; message: string };
 
 /** Asks for a sign-in code by email; failures come back as user-facing text. */

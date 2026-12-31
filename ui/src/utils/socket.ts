@@ -3,10 +3,6 @@ import { isOwnChange } from "@/offline/pending";
 
 import { apiFetch } from "./apiFetch";
 
-// What the server says about a board's name and description when a
-// teammate changes them.
-export type BoardDetail = { name: string; description: string };
-
 // A person with a board open, as the server names them.
 export type Person = { id: string; name: string; email: string };
 
@@ -39,9 +35,7 @@ type Room = {
 
 const rooms = new Map<string, Room>();
 const changeHandlers = new Set<(change: BoardChange) => void>();
-const updatedHandlers = new Set<
-  (boardId: string, detail: BoardDetail) => void
->();
+const updatedHandlers = new Set<() => void>();
 const deletedHandlers = new Set<(boardId: string) => void>();
 const openHandlers = new Set<(boardId: string) => void>();
 const presenceHandlers = new Set<(boardId: string, people: Person[]) => void>();
@@ -97,9 +91,7 @@ function open(room: Room) {
       room.early?.push(message.change);
       changeHandlers.forEach((handler) => handler(message.change));
     } else if (message.type === "board") {
-      updatedHandlers.forEach((handler) =>
-        handler(room.boardId, message.board),
-      );
+      updatedHandlers.forEach((handler) => handler());
     } else if (message.type === "presence") {
       room.presenceSeen++;
       setPeople(room, message.people ?? []);
