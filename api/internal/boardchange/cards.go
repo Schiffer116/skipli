@@ -213,8 +213,10 @@ func pause(ctx context.Context, attempt int) error {
 // atomic, which the 100-item transaction limit would make it for small cards
 // only: a crash midway leaves a card with some tasks gone, and the retry
 // finishes the job. A card that is already gone counts as deleted.
+// The listing is consistent, or a task created or moved a moment ago could be
+// missed and left without a card.
 func (s *Store) deleteCard(ctx context.Context, c Change) error {
-	tasks, err := s.siblings(ctx, c.BoardID, taskPrefix(c.CardID))
+	tasks, err := s.withConsistentReads().siblings(ctx, c.BoardID, taskPrefix(c.CardID))
 	if err != nil {
 		return err
 	}
