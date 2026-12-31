@@ -13,8 +13,14 @@ vi.stubGlobal("localStorage", {
   removeItem: (key: string) => stored.delete(key),
 });
 
-const { deleteCopy, loadBoards, loadList, loadPending, pendingStore } =
-  await import("./copy");
+const {
+  createCopy,
+  deleteCopy,
+  loadBoards,
+  loadList,
+  loadPending,
+  pendingStore,
+} = await import("./copy");
 const { GUEST, forAccount, moveGuestInto, startGuestCopy } =
   await import("./guest");
 const { guestState, setGuestState } = await import("./session");
@@ -38,6 +44,7 @@ async function asGuest(...changes: Change[]) {
 
 beforeEach(async () => {
   await startGuestCopy();
+  await createCopy(me.id);
   setGuestState("moving");
 });
 

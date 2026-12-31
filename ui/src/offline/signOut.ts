@@ -1,6 +1,8 @@
 import { deleteCopy } from "./copy";
 import {
   activeUser,
+  countSignOut,
+  endSession,
   setActiveUser,
   setSignOutPending,
   signOutPending,
@@ -12,14 +14,21 @@ import { stopPending } from "./pending";
 // Pending changes (the caller confirms that first), and ends
 // the session. Offline the server can't clear the session cookie, so that
 // is left to finishSignOut once the device is back online.
+//
+// The session is over on this device before the copy is deleted, so nothing
+// still under way, here or in another tab, starts it again.
 export async function signOut() {
   const userId = activeUser();
-  stopPending();
-  setActiveUser(null);
-  if (userId) await deleteCopy(userId);
-
   setSignOutPending(true);
-  await finishSignOut();
+  countSignOut();
+  setActiveUser(null);
+  stopPending();
+  endSession();
+  try {
+    if (userId) await deleteCopy(userId);
+  } finally {
+    await finishSignOut();
+  }
 }
 
 // Ends a session that was signed out while offline. Resolves true if it

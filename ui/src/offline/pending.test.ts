@@ -9,6 +9,7 @@ vi.stubGlobal("navigator", network);
 vi.stubGlobal("window", new EventTarget());
 
 const {
+  createCopy,
   deleteCopy,
   loadBoard,
   loadList,
@@ -59,6 +60,7 @@ beforeEach(async () => {
   sent.length = 0;
   answer = () => 200;
   network.onLine = true;
+  await createCopy(me.id);
   start();
   await pending.settled();
 });

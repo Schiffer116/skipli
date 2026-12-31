@@ -20,8 +20,9 @@ import {
 } from "@/pages/Boards/loaders";
 import UpdatePrompt from "@/components/UpdatePrompt";
 import { Toaster } from "@/components/ui/sonner";
-import { forgetBoard } from "@/offline/copy";
-import { activeUser } from "@/offline/session";
+import { forgetBoard, onDeletedElsewhere } from "@/offline/copy";
+import { stopPending } from "@/offline/pending";
+import { activeUser, endSession } from "@/offline/session";
 import { socket } from "@/utils/socket";
 import { toast } from "sonner";
 import { keepFocusVisible } from "@/utils/keepFocusVisible";
@@ -112,6 +113,17 @@ socket.onDeleted((boardId) => {
   if (userId) void forgetBoard(userId, boardId);
   toast("This board was deleted");
   void router.navigate("/boards");
+});
+
+// Another tab signed out, or moved a guest's boards into an account: the
+// session is over here too. Loading the boards again finds out who is signed
+// in now, if anyone.
+onDeletedElsewhere(() => {
+  stopPending();
+  endSession();
+  if (router.state.location.pathname.startsWith("/boards")) {
+    void router.navigate("/boards");
+  }
 });
 
 createRoot(document.getElementById("root")!).render(

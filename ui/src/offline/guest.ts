@@ -2,9 +2,11 @@ import type { Me } from "@/pages/Boards/loaders";
 
 import type { BoardList, Change } from "./changes";
 import {
+  createCopy,
   deleteCopy,
   loadList,
   loadPending,
+  openCopy,
   queueAll,
   saveList,
   type PendingChange,
@@ -19,6 +21,7 @@ export const GUEST: Me = { id: "guest", email: "", name: "Guest" };
 // Starts a guest's Offline copy with an empty board list, so boards made as
 // a guest are listed (queueing a change only updates a list that exists).
 export async function startGuestCopy() {
+  await createCopy(GUEST.id);
   if (!(await loadList(GUEST.id))) {
     await saveList(GUEST.id, { boards: [], teamBoards: [] });
   }
@@ -96,6 +99,7 @@ const boardIdOf = (change: Change) =>
 // the boards are its own in the Offline copy at once, as they will be on
 // the server, which makes whoever creates a board its owner.
 export async function moveGuestInto(me: Me) {
+  await openCopy(GUEST.id);
   const [pending, list] = await Promise.all([
     loadPending(GUEST.id),
     loadList(GUEST.id),

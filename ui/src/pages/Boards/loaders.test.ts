@@ -65,7 +65,7 @@ vi.stubGlobal("localStorage", {
   removeItem: (key: string) => stored.delete(key),
 });
 
-const { deleteCopy, loadBoard, pendingStore, saveBoard, saveMe } =
+const { createCopy, deleteCopy, loadBoard, pendingStore, saveBoard, saveMe } =
   await import("@/offline/copy");
 const { stopPending } = await import("@/offline/pending");
 const addPending = (change: Change) =>
@@ -114,6 +114,7 @@ describe("opening a board", () => {
   });
 
   it("with an Offline copy, shows it without asking the server", async () => {
+    await createCopy(me.id);
     await saveBoard(me.id, saved);
 
     const board = await load();
@@ -123,6 +124,7 @@ describe("opening a board", () => {
   });
 
   it("lays Pending changes on top of the server's board", async () => {
+    await createCopy(me.id);
     await addPending({
       type: "createTask",
       boardId: "b1",
@@ -151,6 +153,7 @@ describe("opening a board", () => {
   it.each([403, 404])(
     "forgets a board the server answers %i for",
     async (status) => {
+      await createCopy(me.id);
       // As when a copy's board loads again once its socket opens.
       await saveBoard(me.id, saved);
       answer = () => new Response(null, { status });
@@ -165,6 +168,7 @@ describe("opening a board", () => {
 describe("online with no answer from the server", () => {
   beforeEach(async () => {
     setActiveUser(me.id);
+    await createCopy(me.id);
     await saveMe(me);
     reachable = false;
   });

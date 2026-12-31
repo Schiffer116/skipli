@@ -21,11 +21,14 @@ import { apiFetch } from "@/utils/apiFetch";
 import { fetchBoard, type FetchedBoard } from "@/board/fetch";
 import { applyToList, type BoardList } from "@/offline/changes";
 import {
+  createCopy,
+  deleteCopy,
   loadBoard,
   loadBoards,
   loadList,
   loadMe,
   loadPending,
+  openCopy,
   type SavedBoard,
   saveList,
   saveMe,
@@ -34,7 +37,10 @@ import {
   activeUser,
   guestState,
   isGuest,
+  sessionSignal,
   setActiveUser,
+  signOutPending,
+  signOuts,
 } from "@/offline/session";
 import { GUEST, moveGuestInto, startGuestCopy } from "@/offline/guest";
 import { socket } from "@/utils/socket";
@@ -100,22 +106,43 @@ async function serverOrCopy<T>(
   }
 }
 
-let signedIn: Promise<Me> | null = null;
+// A loader's data is only for the session it started in: once that has
+// ended, whatever came of it, the page to show is sign-in.
+const whileSignedIn =
+  <A extends unknown[], T>(load: (...args: A) => Promise<T>) =>
+  async (...args: A): Promise<T> => {
+    const session = sessionSignal();
+    try {
+      const loaded = await load(...args);
+      if (!session.aborted) return loaded;
+    } catch (error) {
+      if (!session.aborted) throw error;
+    }
+    throw redirect("/login");
+  };
+
+let signedIn: { me: Promise<Me>; session: AbortSignal } | null = null;
 
 // Who is signed in, asked once and shared by every loader: the router runs
 // parent and child loaders at the same time, so none can rely on another
 // having found out first. Online it asks the server and starts syncing
 // that person's Pending changes; without an answer it trusts the Offline
-// copy.
+// copy. Asked again once that session has ended.
 function getMe(): Promise<Me> {
-  signedIn ??= findMe().catch((error) => {
-    signedIn = null;
-    throw error;
-  });
-  return signedIn;
+  const session = sessionSignal();
+  if (signedIn?.session === session) return signedIn.me;
+  const asked = {
+    session,
+    me: findMe().catch((error) => {
+      if (signedIn === asked) signedIn = null;
+      throw error;
+    }),
+  };
+  signedIn = asked;
+  return asked.me;
 }
 
-// Forgets who was signed in, for signing in or out.
+// Forgets who was signed in, for signing in.
 export function forgetMe() {
   signedIn = null;
 }
@@ -131,6 +158,7 @@ async function guest(): Promise<Me> {
 
 async function meFromCopy(): Promise<Me> {
   const userId = activeUser();
+  if (userId) await openCopy(userId);
   const me = userId && (await loadMe(userId));
   if (!me) notAvailableOffline("signed-out");
   startPending(me);
@@ -138,14 +166,29 @@ async function meFromCopy(): Promise<Me> {
 }
 
 async function meFromServer(): Promise<Me> {
-  if (await finishSignOut()) throw redirect("/login");
+  // Signed out on this device, but maybe not on the server yet, which would
+  // still answer as if signed in.
+  if (signOutPending()) {
+    await finishSignOut();
+    throw redirect("/login");
+  }
 
+  const before = signOuts();
   const res = await apiFetch("/api/me");
   if (res.status === 401) throw redirect("/login");
   throwIfNotOk(res);
 
   const me: Me = await res.json();
+  // Another tab may sign out at any point here. It counts that before it
+  // deletes the copy, so one made too late to be deleted is noticed.
+  if (signOuts() !== before) throw redirect("/login");
   setActiveUser(me.id);
+  await createCopy(me.id);
+  if (signOuts() !== before) {
+    if (activeUser() === me.id) setActiveUser(null);
+    await deleteCopy(me.id);
+    throw redirect("/login");
+  }
   await saveMe(me);
   // Signed in from guest mode: the guest's boards move into this account
   // before any of its Pending changes are sent, and every loader waits for
@@ -167,7 +210,7 @@ export const boardsShouldRevalidate: ShouldRevalidateFunction = ({
   defaultShouldRevalidate,
 }) => defaultShouldRevalidate || boardsLoadedOffline !== isOffline();
 
-export async function boardsLoader() {
+async function loadBoardsLayout() {
   const me = await getMe();
   return serverOrCopy(
     async () => {
@@ -196,6 +239,7 @@ export async function boardsLoader() {
     },
   );
 }
+export const boardsLoader = whileSignedIn(loadBoardsLayout);
 
 export type BoardListData = {
   boards: Board[];
@@ -208,14 +252,15 @@ export type BoardListData = {
   };
 };
 
-export const boardListLoader = async (): Promise<BoardListData> => {
+async function loadBoardList(): Promise<BoardListData> {
   const me = await getMe();
   if (me.id === GUEST.id) return guestBoardList();
   return serverOrCopy(
     () => serverBoardList(me.id),
     () => offlineBoardList(me.id),
   );
-};
+}
+export const boardListLoader = whileSignedIn(loadBoardList);
 
 async function serverBoardList(userId: string): Promise<BoardListData> {
   await pending().send();
@@ -296,7 +341,7 @@ export type BoardViewData = {
   fetchedAt?: number;
 };
 
-export async function boardViewLoader({
+async function loadBoardView({
   params,
 }: LoaderFunctionArgs): Promise<BoardViewData> {
   const boardId = params.boardId!;
@@ -336,6 +381,7 @@ export async function boardViewLoader({
     throw error;
   }
 }
+export const boardViewLoader = whileSignedIn(loadBoardView);
 
 export function fromServer(board: FetchedBoard): BoardViewData {
   return {

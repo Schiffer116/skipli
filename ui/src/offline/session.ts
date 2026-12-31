@@ -31,6 +31,24 @@ export const signOutPending = () => read(SIGN_OUT_KEY) === "true";
 export const setSignOutPending = (pending: boolean) =>
   write(SIGN_OUT_KEY, pending ? "true" : null);
 
+// Counts the sign-outs on this browser, in any tab, so an answer to "who is
+// signed in?" can be told to be from before one.
+const SIGN_OUTS_KEY = "skipli:signOuts";
+
+export const signOuts = () => Number(read(SIGN_OUTS_KEY) ?? 0);
+export const countSignOut = () => write(SIGN_OUTS_KEY, String(signOuts() + 1));
+
+let session = new AbortController();
+
+// Aborted when the session this tab is in ends, and with it every request
+// made during it (apiFetch): none of their answers may reach the next one.
+export const sessionSignal = () => session.signal;
+
+export function endSession() {
+  session.abort();
+  session = new AbortController();
+}
+
 // Guest mode, on this browser: "active" while someone uses Skipli without an
 // account (their boards are an Offline copy that is never sent), "moving"
 // once they've signed in and their boards are still to move into the
