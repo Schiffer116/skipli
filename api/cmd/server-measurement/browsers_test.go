@@ -64,12 +64,13 @@ func TestBrowsersActAsTheApp(t *testing.T) {
 	if full.Load() != 4 || b.opens.Load() != count || b.notModified.Load() != count {
 		t.Errorf("%d of %d opens were answered with 304, want all", b.notModified.Load(), b.opens.Load())
 	}
+	// The server counts a WebSocket after the browser has it, and each of the two
+	// people ends with one board open.
+	for deadline := time.Now().Add(5 * time.Second); (connections.Load() != count || connected.Load() != 2) && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if presence.Load() != count || connections.Load() != count {
 		t.Errorf("%d requests for presence and %d WebSockets, want %d of each", presence.Load(), connections.Load(), count)
-	}
-	// Each of the two people has one board open.
-	for deadline := time.Now().Add(5 * time.Second); connected.Load() != 2 && time.Now().Before(deadline); {
-		time.Sleep(time.Millisecond)
 	}
 	if connected.Load() != 2 {
 		t.Errorf("%d WebSockets are left open, want 2", connected.Load())
