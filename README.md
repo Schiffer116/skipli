@@ -207,7 +207,7 @@ credentials for the environment's account:
 ```bash
 export AWS_PROFILE=<profile> AWS_REGION=<region of the environment>
 aws lambda get-function-configuration --function-name SkipliAPI \
-  --query Environment > environment.json
+  --query Environment --output json > environment.json
 jq '.Variables.BOARD_DECODER = "sdk"' environment.json > environment_sdk.json
 aws lambda update-function-configuration --function-name SkipliAPI \
   --environment file://environment_sdk.json
