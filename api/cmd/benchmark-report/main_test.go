@@ -245,7 +245,7 @@ func TestEstimatesAHeldRate(t *testing.T) {
 func TestWarnsOfATableThatLimitsACapacitySearch(t *testing.T) {
 	// The highest rate expected is 1,600 for each of 4 servers.
 	s := settings(1, 2, 4)
-	expect(t, estimateOf(t, s), "WARNING: 6400 requests per second need about 16960 read", "or 1132 for each of 4 servers", "assumes 935 requests per second from each server")
+	expect(t, estimateOf(t, s), "WARNING: 6400 requests per second need about 16960 read", "or 1132 for each of 4 servers", "assumes 800 requests per second from each server")
 	warm := 24000
 	s.TableWarmReadUnits = &warm
 	refuse(t, estimateOf(t, s), "WARNING")
@@ -282,7 +282,7 @@ func TestExpectsTheLoadOfACapacitySearch(t *testing.T) {
 	for _, h := range expectedLoad(settings(1, 2)) {
 		rates = append(rates, h.rate)
 	}
-	// The warm-up, then the search for 935 requests/s per server, for each count.
+	// The warm-up, then the search for 800 requests/s per server, for each count.
 	want := []int{200, 200, 400, 800, 1600, 1200, 1000, 900, 400, 400, 800, 1600, 3200, 2400, 2000, 1800}
 	if len(rates) != len(want) {
 		t.Fatalf("got %v, want %v", rates, want)
