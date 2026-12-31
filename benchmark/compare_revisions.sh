@@ -45,6 +45,12 @@ power() {
   echo "$state, $(cat /sys/firmware/acpi/platform_profile 2>/dev/null || echo 'no') profile"
 }
 
+# version is a hash of the given files under api, tests left out unless named.
+version() {
+  (cd "$1/api" && find "${@:2}" -type f \( ! -name "*_test.go" -o -name request_benchmark_test.go \) -print0 2>/dev/null |
+    LC_ALL=C sort -z | xargs -0 cat | sha256sum | cut -c1-12) || true
+}
+
 build() {
   local name=$1 tree=$2
   if [ ! -d "$tree" ]; then
@@ -53,6 +59,7 @@ build() {
   fi
   # With "-dirty" at the end when it has uncommitted changes.
   git -C "$tree" describe --always --exclude '*' --abbrev=40 --dirty >"$work/$name.commit"
+  version "$tree" internal/server/request_benchmark_test.go internal/workload internal/awsfake >"$work/$name.benchmarks"
   cd "$tree/api"
   go build -tags lambda.norpc -trimpath -ldflags="-s -w" -o "$work/$name" ./cmd/skipli
   # Revisions from before the Go benchmarks have only the server compared.
@@ -96,6 +103,8 @@ for name in "${names[@]}"; do
     echo "measured: $measured"
     echo "machine: $(sed -n '/^model name/{s/.*: //p;q}' /proc/cpuinfo), core $server_core"
     echo "power: $(power)"
+    echo "program: $(version . cmd/server-measurement internal/workload internal/awsfake)"
+    echo "benchmarks: $(cat "$work/$name.benchmarks")"
     cat "$work/server/$name.txt"
     [ ! -f "$work/requests/$name.txt" ] || cat "$work/requests/$name.txt"
   } >"$file"

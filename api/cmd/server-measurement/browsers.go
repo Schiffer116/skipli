@@ -25,6 +25,7 @@ type browsers struct {
 	watching map[int]*websocket.Conn // the board each user has open
 	others   []*websocket.Conn       // of the setting sockets
 
+	bytes       atomic.Int64 // of answers, as sent, without headers
 	messages    atomic.Int64 // received over WebSockets
 	opens       atomic.Int64 // of boards
 	notModified atomic.Int64 // answers to them
