@@ -32,13 +32,19 @@ func canceled(reasons ...string) func() (int, any) {
 func ok() (int, any) { return 200, map[string]any{} }
 
 // apply applies a change to board b1. write answers the table's writes;
-// reads find a task t1 and nothing else.
+// reads find a task t1 and nothing else, and not even that once a write failed.
 func apply(t *testing.T, change string, write func() (int, any)) (*awsfake.Server, error) {
+	failed := false
 	fake := awsfake.New(t, func(op string, _ map[string]any) (int, any) {
 		switch op {
 		case "PutItem", "UpdateItem", "TransactWriteItems", "DeleteItem":
-			return write()
+			status, out := write()
+			failed = failed || status != 200
+			return status, out
 		case "GetItem":
+			if failed {
+				return ok()
+			}
 			return 200, map[string]any{"Item": map[string]any{
 				"SK": map[string]any{"S": "TASK#c1#t1"}, "ID": map[string]any{"S": "t1"},
 				"CardID": map[string]any{"S": "c1"}, "Name": map[string]any{"S": "Ship"},

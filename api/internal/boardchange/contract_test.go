@@ -45,17 +45,32 @@ func n(v float64) map[string]any {
 	return map[string]any{"N": strconv.FormatFloat(v, 'f', -1, 64)}
 }
 
-// holds checks a condition expression on the item at key.
-func (m *memTable) holds(condition any, key string) bool {
-	switch condition {
-	case nil:
+// holds checks the condition of a write on the item at key.
+func (m *memTable) holds(write map[string]any, key string) bool {
+	condition, ok := write["ConditionExpression"].(string)
+	if !ok {
 		return true
-	case "attribute_exists(SK)":
-		return m.items[key] != nil
-	case "attribute_not_exists(SK)":
-		return m.items[key] == nil
 	}
-	panic(fmt.Sprintf("memTable: condition %v", condition))
+	names, _ := write["ExpressionAttributeNames"].(map[string]any)
+	values, _ := write["ExpressionAttributeValues"].(map[string]any)
+	item := m.items[key]
+	for _, clause := range strings.Split(condition, " AND ") {
+		name, value, equals := strings.Cut(clause, " = ")
+		switch {
+		case clause == "attribute_exists(SK)":
+			ok = item != nil
+		case clause == "attribute_not_exists(SK)":
+			ok = item == nil
+		case equals:
+			ok = item != nil && reflect.DeepEqual(item[names[name].(string)], values[value])
+		default:
+			panic("memTable: condition " + condition)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *memTable) update(body map[string]any) {
@@ -92,14 +107,14 @@ func (m *memTable) respond(op string, body map[string]any) (int, any) {
 		return 200, map[string]any{}
 	case "PutItem":
 		item := body["Item"].(map[string]any)
-		if !m.holds(body["ConditionExpression"], m.key(item)) {
+		if !m.holds(body, m.key(item)) {
 			return 400, conditionFailed
 		}
 		m.items[m.key(item)] = item
 		return 200, map[string]any{}
 	case "UpdateItem":
 		k := body["Key"].(map[string]any)
-		if !m.holds(body["ConditionExpression"], str(k["PK"])+"/"+str(k["SK"])) {
+		if !m.holds(body, str(k["PK"])+"/"+str(k["SK"])) {
 			return 400, conditionFailed
 		}
 		m.update(body)
@@ -171,7 +186,7 @@ func (m *memTable) transact(txItems []any) (int, any) {
 				k := op["Key"].(map[string]any)
 				key = str(k["PK"]) + "/" + str(k["SK"])
 			}
-			if !m.holds(op["ConditionExpression"], key) {
+			if !m.holds(op, key) {
 				reason, failed = "ConditionalCheckFailed", true
 			}
 		}
