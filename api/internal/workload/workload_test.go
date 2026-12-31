@@ -233,6 +233,7 @@ func TestEditsChangeSomething(t *testing.T) {
 	}
 
 }
+
 // TestDatabaseDelay holds the delays to the response times measured on AWS, of
 // requests that made two calls in turn.
 func TestDatabaseDelay(t *testing.T) {
