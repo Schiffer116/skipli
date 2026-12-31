@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
@@ -186,5 +187,83 @@ func TestTaskThatKeepsChangingIsAFailure(t *testing.T) {
 	wantStatus(t, err, http.StatusInternalServerError, "")
 	if got := len(fake.Calls("TransactWriteItems")); got != maxConflictAttempts {
 		t.Errorf("tried %d times, want %d", got, maxConflictAttempts)
+	}
+}
+
+// outdatedReads answers reads from outdated, as DynamoDB may for a moment
+// after a write, unless they ask for a consistent answer from table.
+func outdatedReads(table, outdated *awsfake.Table) func(op string, body map[string]any) (int, any) {
+	return func(op string, body map[string]any) (int, any) {
+		if (op == "GetItem" || op == "Query") && body["ConsistentRead"] != true {
+			return outdated.Respond(op, body)
+		}
+		return table.Respond(op, body)
+	}
+}
+
+// A task that was created, or moved to another card, a moment ago can be
+// missing from a read that isn't consistent. It is changed all the same.
+func TestChangesOfATaskMissingFromAnOutdatedRead(t *testing.T) {
+	for _, tc := range []struct {
+		change, name string
+		cards        func(card string) []string // where the task ends
+	}{
+		{editTask, "edited", func(card string) []string { return []string{card} }},
+		{moveToCard3, "original", func(string) []string { return []string{"c3"} }},
+		{removeTask, "", func(string) []string { return nil }},
+	} {
+		for _, card := range []string{"c1", "c2"} { // the change saw it in c1
+			t.Run(tc.change+", task in "+card, func(t *testing.T) {
+				outdated := awsfake.NewTable()
+				seed(outdated, []tableCard{{ID: "c1", Tasks: []tableTask{{ID: "t0"}}}, {ID: "c2"}, {ID: "c3"}})
+				table := awsfake.NewTable()
+				cards := []tableCard{{ID: "c1", Tasks: []tableTask{{ID: "t0"}}}, {ID: "c2"}, {ID: "c3"}}
+				i := map[string]int{"c1": 0, "c2": 1}[card]
+				cards[i].Tasks = append(cards[i].Tasks, tableTask{ID: "t1", Name: "original", Status: "pending"})
+				seed(table, cards)
+
+				fake := awsfake.New(t, outdatedReads(table, outdated))
+				err := NewStore(fake.DynamoDB(), "Skipli").Apply(context.Background(), taskChanges()[tc.change])
+				if err != nil {
+					t.Errorf("got %v, want it applied", err)
+				}
+				want := tc.cards(card)
+				if got, name := locate(table); !slices.Equal(got, want) || name != tc.name {
+					t.Errorf("task is %q in %v, want %q in %v", name, got, tc.name, want)
+				}
+			})
+		}
+	}
+}
+
+// Only a change of a task that isn't found pays for consistent reads.
+func TestReadUnitsOfTaskChanges(t *testing.T) {
+	for _, tc := range []struct {
+		change        string
+		present, gone float64
+	}{
+		{editTask, 0.5, 3},
+		{moveWithinCard, 1, 3},
+		{moveToCard2, 1, 3},
+		{removeTask, 0.5, 3},
+	} {
+		for _, gone := range []bool{false, true} {
+			table, want := seedTask(), tc.present
+			if gone {
+				want = tc.gone
+				table = awsfake.NewTable()
+				seed(table, []tableCard{{ID: "c1", Tasks: []tableTask{{ID: "t0"}}}, {ID: "c2"}})
+			}
+			fake := awsfake.New(t, table.Respond)
+			err := NewStore(fake.DynamoDB(), "Skipli").Apply(context.Background(), taskChanges()[tc.change])
+			if gone && tc.change != removeTask {
+				wantStatus(t, err, http.StatusNotFound, "task")
+			} else if err != nil {
+				t.Errorf("%s: %v", tc.change, err)
+			}
+			if read, _ := table.Units(); read != want {
+				t.Errorf("%s, task gone %v: %v read units, want %v", tc.change, gone, read, want)
+			}
+		}
 	}
 }

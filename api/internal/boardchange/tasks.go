@@ -63,6 +63,17 @@ func (s *Store) findTask(ctx context.Context, boardID, cardID, taskID string) (t
 	return sibling{}, false, nil
 }
 
+// findExistingTask is findTask for a change of a task that should be there. One
+// created or moved a moment ago can be missing from a read that may be out of
+// date, so only a consistent read says that it is gone.
+func (s *Store) findExistingTask(ctx context.Context, c Change) (t sibling, ok bool, err error) {
+	t, ok, err = s.findTask(ctx, c.BoardID, c.CardID, c.TaskID)
+	if err != nil || ok || s.consistentReads {
+		return t, ok, err
+	}
+	return s.withConsistentReads().findTask(ctx, c.BoardID, c.CardID, c.TaskID)
+}
+
 func (s *Store) createTask(ctx context.Context, c Change) error {
 	// A retried create whose task a teammate has since moved to another
 	// card is already saved, not a second task.
@@ -117,7 +128,7 @@ func (s *Store) createTask(ctx context.Context, c Change) error {
 }
 
 func (s *Store) updateTask(ctx context.Context, c Change) error {
-	t, ok, err := s.findTask(ctx, c.BoardID, c.CardID, c.TaskID)
+	t, ok, err := s.findExistingTask(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -152,7 +163,7 @@ func (t sibling) unchanged() (condition string, names map[string]string, values 
 // moveTask places a task among the tasks of a card, its own or another,
 // from whichever card it is in now.
 func (s *Store) moveTask(ctx context.Context, c Change) error {
-	t, ok, err := s.findTask(ctx, c.BoardID, c.CardID, c.TaskID)
+	t, ok, err := s.findExistingTask(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -226,7 +237,7 @@ func (s *Store) moveTask(ctx context.Context, c Change) error {
 // deleteTask deletes a task from whichever card it is in now. One already
 // gone counts as deleted.
 func (s *Store) deleteTask(ctx context.Context, c Change) error {
-	t, ok, err := s.findTask(ctx, c.BoardID, c.CardID, c.TaskID)
+	t, ok, err := s.findExistingTask(ctx, c)
 	if err != nil || !ok {
 		return err
 	}
