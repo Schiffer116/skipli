@@ -11,6 +11,7 @@ import (
 	"net/mail"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	cip "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
@@ -226,13 +227,23 @@ func (h *Handler) refresh(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// revokeLimit is how long signing out waits for Cognito. The Lambda is stopped
+// after 3 seconds, its default timeout, and then answers nothing that clears
+// the cookies, so this leaves time for a cold process and the answer. Revoking
+// takes about 0.3 seconds, or 0.9 when it has to open a connection first.
+const revokeLimit = 1500 * time.Millisecond
+
 // signOut ends the session on this device: it revokes the refresh token
 // with Cognito, so it can't mint new ID tokens anywhere, and clears both
 // cookies. It succeeds even without a session, or if revoking fails, so a
-// device can always get back to a signed-out state.
+// device can always get back to a signed-out state. A refresh token that
+// wasn't revoked stays valid for whoever has a copy, until 30 days after
+// signing in. An ID token does so either way, for up to an hour.
 func (h *Handler) signOut(w http.ResponseWriter, req *http.Request) {
 	if refreshToken, ok := cookieValue(req, refreshTokenCookie); ok {
-		_, err := h.idp.RevokeToken(req.Context(), &cip.RevokeTokenInput{
+		ctx, cancel := context.WithTimeout(req.Context(), revokeLimit)
+		defer cancel()
+		_, err := h.idp.RevokeToken(ctx, &cip.RevokeTokenInput{
 			ClientId: aws.String(h.clientID),
 			Token:    aws.String(refreshToken),
 		})
