@@ -18,6 +18,7 @@ import {
   type Change,
 } from "./changes";
 import { newId } from "./ids";
+import { SIGN_OUTS_KEY } from "./session";
 import type { PendingStore } from "./pending";
 
 // The Offline copy: what one person's boards looked like when last seen
@@ -60,7 +61,7 @@ type Database = IDBPDatabase<Schema>;
 // stays open until it's deleted, here or in another tab. Everything below
 // works on an open one only and never opens it again, so whatever arrives
 // after signing out can't bring the copy back.
-const databases = new Map<string, Promise<Database | null>>();
+const databases = new Map<string, Promise<Database | null | undefined>>();
 
 const nameFor = (userId: string) => `skipli-offline-${userId}`;
 
@@ -73,8 +74,28 @@ export function onDeletedElsewhere(listener: () => void) {
   return () => void deletedListeners.delete(listener);
 }
 
-// Opens the copy, or resolves to null when there is none and create is false.
+// How long to wait for the browser. It opens or deletes a copy only once an
+// earlier deletion is done, and that waits for every tab to close the copy,
+// which a frozen one doesn't.
+const WAIT_LIMIT = 3_000;
+
+// Resolves to undefined if work isn't done in time. It goes on regardless.
+async function limited<T>(work: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), WAIT_LIMIT);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Opens the copy, or resolves to null when there is none and create is
+// false, or to undefined when it can't be opened in time.
 async function connect(userId: string, create: boolean) {
+  let givenUp = false;
   let missing = false;
   let db: Database | undefined;
   let blocked = false;
@@ -82,74 +103,70 @@ async function connect(userId: string, create: boolean) {
   const forget = () => {
     if (databases.get(userId) === connection) databases.delete(userId);
   };
-  const connection: Promise<Database | null> = openDB<Schema>(
-    nameFor(userId),
-    3,
-    {
-      async upgrade(db, oldVersion, _, tx) {
-        if (oldVersion < 1) {
-          if (!create) {
-            missing = true;
-            // Aborted, the database is never made.
-            tx.done.catch(() => {});
-            tx.abort();
-            return;
-          }
-          db.createObjectStore("meta");
-          db.createObjectStore("boards", { keyPath: "id" });
-          db.createObjectStore("pending", {
-            keyPath: "seq",
-            autoIncrement: true,
-          });
+  const opening = openDB<Schema>(nameFor(userId), 3, {
+    async upgrade(db, oldVersion, _, tx) {
+      if (oldVersion < 1) {
+        if (!create || givenUp) {
+          missing = true;
+          // Aborted, the database is never made.
+          tx.done.catch(() => {});
+          tx.abort();
           return;
         }
-        // Version 1 kept refused changes for a review that never came, and
-        // gave pending ones no change id.
-        if (oldVersion < 2) {
-          db.deleteObjectStore("rejected" as never);
-          await tx.objectStore("meta").delete("rejectedSeen" as never);
-          let cursor = await tx.objectStore("pending").openCursor();
-          while (cursor) {
-            await cursor.update({ ...cursor.value, id: newId() });
-            cursor = await cursor.continue();
+        db.createObjectStore("meta");
+        db.createObjectStore("boards", { keyPath: "id" });
+        db.createObjectStore("pending", {
+          keyPath: "seq",
+          autoIncrement: true,
+        });
+        return;
+      }
+      // Version 1 kept refused changes for a review that never came, and
+      // gave pending ones no change id.
+      if (oldVersion < 2) {
+        db.deleteObjectStore("rejected" as never);
+        await tx.objectStore("meta").delete("rejectedSeen" as never);
+        let cursor = await tx.objectStore("pending").openCursor();
+        while (cursor) {
+          await cursor.update({ ...cursor.value, id: newId() });
+          cursor = await cursor.continue();
+        }
+      }
+      // Version 2's clean ups deleted whatever was done on the server when
+      // they arrived; one now names the tasks it deletes. Which tasks an
+      // old one saw is lost, so it is discarded.
+      if (oldVersion < 3) {
+        let cursor = await tx.objectStore("pending").openCursor();
+        while (cursor) {
+          const { change } = cursor.value;
+          if (change.type === "cleanUp" && !change.taskIds) {
+            await cursor.delete();
           }
+          cursor = await cursor.continue();
         }
-        // Version 2's clean ups deleted whatever was done on the server when
-        // they arrived; one now names the tasks it deletes. Which tasks an
-        // old one saw is lost, so it is discarded.
-        if (oldVersion < 3) {
-          let cursor = await tx.objectStore("pending").openCursor();
-          while (cursor) {
-            const { change } = cursor.value;
-            if (change.type === "cleanUp" && !change.taskIds) {
-              await cursor.delete();
-            }
-            cursor = await cursor.continue();
-          }
-        }
-      },
-      // Another tab is deleting this copy, or a newer version of the app is
-      // upgrading it: let it.
-      blocking(_, newVersion) {
-        blocked = true;
-        db?.close();
-        if (databases.get(userId) !== connection) return;
-        forget();
-        if (newVersion === null) {
-          deletedListeners.forEach((listener) => listener());
-        }
-      },
-      // The browser closed it, as when the site's data is cleared.
-      terminated() {
-        if (databases.get(userId) !== connection) return;
-        forget();
-        deletedListeners.forEach((listener) => listener());
-      },
+      }
     },
-  ).then(
+    // Another tab is deleting this copy, or a newer version of the app is
+    // upgrading it: let it.
+    blocking(_, newVersion) {
+      blocked = true;
+      db?.close();
+      if (databases.get(userId) !== connection) return;
+      forget();
+      if (newVersion === null) {
+        deletedListeners.forEach((listener) => listener());
+      }
+    },
+    // The browser closed it, as when the site's data is cleared.
+    terminated() {
+      if (databases.get(userId) !== connection) return;
+      forget();
+      deletedListeners.forEach((listener) => listener());
+    },
+  }).then(
     (opened) => {
       db = opened;
-      if (blocked) db.close();
+      if (blocked || givenUp) db.close();
       return db;
     },
     (error) => {
@@ -158,21 +175,70 @@ async function connect(userId: string, create: boolean) {
       throw error;
     },
   );
+  const connection: Promise<Database | null | undefined> = limited(
+    opening,
+  ).then((db) => {
+    if (db === undefined) {
+      givenUp = true;
+      forget();
+    }
+    return db;
+  });
   databases.set(userId, connection);
   return connection;
 }
 
 // Opens this person's copy as their session starts, making it if this
 // device has none. Only signing in, or starting as a guest, makes one.
+// Resolves to false if it can't be opened now.
 export async function createCopy(userId: string) {
-  if (await databases.get(userId)) return;
-  await connect(userId, true);
+  if (withoutCopy.has(userId)) return false;
+  if (await databases.get(userId)) return true;
+  return (await connect(userId, true)) !== undefined;
 }
 
-// Opens this person's copy if this device has one.
+// Opens this person's copy if this device has one. Resolves to false if it
+// can't be opened now, so whether there is one isn't known.
 export async function openCopy(userId: string) {
-  if (await databases.get(userId)) return;
-  await connect(userId, false);
+  if (await databases.get(userId)) return true;
+  return (await connect(userId, false)) !== undefined;
+}
+
+// The Pending changes of people whose copy couldn't be opened as their
+// session started. Until this tab loads again they go without one: boards
+// come from the server only, and changes wait here to be sent.
+const withoutCopy = new Map<string, PendingChange[]>();
+let lastSeq = 0;
+
+export const hasCopy = (userId: string) => !withoutCopy.has(userId);
+
+export function goWithoutCopy(userId: string) {
+  if (withoutCopy.has(userId)) return;
+  if (withoutCopy.size === 0) {
+    window.addEventListener("beforeunload", keepTabOpen);
+    // No copy tells this tab that another one signed out.
+    window.addEventListener("storage", endedElsewhere);
+  }
+  withoutCopy.set(userId, []);
+}
+
+function returnToCopy(userId: string) {
+  if (!withoutCopy.delete(userId) || withoutCopy.size > 0) return;
+  window.removeEventListener("beforeunload", keepTabOpen);
+  window.removeEventListener("storage", endedElsewhere);
+}
+
+// Has the browser ask before closing the tab loses changes not sent yet.
+function keepTabOpen(event: BeforeUnloadEvent) {
+  if ([...withoutCopy.values()].some((changes) => changes.length > 0)) {
+    event.preventDefault();
+  }
+}
+
+function endedElsewhere({ key }: StorageEvent) {
+  if (key !== SIGN_OUTS_KEY) return;
+  [...withoutCopy.keys()].forEach(returnToCopy);
+  deletedListeners.forEach((listener) => listener());
 }
 
 const opened = async (userId: string) => (await databases.get(userId)) ?? null;
@@ -184,34 +250,35 @@ async function required(userId: string) {
   return db;
 }
 
-const DELETE_LIMIT = 3_000;
-
-// The browser deletes the copy only once every tab has closed it, which a
-// frozen one doesn't. So this empties it first, and leaves the rest to the
-// browser if that takes too long.
+// Deletes the copy, leaving it to the browser if that takes too long. So a
+// frozen tab doesn't keep what was in it, it's emptied first.
 export async function deleteCopy(userId: string) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, DELETE_LIMIT);
-  });
-  await Promise.race([emptyAndDelete(userId), limit]);
-  clearTimeout(timer);
+  await limited(emptyAndDelete(userId));
 }
 
 async function emptyAndDelete(userId: string) {
-  const connection = databases.get(userId) ?? connect(userId, false);
+  // One that couldn't be opened is being deleted already.
+  const connection = hasCopy(userId)
+    ? (databases.get(userId) ?? connect(userId, false))
+    : null;
   databases.delete(userId);
-  const db = await connection.catch(() => null);
-  if (db) {
-    const stores = ["meta", "boards", "pending"] as const;
-    const tx = db.transaction(stores, "readwrite");
-    await Promise.all([
-      ...stores.map((store) => tx.objectStore(store).clear()),
-      tx.done,
-    ]).catch(() => {});
-    db.close();
-  }
+  returnToCopy(userId);
+  const db = await connection?.catch(() => null);
+  if (db) empty(db);
+  // Asked for without waiting for the copy to be empty: the browser does
+  // that first, and a copy opened from here on is a new one, which this
+  // can't delete however late it's done.
   await deleteDB(nameFor(userId));
+}
+
+function empty(db: Database) {
+  const stores = ["meta", "boards", "pending"] as const;
+  const tx = db.transaction(stores, "readwrite");
+  void Promise.all([
+    ...stores.map((store) => tx.objectStore(store).clear()),
+    tx.done,
+  ]).catch(() => {});
+  db.close();
 }
 
 export async function loadMe(userId: string) {
@@ -295,6 +362,8 @@ export function withChange<B extends Omit<SavedBoard, "savedAt">>(
 }
 
 export async function loadPending(userId: string) {
+  const unkept = withoutCopy.get(userId);
+  if (unkept) return [...unkept];
   return (await (await opened(userId))?.getAll("pending")) ?? [];
 }
 
@@ -365,11 +434,26 @@ export async function queueAll(
   await tx.done;
 }
 
+function removeUnkept(userId: string, seq: number) {
+  const unkept = withoutCopy.get(userId);
+  if (!unkept) return false;
+  withoutCopy.set(
+    userId,
+    unkept.filter((change) => change.seq !== seq),
+  );
+  return true;
+}
+
 // Where one person's Pending changes are kept.
 export function pendingStore(me: Me): PendingStore {
   return {
     // Keeps a change and shows it in the Offline copy, both or neither.
     async queue(change, id) {
+      const unkept = withoutCopy.get(me.id);
+      if (unkept) {
+        unkept.push({ seq: ++lastSeq, id, change, at: Date.now() });
+        return;
+      }
       const tx = await queueTransaction(me.id);
       await queueIn(tx, me, change, id);
       await tx.done;
@@ -378,11 +462,13 @@ export function pendingStore(me: Me): PendingStore {
     all: () => loadPending(me.id),
 
     async remove(seq) {
+      if (removeUnkept(me.id, seq)) return;
       await (await opened(me.id))?.delete("pending", seq);
     },
 
     // Discards a change, and marks what it touched as out of date.
     async drop({ seq, change }) {
+      if (removeUnkept(me.id, seq)) return;
       const db = await opened(me.id);
       if (!db) return;
       const tx = db.transaction(["pending", "meta", "boards"], "readwrite");

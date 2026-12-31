@@ -76,7 +76,7 @@ const { GUEST } = await import("@/offline/guest");
 const { make, pending } = await import("@/offline/pending");
 const { boardListLoader, boardsLoader, boardViewLoader, forgetMe } =
   await import("./loaders");
-const { fetchBoard } = await import("@/board/fetch");
+const { fetchBoard, isGone } = await import("@/board/fetch");
 
 const load = () =>
   boardViewLoader({
@@ -199,6 +199,19 @@ describe("online with no answer from the server", () => {
     await expect(boardListLoader()).rejects.toBeDefined();
   });
 });
+
+it.each([
+  [403, true],
+  [404, true],
+  [500, false],
+])(
+  "tells from an answer of %i whether a board is gone",
+  async (status, gone) => {
+    answer = () => new Response(null, { status });
+    const error: unknown = await fetchBoard(me.id, "b1").catch((e) => e);
+    expect(isGone(error)).toBe(gone);
+  },
+);
 
 describe("favoritesOf", () => {
   const board = (id: string, rest = {}) => ({

@@ -33,7 +33,7 @@ export const setSignOutPending = (pending: boolean) =>
 
 // Counts the sign-outs on this browser, in any tab, so an answer to "who is
 // signed in?" can be told to be from before one.
-const SIGN_OUTS_KEY = "skipli:signOuts";
+export const SIGN_OUTS_KEY = "skipli:signOuts";
 
 export const signOuts = () => Number(read(SIGN_OUTS_KEY) ?? 0);
 export const countSignOut = () => write(SIGN_OUTS_KEY, String(signOuts() + 1));

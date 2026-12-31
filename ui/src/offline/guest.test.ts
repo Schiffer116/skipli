@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 
+import { deleteDB, openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Change } from "./changes";
@@ -16,6 +17,7 @@ vi.stubGlobal("localStorage", {
 const {
   createCopy,
   deleteCopy,
+  goWithoutCopy,
   loadBoards,
   loadList,
   loadPending,
@@ -155,5 +157,26 @@ describe("moving a guest's boards into an account", () => {
     await moveGuestInto(me);
 
     expect(await loadPending(me.id)).toHaveLength(1);
+  });
+});
+
+describe("while a copy can't be opened", () => {
+  it("keeps the guest's boards when the account has none", async () => {
+    await asGuest(createBoard("a"));
+    goWithoutCopy(me.id);
+
+    await moveGuestInto(me);
+
+    expect(await loadPending(GUEST.id)).toHaveLength(1);
+    expect(guestState()).toBe("moving");
+  });
+
+  it("doesn't start as a guest, whose boards couldn't be kept", async () => {
+    await deleteCopy(GUEST.id);
+    const frozen = await openDB("skipli-offline-guest", 3);
+    const deleted = deleteDB("skipli-offline-guest");
+    await expect(startGuestCopy()).rejects.toThrow("can't be opened");
+    frozen.close();
+    await deleted;
   });
 });

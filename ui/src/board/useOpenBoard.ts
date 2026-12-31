@@ -1,12 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { loadBoard } from "@/offline/copy";
+import { hasCopy, loadBoard } from "@/offline/copy";
 import { sessionSignal } from "@/offline/session";
 import { useMe } from "@/pages/Boards/favorites";
 import type { CardType } from "@/pages/Boards/Board/Card";
 
 import { openBoard } from "./board";
-import { fetchBoard, type FetchedBoard } from "./fetch";
+import { fetchBoard, isGone, type FetchedBoard } from "./fetch";
 
 // The open board's cards and the way to change them, for as long as the
 // board stays open. Each time its socket opens, the whole board loads again
@@ -42,9 +42,11 @@ export default function useOpenBoard(
           return fresh.cards;
         } catch (error) {
           // A board that's gone has left the Offline copy; signing out
-          // leaves no copy at all.
-          if (!session.aborted && !(await loadBoard(userId, boardId)))
-            onFresh("gone");
+          // leaves no copy at all. Without one, the answer has to tell.
+          const gone = hasCopy(userId)
+            ? !(await loadBoard(userId, boardId))
+            : isGone(error);
+          if (gone && !session.aborted) onFresh("gone");
           throw error;
         }
       },

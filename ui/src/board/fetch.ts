@@ -11,6 +11,12 @@ import { throwIfNotOk } from "@/utils/throwIfNotOk";
 // A board as GET /api/boards/{id} answers it: all of it, in one request.
 export type FetchedBoard = Omit<SavedBoard, "savedAt">;
 
+// Whether fetchBoard failed because the board is gone, or no longer theirs.
+export const isGone = (error: unknown) =>
+  [403, 404].includes(
+    (error as { init?: ResponseInit } | null)?.init?.status ?? 0,
+  );
+
 // Reads a whole board from the server in one request, lays this person's
 // Pending changes to it on top (the server doesn't have those yet), and
 // keeps the result in the Offline copy. A board that's gone, or no longer

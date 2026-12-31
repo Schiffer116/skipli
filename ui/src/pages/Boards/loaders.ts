@@ -23,6 +23,8 @@ import { applyToList, type BoardList } from "@/offline/changes";
 import {
   createCopy,
   deleteCopy,
+  goWithoutCopy,
+  hasCopy,
   loadBoard,
   loadBoards,
   loadList,
@@ -183,7 +185,7 @@ async function meFromServer(): Promise<Me> {
   // deletes the copy, so one made too late to be deleted is noticed.
   if (signOuts() !== before) throw redirect("/login");
   setActiveUser(me.id);
-  await createCopy(me.id);
+  if (!(await createCopy(me.id))) goWithoutCopy(me.id);
   if (signOuts() !== before) {
     if (activeUser() === me.id) setActiveUser(null);
     await deleteCopy(me.id);
@@ -317,7 +319,7 @@ async function offlineBoardList(userId: string): Promise<BoardListData> {
     teamBoards,
     offline: {
       savedAt: Object.fromEntries(saved.map((b) => [b.id, b.savedAt])),
-      missing: listed > boards.length + teamBoards.length,
+      missing: !hasCopy(userId) || listed > boards.length + teamBoards.length,
     },
   };
 }

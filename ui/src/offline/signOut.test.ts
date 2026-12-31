@@ -18,6 +18,8 @@ const onServer = {
 // a request rejects it, and an answer that arrives sets its cookies.
 const cookies = { idToken: true, refreshToken: true };
 const requests: string[] = [];
+// False: no request gets an answer, as with no connection.
+let reachable = true;
 const held = new Map<string, Promise<void>>();
 function hold(url: string) {
   let release = () => {};
@@ -29,6 +31,7 @@ function hold(url: string) {
 }
 vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
   requests.push(url);
+  if (!reachable) throw new TypeError("Failed to fetch");
   await Promise.race([
     held.get(url),
     new Promise((_, reject) =>
@@ -70,7 +73,7 @@ const copy = await import("./copy");
 const session = await import("./session");
 const { signOut } = await import("./signOut");
 const { requestSessionCookies } = await import("@/utils/sessionCookies");
-const { make, stopPending } = await import("./pending");
+const { make, pending, stopPending } = await import("./pending");
 const { boardsLoader, boardListLoader, boardViewLoader, forgetMe } =
   await import("@/pages/Boards/loaders");
 
@@ -104,6 +107,7 @@ const signIn = () => (cookies.idToken = cookies.refreshToken = true);
 
 beforeEach(() => {
   requests.length = 0;
+  reachable = true;
   signIn();
 });
 
@@ -244,7 +248,7 @@ describe("signing out while the session is being refreshed", () => {
   });
 });
 
-const useFakeTimeouts = () =>
+const fakeTimeouts = () =>
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
 it("shows the boards kept here when the session can't be refreshed", async () => {
@@ -253,7 +257,7 @@ it("shows the boards kept here when the session can't be refreshed", async () =>
   await openBoard();
   forgetMe();
   cookies.idToken = false;
-  useFakeTimeouts();
+  fakeTimeouts();
   hold("/api/auth/refresh");
   let done = false;
   const loading = Promise.all([boardsLoader(), boardListLoader()]).finally(
@@ -279,7 +283,7 @@ it("signs out here while another tab is frozen", async () => {
     "skipli:sessionCookies",
     () => new Promise<void>((resolve) => (thaw = resolve)),
   );
-  useFakeTimeouts();
+  fakeTimeouts();
   requests.length = 0;
 
   let done = false;
@@ -304,4 +308,108 @@ it("signs out here while another tab is frozen", async () => {
   await toSignIn(boardsLoader());
   expect(requests).toEqual(["/api/auth/signout"]);
   expect(session.signOutPending()).toBe(false);
+});
+
+// Resolves as what it starts does, letting any time limit in it pass.
+async function passingLimits<T>(start: () => Promise<T>) {
+  fakeTimeouts();
+  const work = start();
+  let done = false;
+  void work.catch(() => {}).then(() => (done = true));
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(done).toBe(true);
+  });
+  vi.useRealTimers();
+  return work;
+}
+
+describe("signing in again while another tab still holds the copy", () => {
+  const change = { type: "updateBoard", boardId: "b1", name: "New" } as const;
+  const closingIsAsked = () => {
+    const closing = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(closing);
+    return closing.defaultPrevented;
+  };
+  let frozen: Awaited<ReturnType<typeof openDB>>;
+
+  async function signInAgain() {
+    await passingLimits(signOut);
+    signIn();
+    return passingLimits(boardsLoader);
+  }
+
+  beforeEach(async () => {
+    await boardsLoader();
+    frozen = await openDB(`skipli-offline-${me.id}`);
+  });
+  afterEach(() => frozen.close());
+
+  it("goes on without a copy", async () => {
+    expect((await signInAgain()).me).toEqual(me);
+    expect((await boardListLoader()).boards).toMatchObject([{ id: "b1" }]);
+    expect(await openBoard()).toMatchObject({ name: "Board" });
+    expect(await make(change)).toBe("accepted");
+    expect(await copy.loadPending(me.id)).toEqual([]);
+  });
+
+  it("holds changes until they're sent, and asks before losing them", async () => {
+    await signInAgain();
+    reachable = false;
+    expect(await make(change)).toBe("waiting");
+    expect(await copy.loadPending(me.id)).toMatchObject([{ change }]);
+    expect(closingIsAsked()).toBe(true);
+
+    reachable = true;
+    await pending().send();
+    expect(await copy.loadPending(me.id)).toEqual([]);
+    expect(closingIsAsked()).toBe(false);
+  });
+
+  it("ends the session when another tab signs out", async () => {
+    await signInAgain();
+    const current = session.sessionSignal();
+    session.countSignOut();
+    window.dispatchEvent(
+      Object.assign(new Event("storage"), { key: "skipli:signOuts" }),
+    );
+    expect(current.aborted).toBe(true);
+  });
+
+  it("has a copy again once that tab let go and this one signed out", async () => {
+    await signInAgain();
+    frozen.close();
+    await signOut();
+    signIn();
+    await boardsLoader();
+    await openBoard();
+    expect(await copy.loadBoards(me.id)).toMatchObject([{ id: "b1" }]);
+  });
+});
+
+it("a deletion finishing late leaves the next session alone", async () => {
+  await boardsLoader();
+  // A tab that closes the copy when asked, but is still writing to it.
+  const writing = await openDB(`skipli-offline-${me.id}`, undefined, {
+    blocking: () => writing.close(),
+  });
+  let busy = true;
+  const tx = writing.transaction(["meta", "boards", "pending"], "readwrite");
+  const written = (async () => {
+    while (busy) await tx.objectStore("meta").get("me");
+    await tx.done;
+  })();
+
+  await passingLimits(signOut);
+  signIn();
+  const loading = boardsLoader();
+  const current = session.sessionSignal();
+  busy = false;
+  await written;
+  await loading;
+  await openBoard();
+  await vi.waitFor(async () => expect(await databases()).toHaveLength(1));
+
+  expect(current.aborted).toBe(false);
+  expect(await copy.loadBoards(me.id)).toMatchObject([{ id: "b1" }]);
 });
