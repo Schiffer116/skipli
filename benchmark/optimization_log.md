@@ -126,3 +126,19 @@ us, 398 requests/s and p95 236 ms without it, 2,404 us, 399 requests/s and 239
 ms with it. The core is busy either way, and requests wait far longer for the
 core than for the database. Writes stopped by their condition count their units,
 as DynamoDB charges them; the workload has none, so its figures are the same.
+
+Results are saved since then. Two separate runs of d6e5d0b, four minutes apart,
+differed by up to 1.7% in processor time per request, 2.3% in requests/s, 5.2%
+in p95 and 4% in the time of a single request, and benchstat called several of
+these significant. So `compare_results.sh` warns only above limits: 5% for
+processor time and 10 to 20% for the other times. With cf46a1c as before and
+0a65e46 as after, which lacks the two optimizations above, it warned of +29%
+processor time and of the units and allocations. These runs were made before
+opens brought a WebSocket. On another day a laptop may be faster or slower as a
+whole; then compare the two revisions side by side.
+
+**In CI** only counts can be judged, as machines there are shared and not equally
+fast. `TestRequestUnits` already fails when a request uses other DynamoDB units.
+Allocations hardly vary (0.1%) and could be compared with the target branch in
+the same job, but they say little about speed: worth adding once a change has
+slipped through, not before.

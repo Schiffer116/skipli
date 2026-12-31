@@ -11,8 +11,12 @@
 # Environment: WORKLOAD, realistic (default) or small, which figures from before
 #   January 2027 are for. SETTINGS, changes to it such as
 #   "sockets=10000 returningShare=0.98"; api/internal/workload/settings.json
-#   describes them. ROUNDS (default 6), SERVER_CORE (default 3) and OTHER_CORES,
-#   for the load generator and the DynamoDB stand-in (default 0-2,4-7).
+#   describes them. ROUNDS (default 6; at least 4 to be judged), SERVER_CORE
+#   (default 3) and OTHER_CORES, for the load generator and the DynamoDB
+#   stand-in (default 0-2,4-7).
+# The results are saved in RESULTS_DIRECTORY (default
+#   ~/.local/state/skipli/measurements), never committed; compare_results.sh
+#   compares any two of them.
 # Only one measurement runs on this machine at a time; others wait (run_alone.sh).
 # requests/s falls when other programs use SERVER_CORE (core-% shows how much
 # of it the API got); cpu-us/request hardly does, so judge by that.
@@ -32,12 +36,23 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'for tree in "$work"/tree_*; do [ ! -d "$tree" ] || git worktree remove --force "$tree"; done; rm -rf "$work"' EXIT
 
+# power is what a laptop's speed depends on.
+power() {
+  local supply state=mains
+  for supply in /sys/class/power_supply/BAT*/status; do
+    [ ! -f "$supply" ] || [ "$(cat "$supply")" != Discharging ] || state=battery
+  done
+  echo "$state, $(cat /sys/firmware/acpi/platform_profile 2>/dev/null || echo 'no') profile"
+}
+
 build() {
   local name=$1 tree=$2
   if [ ! -d "$tree" ]; then
     git worktree add --quiet --detach "$work/tree_$name" "$tree"
     tree=$work/tree_$name
   fi
+  # With "-dirty" at the end when it has uncommitted changes.
+  git -C "$tree" describe --always --exclude '*' --abbrev=40 --dirty >"$work/$name.commit"
   cd "$tree/api"
   go build -tags lambda.norpc -trimpath -ldflags="-s -w" -o "$work/$name" ./cmd/skipli
   # Revisions from before the Go benchmarks have only the server compared.
@@ -69,9 +84,22 @@ if [ -f "$work/before.test" ] && [ -f "$work/after.test" ]; then
   done
 fi
 
-benchstat() { go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce "$@"; }
-for measured in server requests; do
-  [ -f "$work/$measured/before.txt" ] || continue
-  echo
-  (cd "$work/$measured" && benchstat before.txt after.txt)
+results=${RESULTS_DIRECTORY:-${XDG_STATE_HOME:-$HOME/.local/state}/skipli/measurements}
+mkdir -p "$results"
+measured=$(date -u +%Y-%m-%dT%H%M%SZ)
+saved=()
+for name in "${names[@]}"; do
+  commit=$(cat "$work/$name.commit")
+  file=$results/${measured}_${name}_${commit:0:7}.txt
+  {
+    echo "commit: $commit"
+    echo "measured: $measured"
+    echo "machine: $(sed -n '/^model name/{s/.*: //p;q}' /proc/cpuinfo), core $server_core"
+    echo "power: $(power)"
+    cat "$work/server/$name.txt"
+    [ ! -f "$work/requests/$name.txt" ] || cat "$work/requests/$name.txt"
+  } >"$file"
+  saved+=("$file")
 done
+echo
+benchmark/compare_results.sh "${saved[@]}" || [ $? -le 2 ]

@@ -10,6 +10,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -113,7 +114,12 @@ func compare(o options, arguments []string) error {
 			return err
 		}
 		defer s.results.Close()
-		fmt.Fprintf(s.results, "workload: %s\nUnit requests/s better=higher\n", strings.Join(append([]string{o.workload}, o.settings...), " "))
+		values, err := json.Marshal(s.workload.Settings)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(s.results, "workload: %s\nsettings: %s\nload: %d connections, %d requests after %d\nUnit requests/s better=higher\n",
+			strings.Join(append([]string{o.workload}, o.settings...), " "), values, o.connections, o.requests, o.warmUp)
 		users = max(users, s.workload.Users)
 	}
 
