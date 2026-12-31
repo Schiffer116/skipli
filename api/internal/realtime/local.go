@@ -73,6 +73,9 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	defer func() {
 		h.mu.Lock()
 		delete(h.rooms[boardID], conn)
+		if len(h.rooms[boardID]) == 0 {
+			delete(h.rooms, boardID)
+		}
 		h.mu.Unlock()
 		h.sendPresence(context.WithoutCancel(ctx), boardID, "")
 	}()
