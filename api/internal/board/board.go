@@ -675,19 +675,20 @@ func (h *Handler) deleteItems(ctx context.Context, boardID, ownerID string) erro
 			}
 		}
 	}
-	deletes = append(members, deletes...)
 
-	for len(deletes) > 0 {
-		batch := deletes[:min(25, len(deletes))]
-		deletes = deletes[len(batch):]
+	for _, requests := range [][]types.WriteRequest{members, deletes} {
+		for len(requests) > 0 {
+			batch := requests[:min(25, len(requests))]
+			requests = requests[len(batch):]
 
-		out, err := h.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
-			RequestItems: map[string][]types.WriteRequest{h.table: batch},
-		})
-		if err != nil {
-			return err
+			out, err := h.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
+				RequestItems: map[string][]types.WriteRequest{h.table: batch},
+			})
+			if err != nil {
+				return err
+			}
+			requests = append(requests, out.UnprocessedItems[h.table]...)
 		}
-		deletes = append(deletes, out.UnprocessedItems[h.table]...)
 	}
 
 	_, err = h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{

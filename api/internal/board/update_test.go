@@ -135,7 +135,7 @@ func TestDeletingABoardDeletesAnItemMissingFromAnOutdatedRead(t *testing.T) {
 		}
 		return table.Respond(op, body)
 	})
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, broadcast.Discard{})
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, new(sentMessages))
 	req := httptest.NewRequest("DELETE", "/boards/b1", nil)
 	req.SetPathValue("id", "b1")
 	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.User{ID: "u1"}))
@@ -158,9 +158,9 @@ func TestDeletingABoardDeletesAnItemMissingFromAnOutdatedRead(t *testing.T) {
 // Whichever write a deletion fails at, its owner still has the board and can
 // delete it again. A teammate has all of it or none.
 func TestDeletingABoardAgainFinishesAFailedDeletion(t *testing.T) {
-	const tasks = 30 // with the card and the teammate, two batches
+	const tasks = 30 // with the card, two batches after the teammate's
 	text := func(value string) map[string]any { return map[string]any{"S": value} }
-	for failing, teammate := range map[int]int{1: http.StatusOK, 2: http.StatusForbidden, 3: http.StatusForbidden} {
+	for failing, teammate := range map[int]int{1: http.StatusOK, 2: http.StatusForbidden, 3: http.StatusForbidden, 4: http.StatusForbidden} {
 		table := awsfake.NewTable()
 		put := func(sk string, attributes map[string]any) {
 			item := map[string]any{"PK": text("b1"), "SK": text(sk)}
@@ -218,6 +218,76 @@ func TestDeletingABoardAgainFinishesAFailedDeletion(t *testing.T) {
 		if left := table.Items(); len(left) != 0 {
 			t.Errorf("write %d fails: the second deletion leaves %v", failing, left)
 		}
+	}
+}
+
+// DynamoDB may leave part of a batch undone. A teammate whose membership was
+// must not be shown the board once its cards and tasks are being deleted.
+func TestDeletingABoardFinishesTheMembershipsFirst(t *testing.T) {
+	const tasks = 60
+	text := func(value string) map[string]any { return map[string]any{"S": value} }
+	table := awsfake.NewTable()
+	put := func(sk string, attributes map[string]any) {
+		item := map[string]any{"PK": text("b1"), "SK": text(sk)}
+		maps.Copy(item, attributes)
+		table.Put(item)
+	}
+	put("META", map[string]any{"ID": text("b1"), "Owner": text("u1")})
+	for _, user := range []string{"u1", "u2", "u3"} {
+		put("MEMBER#"+user, map[string]any{"Member": text(user)})
+	}
+	put("CARD#c1", map[string]any{"ID": text("c1")})
+	for i := range tasks {
+		put(fmt.Sprintf("TASK#c1#t%d", i), map[string]any{"CardID": text("c1")})
+	}
+
+	batches := 0
+	fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
+		if op != "BatchWriteItem" {
+			return table.Respond(op, body)
+		}
+		switch batches++; batches {
+		case 1: // all but u3's membership
+			var done, undone []any
+			for _, request := range body["RequestItems"].(map[string]any)["Skipli"].([]any) {
+				key := request.(map[string]any)["DeleteRequest"].(map[string]any)["Key"].(map[string]any)
+				if key["SK"].(map[string]any)["S"] == "MEMBER#u3" {
+					undone = append(undone, request)
+				} else {
+					done = append(done, request)
+				}
+			}
+			table.Respond(op, map[string]any{"RequestItems": map[string]any{"Skipli": done}})
+			return 200, map[string]any{"UnprocessedItems": map[string]any{"Skipli": undone}}
+		case 3:
+			return 400, map[string]any{"__type": "ValidationException", "message": "refused"}
+		}
+		return table.Respond(op, body)
+	})
+	db := fake.DynamoDB()
+	h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, new(sentMessages))
+	remove := func() int {
+		req := httptest.NewRequest("DELETE", "/boards/b1", nil)
+		req.SetPathValue("id", "b1")
+		rec := httptest.NewRecorder()
+		h.delete(rec, req.WithContext(auth.ContextWithUser(req.Context(), auth.User{ID: "u1"})))
+		return rec.Code
+	}
+
+	if status := remove(); status != http.StatusInternalServerError {
+		t.Fatalf("the first deletion gets %d, want 500", status)
+	}
+	for user, want := range map[string]int{"u1": http.StatusOK, "u2": http.StatusForbidden, "u3": http.StatusForbidden} {
+		whole, status, err := h.read(context.Background(), "b1", user)
+		if err != nil || status != want {
+			t.Errorf("%s gets %d, %v and %d cards, want %d", user, status, err, len(whole.Cards), want)
+		}
+	}
+	if status := remove(); status != http.StatusNoContent {
+		t.Errorf("the second deletion gets %d, want 204", status)
+	}
+	if left := table.Items(); len(left) != 0 {
+		t.Errorf("the second deletion leaves %v", left)
 	}
 }
 
