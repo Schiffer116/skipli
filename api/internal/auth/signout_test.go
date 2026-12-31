@@ -140,14 +140,14 @@ func TestRefreshKeepsALegacySession(t *testing.T) {
 }
 
 // Cognito accepts the call but never answers: the browser still has to be told
-// to drop its cookies, before the app gives up on the request after 10 seconds.
+// to drop its cookies, well before the Lambda is stopped after 3 seconds.
 func TestSignOutClearsCookiesWhenCognitoDoesNotAnswer(t *testing.T) {
 	var logged strings.Builder
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	// Lets the server close: it waits for the call it is answering.
 	testOver := make(chan struct{})
-	time.AfterFunc(8*time.Second, func() { close(testOver) })
+	time.AfterFunc(4*time.Second, func() { close(testOver) })
 
 	started := time.Now()
 	_, rec := signOut(t, []*http.Cookie{{Name: "refresh_token", Value: "r1-secret"}}, func() (int, any) {
@@ -155,7 +155,7 @@ func TestSignOutClearsCookiesWhenCognitoDoesNotAnswer(t *testing.T) {
 		return 200, map[string]any{}
 	})
 
-	if took := time.Since(started); took > 5*time.Second {
+	if took := time.Since(started); took > 2*time.Second {
 		t.Errorf("signing out took %v", took)
 	}
 	if rec.Code != http.StatusNoContent || !cleared(rec)["id_token /api"] || !cleared(rec)["refresh_token /api/auth"] {
