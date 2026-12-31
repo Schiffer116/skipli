@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 
-import { deleteDB } from "idb";
+import { deleteDB, openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoaderFunctionArgs } from "react-router";
 
@@ -33,7 +33,7 @@ vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     held.get(url),
     new Promise((_, reject) =>
       init?.signal?.addEventListener("abort", () =>
-        reject(new DOMException("Aborted", "AbortError")),
+        reject(init.signal?.reason),
       ),
     ),
   ]);
@@ -108,6 +108,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   held.clear();
   stopPending();
   forgetMe();
@@ -241,4 +242,66 @@ describe("signing out while the session is being refreshed", () => {
     await Promise.all([refreshed, signedOut]);
     expect(cookies).toEqual({ idToken: false, refreshToken: false });
   });
+});
+
+const useFakeTimeouts = () =>
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+it("shows the boards kept here when the session can't be refreshed", async () => {
+  await boardsLoader();
+  await boardListLoader();
+  await openBoard();
+  forgetMe();
+  cookies.idToken = false;
+  useFakeTimeouts();
+  hold("/api/auth/refresh");
+  let done = false;
+  const loading = Promise.all([boardsLoader(), boardListLoader()]).finally(
+    () => (done = true),
+  );
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(done).toBe(true);
+  });
+
+  const [layout, list] = await loading;
+  expect(layout.me).toEqual(me);
+  expect(list.boards).toMatchObject([{ id: "b1" }]);
+});
+
+it("signs out here while another tab is frozen", async () => {
+  await boardsLoader();
+  await openBoard();
+  // The frozen tab has the copy open and is waiting for an answer.
+  const frozen = await openDB(`skipli-offline-${me.id}`);
+  let thaw = () => {};
+  const waiting = navigator.locks.request(
+    "skipli:sessionCookies",
+    () => new Promise<void>((resolve) => (thaw = resolve)),
+  );
+  useFakeTimeouts();
+  requests.length = 0;
+
+  let done = false;
+  const signedOut = signOut().then(() => (done = true));
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(done).toBe(true);
+  });
+  await signedOut;
+
+  expect(requests).toEqual([]);
+  expect(session.signOutPending()).toBe(true);
+  expect(session.activeUser()).toBeNull();
+  for (const store of ["meta", "boards", "pending"]) {
+    expect(await frozen.getAll(store)).toEqual([]);
+  }
+
+  // Once that tab is gone, the server is told too.
+  frozen.close();
+  thaw();
+  await waiting;
+  await toSignIn(boardsLoader());
+  expect(requests).toEqual(["/api/auth/signout"]);
+  expect(session.signOutPending()).toBe(false);
 });
