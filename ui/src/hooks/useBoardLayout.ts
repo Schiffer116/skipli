@@ -2,6 +2,7 @@ import { getClientRect } from "@dnd-kit/core";
 import { useEffect, useMemo, useState } from "react";
 
 import type { CardType } from "@/pages/Boards/Board/Card";
+import { readStored, writeStored } from "@/utils/deviceStorage";
 import { estimateHeight, placeColumns } from "@/utils/masonry";
 
 type BoardLayout = "scroll" | "masonry";
@@ -11,25 +12,13 @@ const CARD_WIDTH = 320;
 const GAP = 16;
 
 function readLayout(): BoardLayout {
-  try {
-    return localStorage.getItem(LAYOUT_KEY) === "masonry"
-      ? "masonry"
-      : "scroll";
-  } catch {
-    return "scroll";
-  }
+  return readStored(LAYOUT_KEY) === "masonry" ? "masonry" : "scroll";
 }
 
 export function useBoardLayout() {
   const [layout, setLayout] = useState(readLayout);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(LAYOUT_KEY, layout);
-    } catch {
-      return;
-    }
-  }, [layout]);
+  useEffect(() => writeStored(LAYOUT_KEY, layout), [layout]);
 
   return [layout, setLayout] as const;
 }

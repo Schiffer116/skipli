@@ -19,6 +19,11 @@ const CODE_LENGTH = 8;
 
 type VerifyError = { title: string; message: string };
 
+const SESSION_EXPIRED: VerifyError = {
+  title: "Session expired",
+  message: "Go back and enter your email again to get a new code.",
+};
+
 export default function Verify() {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -41,10 +46,7 @@ export default function Verify() {
 
   const handleResend = async () => {
     if (!email) {
-      fail({
-        title: "Session expired",
-        message: "Go back and enter your email again to get a new code.",
-      });
+      fail(SESSION_EXPIRED);
       return;
     }
 
@@ -67,10 +69,7 @@ export default function Verify() {
     e.preventDefault();
 
     if (!email || !session) {
-      fail({
-        title: "Session expired",
-        message: "Go back and enter your email again to get a new code.",
-      });
+      fail(SESSION_EXPIRED);
       return;
     }
 
@@ -159,7 +158,7 @@ export default function Verify() {
           <div className="space-y-1">
             <p className="font-bold text-destructive">{error.title}</p>
             <p className="text-sm">{error.message}</p>
-            {error.title === "Session expired" && (
+            {error === SESSION_EXPIRED && (
               <Link to="/login" className="text-sm font-bold text-link">
                 Back to sign in
               </Link>

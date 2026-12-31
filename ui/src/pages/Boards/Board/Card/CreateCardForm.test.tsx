@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BoardContext } from "../BoardContext";
+import { renderInBoard } from "../renderInBoard";
 import CreateCardForm from "./CreateCardForm";
 
 afterEach(cleanup);
@@ -13,28 +12,13 @@ const make = vi.fn(async () => {});
 const setShowCreateCardForm = vi.fn();
 
 function open() {
-  const router = createMemoryRouter(
-    [
-      {
-        path: "/boards/:boardId",
-        element: (
-          <BoardContext.Provider
-            value={{
-              make,
-              setShowCreateCardForm,
-              createTaskFormId: null,
-              setCreateTaskFormId: () => {},
-            }}
-          >
-            <button>Empty space</button>
-            <CreateCardForm />
-          </BoardContext.Provider>
-        ),
-      },
-    ],
-    { initialEntries: ["/boards/b1"] },
+  renderInBoard(
+    <>
+      <button>Empty space</button>
+      <CreateCardForm />
+    </>,
+    { make, setShowCreateCardForm },
   );
-  render(<RouterProvider router={router} />);
 }
 
 describe("Create a card", () => {

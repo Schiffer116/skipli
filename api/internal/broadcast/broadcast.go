@@ -55,7 +55,7 @@ type Discard struct{}
 func (Discard) Broadcast(context.Context, string, Message) {}
 
 // Roster says who has a board open right now: one Person each, however many
-// tabs they have it open in.
+// tabs they have it open in. With nobody there the list is empty, not nil.
 type Roster interface {
 	Present(ctx context.Context, boardID string) []Person
 }

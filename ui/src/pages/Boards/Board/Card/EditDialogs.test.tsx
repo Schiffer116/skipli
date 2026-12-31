@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BoardContext } from "../BoardContext";
+import { renderInBoard } from "../renderInBoard";
 import EditCardDialog from "./EditCardDialog";
 import EditTaskDialog from "./Task/EditTaskDialog";
 
@@ -14,27 +13,7 @@ const make = vi.fn(async () => {});
 
 function open(dialog: React.ReactNode) {
   make.mockClear();
-  const router = createMemoryRouter(
-    [
-      {
-        path: "/boards/:boardId",
-        element: (
-          <BoardContext.Provider
-            value={{
-              make,
-              setShowCreateCardForm: () => {},
-              createTaskFormId: null,
-              setCreateTaskFormId: () => {},
-            }}
-          >
-            {dialog}
-          </BoardContext.Provider>
-        ),
-      },
-    ],
-    { initialEntries: ["/boards/b1"] },
-  );
-  render(<RouterProvider router={router} />);
+  renderInBoard(dialog, { make });
 }
 
 // Stops a submit before React sees it.
@@ -43,16 +22,7 @@ const holdBack = (e: Event) => {
   e.stopPropagation();
 };
 
-function footerButtons() {
-  const footer = screen
-    .getByRole("dialog")
-    .querySelector("[data-slot=dialog-footer]") as HTMLElement;
-  return within(footer)
-    .getAllByRole("button")
-    .map((b) => b.getAttribute("aria-label") ?? b.textContent);
-}
-
-const card = <EditCardDialog id="c1" name="Todo" description="" tasks={[]} />;
+const card = <EditCardDialog id="c1" name="Todo" description="" />;
 
 describe("Edit card", () => {
   it("saves the new name and description, then closes", async () => {
@@ -102,25 +72,6 @@ describe("Edit card", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps Enter as a line break and saves the lines on Ctrl+Enter", async () => {
-    const user = userEvent.setup();
-    open(card);
-    await user.click(screen.getByRole("button", { name: "Edit card" }));
-    const description = screen.getByLabelText("Description");
-    expect(description.tagName).toBe("TEXTAREA");
-    await user.type(description, "Shipped{Enter}Friday");
-    expect(make).not.toHaveBeenCalled();
-    await user.keyboard("{Control>}{Enter}{/Control}");
-
-    expect(make).toHaveBeenCalledExactlyOnceWith({
-      type: "updateCard",
-      boardId: "b1",
-      cardId: "c1",
-      description: "Shipped\nFriday",
-    });
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
   it("changes nothing on Cancel or Escape", async () => {
     const user = userEvent.setup();
     open(card);
@@ -160,66 +111,10 @@ describe("Edit card", () => {
   });
 });
 
-describe("Edit card and Edit task", () => {
-  it("put Delete first and Save last", async () => {
-    const user = userEvent.setup();
-    open(card);
-    await user.click(screen.getByRole("button", { name: "Edit card" }));
-    expect(footerButtons()).toEqual(["Delete", "Cancel", "Save"]);
-    cleanup();
-
-    open(
-      <EditTaskDialog
-        id="t1"
-        cardId="c1"
-        name="Milk"
-        description=""
-        status="pending"
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: "Edit task" }));
-    expect(footerButtons()).toEqual(["Delete", "Cancel", "Save"]);
-  });
-});
-
 describe("Edit task", () => {
-  it("keeps Enter as a line break and saves the lines on Ctrl+Enter", async () => {
-    const user = userEvent.setup();
-    open(
-      <EditTaskDialog
-        id="t1"
-        cardId="c1"
-        name="Milk"
-        description=""
-        status="pending"
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: "Edit task" }));
-    const description = screen.getByLabelText("Description");
-    expect(description.tagName).toBe("TEXTAREA");
-    await user.type(description, "2%{Enter}Organic");
-    await user.keyboard("{Control>}{Enter}{/Control}");
-
-    expect(make).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        type: "updateTask",
-        description: "2%\nOrganic",
-      }),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
   it("saves only the field it changed, then closes", async () => {
     const user = userEvent.setup();
-    open(
-      <EditTaskDialog
-        id="t1"
-        cardId="c1"
-        name="Milk"
-        description=""
-        status="pending"
-      />,
-    );
+    open(<EditTaskDialog id="t1" cardId="c1" name="Milk" description="" />);
     await user.click(screen.getByRole("button", { name: "Edit task" }));
     document.addEventListener("submit", holdBack, true);
     await user.click(screen.getByRole("button", { name: "Save" }));

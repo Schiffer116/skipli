@@ -17,6 +17,7 @@ import (
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
 	"github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi"
 	gwtypes "github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi/types"
@@ -152,7 +153,7 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 	}
 	// A connection can't be posted to until $connect has answered, so the
 	// newcomer reads who is here with Present instead.
-	h.send(ctx, boardID, presence(h.Present(ctx, boardID)), id)
+	h.sendPresence(ctx, boardID, id)
 	return http.StatusOK
 }
 
@@ -167,11 +168,9 @@ func (h *Handler) person(ctx context.Context, user auth.User) broadcast.Person {
 	return broadcast.Person{ID: user.ID, Name: name, Email: user.Email}
 }
 
-func presence(people []broadcast.Person) broadcast.Message {
-	if people == nil {
-		people = []broadcast.Person{}
-	}
-	return broadcast.Message{Type: broadcast.PresenceChanged, People: people}
+// sendPresence tells the board's connections, but for one, who is there now.
+func (h *Handler) sendPresence(ctx context.Context, boardID, except string) {
+	h.send(ctx, boardID, broadcast.Message{Type: broadcast.PresenceChanged, People: h.Present(ctx, boardID)}, except)
 }
 
 // disconnect forgets a closed connection. A record left behind (this call
@@ -191,7 +190,7 @@ func (h *Handler) disconnect(ctx context.Context, connectionID string) {
 	}
 	h.forget(ctx, board.Value, connectionID)
 	h.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(h.table), Key: access.Key(connKey(connectionID), "BOARD")})
-	h.send(ctx, board.Value, presence(h.Present(ctx, board.Value)), connectionID)
+	h.sendPresence(ctx, board.Value, connectionID)
 }
 
 func (h *Handler) forget(ctx context.Context, boardID, connectionID string) {
@@ -227,17 +226,16 @@ func (h *Handler) send(ctx context.Context, boardID string, message broadcast.Me
 
 // Present lists the people with the board open, each once.
 func (h *Handler) Present(ctx context.Context, boardID string) []broadcast.Person {
-	var people []broadcast.Person
+	people := []broadcast.Person{}
 	h.mu.Lock()
 	for _, person := range h.rooms[boardID] {
 		people = append(people, person)
 	}
 	h.mu.Unlock()
 	if h.gateway != nil {
-		conns, _ := h.connections(ctx, boardID)
-		for _, conn := range conns {
-			if conn.person.ID != "" {
-				people = append(people, conn.person)
+		for _, conn := range h.connections(ctx, boardID) {
+			if conn.UserID != "" {
+				people = append(people, broadcast.Person{ID: conn.UserID, Name: conn.UserName, Email: conn.Email})
 			}
 		}
 	}
@@ -249,13 +247,17 @@ func (h *Handler) Present(ctx context.Context, boardID string) []broadcast.Perso
 	return people
 }
 
+// connection is a board's connection as the table holds it.
 type connection struct {
-	id     string
-	person broadcast.Person
+	ID       string `dynamodbav:"SK"`
+	UserID   string
+	UserName string
+	Email    string
 }
 
-// connections lists the board's connections in the table.
-func (h *Handler) connections(ctx context.Context, boardID string) ([]connection, error) {
+// connections lists the board's connections in the table, or those found
+// before a failure.
+func (h *Handler) connections(ctx context.Context, boardID string) []connection {
 	expr, err := expression.NewBuilder().WithKeyCondition(
 		expression.Key("PK").Equal(expression.Value(boardKey(boardID))),
 	).WithProjection(expression.NamesList(
@@ -263,7 +265,7 @@ func (h *Handler) connections(ctx context.Context, boardID string) ([]connection
 	)).Build()
 	if err != nil {
 		log.Printf("failed to build query expression: %v", err)
-		return nil, err
+		return nil
 	}
 
 	var conns []connection
@@ -278,51 +280,39 @@ func (h *Handler) connections(ctx context.Context, boardID string) ([]connection
 		page, err := pages.NextPage(ctx)
 		if err != nil {
 			log.Printf("failed to list connections: %v", err)
-			return conns, err
+			return conns
 		}
-		for _, item := range page.Items {
-			text := func(name string) string {
-				s, _ := item[name].(*types.AttributeValueMemberS)
-				if s == nil {
-					return ""
-				}
-				return s.Value
-			}
-			if id := text("SK"); id != "" {
-				conns = append(conns, connection{id, broadcast.Person{ID: text("UserID"), Name: text("UserName"), Email: text("Email")}})
-			}
+		var found []connection
+		if err := attributevalue.UnmarshalListOfMaps(page.Items, &found); err != nil {
+			log.Printf("failed to decode connections: %v", err)
+			return conns
 		}
+		conns = append(conns, found...)
 	}
-	return conns, nil
+	return conns
 }
 
 func (h *Handler) broadcastGateway(ctx context.Context, boardID string, data []byte, except string) {
-	conns, _ := h.connections(ctx, boardID)
-	var ids []string
-	for _, conn := range conns {
-		if conn.id != except {
-			ids = append(ids, conn.id)
-		}
-	}
-
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, fanOut)
-	for _, id := range ids {
+	for _, conn := range h.connections(ctx, boardID) {
+		if conn.ID == except {
+			continue
+		}
 		slots <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer func() { <-slots; wg.Done() }()
+		wg.Go(func() {
+			defer func() { <-slots }()
 			_, err := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{
-				ConnectionId: aws.String(id),
+				ConnectionId: aws.String(conn.ID),
 				Data:         data,
 			})
 			var gone *gwtypes.GoneException
 			if errors.As(err, &gone) {
-				h.forget(ctx, boardID, id)
+				h.forget(ctx, boardID, conn.ID)
 			} else if err != nil {
-				log.Printf("failed to send to %s: %v", id, err)
+				log.Printf("failed to send to %s: %v", conn.ID, err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

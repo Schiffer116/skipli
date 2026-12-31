@@ -1,6 +1,6 @@
 import { fields, type BoardChange } from "@/offline/changes";
 import type { CardType } from "@/pages/Boards/Board/Card";
-import type { TaskType } from "@/pages/Boards/Board/Card/Task";
+import type { TaskType } from "@/pages/Boards/Board/Card/Task/Task";
 
 // Shows a Board change on a board's cards: one made here, or one a
 // teammate made. Applying a change twice, or to cards that never had what it

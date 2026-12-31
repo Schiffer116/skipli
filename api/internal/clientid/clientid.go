@@ -14,6 +14,12 @@ import (
 
 var ErrInvalid = errors.New("id must be a lowercase UUID")
 
+// Valid reports whether id is a canonical UUID, in lowercase.
+func Valid(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.String() == id
+}
+
 // Pick returns the ID the client sent for a new item, or a fresh one when
 // it sent none. Only canonical UUIDs are accepted: IDs become DynamoDB
 // keys, so anything else could collide with other kinds of item.
@@ -21,8 +27,7 @@ func Pick(id string) (string, error) {
 	if id == "" {
 		return uuid.New().String(), nil
 	}
-	parsed, err := uuid.Parse(id)
-	if err != nil || parsed.String() != id {
+	if !Valid(id) {
 		return "", ErrInvalid
 	}
 	return id, nil

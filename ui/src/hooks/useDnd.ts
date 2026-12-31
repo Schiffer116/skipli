@@ -1,5 +1,5 @@
 import type { CardType } from "@/pages/Boards/Board/Card";
-import type { TaskType } from "@/pages/Boards/Board/Card/Task";
+import type { TaskType } from "@/pages/Boards/Board/Card/Task/Task";
 import {
   closestCenter,
   getFirstCollision,
@@ -19,6 +19,16 @@ import { useParams } from "react-router";
 import { apply } from "@/board/apply";
 import type { BoardChange } from "@/offline/changes";
 import { closestVerticalAxis } from "@/utils/closestVerticalAxis";
+import { moveItem } from "@/utils/moveItem";
+
+// The ids of the items right before and after one, as a move names them.
+function neighbours(items: { id: string }[], id: string) {
+  const index = items.findIndex((item) => item.id === id);
+  return {
+    beforeId: items[index - 1]?.id ?? null,
+    afterId: items[index + 1]?.id ?? null,
+  };
+}
 
 // Dragging shows the cards as they'd be if dropped there, a preview of
 // this drag's own that nothing else sees or keeps. Only the drop makes a
@@ -213,8 +223,6 @@ export default function useDnd(
     setActiveCard(null);
   };
 
-  const onDragCancel = endDrag;
-
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     endDrag();
     const id = String(active.id);
@@ -223,15 +231,9 @@ export default function useDnd(
       const overCard = over ? findCard(over.id) : undefined;
       const dropped =
         !masonry && overCard
-          ? arrayMove(
-              shown,
-              shown.findIndex((card) => card.id === id),
-              shown.findIndex((card) => card.id === overCard.id),
-            )
+          ? moveItem(shown, id, overCard.id)
           : shown;
-      const index = dropped.findIndex((card) => card.id === id);
-      const beforeId = dropped[index - 1]?.id ?? null;
-      const afterId = dropped[index + 1]?.id ?? null;
+      const { beforeId, afterId } = neighbours(dropped, id);
       const from = cards.findIndex((card) => card.id === id);
       if (
         from === -1 ||
@@ -252,15 +254,9 @@ export default function useDnd(
     const taskCard = findCard(id)!;
     let tasks = taskCard.tasks;
     if (over && over.id !== taskCard.id && findCard(over.id) === taskCard) {
-      tasks = arrayMove(
-        tasks,
-        tasks.findIndex((task) => task.id === id),
-        tasks.findIndex((task) => task.id === over.id),
-      );
+      tasks = moveItem(tasks, id, over.id);
     }
-    const index = tasks.findIndex((task) => task.id === id);
-    const beforeId = tasks[index - 1]?.id ?? null;
-    const afterId = tasks[index + 1]?.id ?? null;
+    const { beforeId, afterId } = neighbours(tasks, id);
 
     const fromCard = findCard(id, cards);
     if (!fromCard) return;
@@ -291,6 +287,6 @@ export default function useDnd(
     onDragOver,
     onDragMove,
     onDragEnd,
-    onDragCancel,
+    onDragCancel: endDrag,
   };
 }

@@ -3,8 +3,8 @@ import "./index.css";
 import { createBrowserRouter, data, Navigate } from "react-router";
 import { RouterProvider } from "react-router/dom";
 
-import Boards from "@/pages/Boards";
-import BoardList from "@/pages/Boards/BoardList";
+import Boards from "@/pages/Boards/Boards";
+import BoardList from "@/pages/Boards/BoardList/BoardList";
 import Login from "@/pages/Login";
 import Verify from "@/pages/Verify";
 import AcceptInvite from "@/pages/AcceptInvite";

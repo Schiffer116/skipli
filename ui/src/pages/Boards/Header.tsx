@@ -11,7 +11,6 @@ import {
   type Modifier,
 } from "@dnd-kit/core";
 import {
-  arrayMove,
   horizontalListSortingStrategy,
   SortableContext,
   sortableKeyboardCoordinates,
@@ -51,6 +50,7 @@ import { useOffline } from "@/offline/network";
 import { usePending } from "@/offline/pending";
 import { apiFetch } from "@/utils/apiFetch";
 import { SpaceKeyboardSensor } from "@/utils/keyboardSensor";
+import { moveItem } from "@/utils/moveItem";
 
 import { clampToBar } from "./clampToBar";
 import type { Favorite, Me } from "./loaders";
@@ -321,13 +321,7 @@ function FavoriteBar({ favorites, orderFavorites }: FavoriteBarProps) {
 
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) return;
-    orderFavorites(
-      arrayMove(
-        favorites,
-        favorites.findIndex((board) => board.id === active.id),
-        favorites.findIndex((board) => board.id === over.id),
-      ),
-    );
+    orderFavorites(moveItem(favorites, active.id, over.id));
   };
 
   return (

@@ -1,3 +1,5 @@
+import { readStored, writeStored } from "./deviceStorage";
+
 // Light or dark, chosen per device in the header's Appearance menu, following the
 // OS by default. index.html applies it before the first paint with the
 // same key and rules, so keep the two in step.
@@ -7,12 +9,8 @@ const THEME_KEY = "skipli:theme";
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
 export function readTheme(): Theme {
-  try {
-    const theme = localStorage.getItem(THEME_KEY);
-    return theme === "light" || theme === "dark" ? theme : "system";
-  } catch {
-    return "system";
-  }
+  const theme = readStored(THEME_KEY);
+  return theme === "light" || theme === "dark" ? theme : "system";
 }
 
 function applyTheme(theme: Theme) {
@@ -29,12 +27,7 @@ function applyTheme(theme: Theme) {
 }
 
 export function setTheme(theme: Theme) {
-  try {
-    if (theme === "system") localStorage.removeItem(THEME_KEY);
-    else localStorage.setItem(THEME_KEY, theme);
-  } catch {
-    // Not remembered, but still applied for now.
-  }
+  writeStored(THEME_KEY, theme === "system" ? null : theme);
   applyTheme(theme);
 }
 

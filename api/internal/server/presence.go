@@ -14,11 +14,7 @@ import (
 // the board's socket opens, since the socket only tells of later changes.
 func registerPresence(router *http.ServeMux, db *dynamodb.Client, table string, tokens *auth.TokenVerifier, roster broadcast.Roster) {
 	router.HandleFunc("GET /boards/{id}/presence", board.RequireMember(db, table, tokens, "id", func(w http.ResponseWriter, req *http.Request) {
-		people := roster.Present(req.Context(), req.PathValue("id"))
-		if people == nil {
-			people = []broadcast.Person{}
-		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(people)
+		json.NewEncoder(w).Encode(roster.Present(req.Context(), req.PathValue("id")))
 	}))
 }
