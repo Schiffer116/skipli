@@ -31,5 +31,6 @@ output "settings" {
     table_maximum_write_units    = var.table_maximum_write_units
     table_warm_read_units        = var.table_warm_read_units
     table_warm_write_units       = var.table_warm_write_units
+    unchanged_share              = local.unchanged_share
   }
 }

@@ -99,6 +99,21 @@ func TestReportsAHeldRate(t *testing.T) {
 	refuse(t, got, "## Cost")
 }
 
+func TestReportsBoardsFoundUnchanged(t *testing.T) {
+	assumed, share, received := 0.8, 0.791, 250000.0
+	s := settings(1)
+	s.UnchangedShare = &assumed
+	step := Step{Run: 1, Servers: 1, Rate: 100, Requests: 100, Passed: true, NotModifiedShare: &share, ReceivedBytes: &received}
+	expect(t, reportOf(t, Results{Settings: s, Steps: []Step{step}}),
+		"| 0.00% | 0 | 79.1% | 2.50 KB |", "assumes that 80% are by a browser")
+
+	// The results of older Benchmarks say nothing of it.
+	step.NotModifiedShare, step.ReceivedBytes = nil, nil
+	got := reportOf(t, Results{Settings: settings(1), Steps: []Step{step}})
+	expect(t, got, "| 0.00% | 0 | - | - |")
+	refuse(t, got, "assumes that")
+}
+
 func TestReportsUtilizationOfEachServer(t *testing.T) {
 	step := Step{Name: "step-01", Run: 1, Servers: 2, Rate: 100, Requests: 1, Passed: true, Started: 100, Ended: 160}
 	directory := t.TempDir()
