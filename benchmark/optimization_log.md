@@ -68,3 +68,54 @@ stayed at 112 ms.
 An outsider who asks for a board now costs the pages of its Query up to the
 board item (2.5 read units for a board of 50 tasks) instead of two small reads
 (1). They get nothing of it.
+
+## Since January 2027: measured with realistic traffic
+
+Everything above was measured with 50 users, each with two boards of 50 tasks,
+who only sent requests. That misled twice: keeping verified tokens looked like
+17% and is close to nothing with many users, and fewer garbage collections
+gained nothing with 10,000 open WebSockets. `compare_revisions.sh` now sends the
+traffic described in `api/internal/workload/settings.json`: 5,000 users with
+10,000 boards, from empty to 6,000 tasks. As in the app, opening a board also
+connects a WebSocket and asks who is present, and most browsers already hold the
+board. Neither counts as a request, so requests/s still gives the number of
+people served. `WORKLOAD=small` is the traffic from before.
+
+d6e5d0b does about 336 requests/s with it, at 2,790 us of processor time per
+request, p95 154 ms, p99 306 ms, about 460 MB of memory, 11.4 read and 0.22
+write units per request.
+
+**Noise:** d6e5d0b against itself, 6 measurements each: processor time differed
+by 0.5%, requests/s by 0.1%, p95 by 0.8%, p99 by 3.3%, memory by 2.4%, DynamoDB
+units not at all; in earlier comparisons memory differed by up to 18%. A
+measurement during which other programs take more than 10% of the core is
+repeated, up to twice.
+
+How the figures move when one setting changes to its small value, or to its
+`variation` (medians of 3 measurements, so nothing under 5% means much):
+
+| Setting changed | Requests/s | Processor time | p99 | Read units | Memory |
+|---|---|---|---|---|---|
+| none | 336 | 2,789 us | 287 ms | 11.4 | 466 MB |
+| `liveShare`: no WebSocket or presence | +37% | -26% | +53% | -10% | -48% |
+| `boardSizes`: all of 50 tasks | +34% | -24% | -28% | -22% | -21% |
+| `requestShares`: 30 edits per 63 requests, not 12 | +34% | -24% | -11% | -28% | -27% |
+| `users`: 50 | +21% | -18% | -22% | -22% | -61% |
+| `unchangedShare`: no browser holds the board | -8% | +10% | +12% | 0 | 0 |
+| `descriptionLengths`: all of 120 bytes | +7% | -7% | +1% | -9% | -6% |
+| `boardsPerUser`: 4 | -7% | +6% | +91% | +10% | +12% |
+| `returningShare`: 1 | +4% | -5% | -3% | -6% | 0 |
+| `membersPerBoard`: 1 | +5% | -4% | -33% | -44% | -3% |
+| `escapedShare`: 0 | +5% | -4% | +1% | 0 | -8% |
+| `sockets`: 4,000 more | -4% | +4% | +7% | 0 | +179% |
+| `vocabulary`: one word | 0 | -2% | -3% | 0 | -1% |
+| `servedShare`: 0.99 | +3% | -1% | +2% | 0 | -4% |
+| `boardPopularity`: even | +1% | 0 | +6% | 0 | -3% |
+
+- The sizes of boards matter much, and they are a guess. A few large boards make
+  most of the read units.
+- 50 users have only 100 boards, too few for one of the largest, which explains
+  part of that row. `returningShare` draws other users and so other boards.
+- `servedShare` and `returningShare` do little here, as this API keeps nothing
+  about boards or users between requests. Judge a change that does at several
+  values of both, and of `sockets`.
