@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 // distinct call out once and repeats the answer afterwards, so a benchmark
 // measures the API and hardly the table.
 type recordedTable struct {
+	mu      sync.Mutex // the board list makes several calls at once
 	table   *awsfake.Table
 	answers map[string]recordedAnswer
 	read    float64
@@ -45,6 +47,8 @@ func (t *recordedTable) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	_, op, _ := strings.Cut(r.Header.Get("X-Amz-Target"), ".")
 	call := op + string(raw)
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	answer, ok := t.answers[call]
 	if !ok {
 		var body map[string]any
