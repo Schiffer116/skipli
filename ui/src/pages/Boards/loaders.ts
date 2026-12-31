@@ -92,6 +92,29 @@ async function readBoardList(userId: string, res: Response) {
   return list;
 }
 
+// The board list for the page that shows it: asked for once the changes made
+// before are sent, so that it has them.
+async function requestBoardList(userId: string) {
+  await pending().send();
+  const res = await apiFetch("/api/boards");
+  if (!res.ok) throw redirect("/login");
+  return readBoardList(userId, res);
+}
+
+const requested = new WeakMap<Request, Promise<BoardList>>();
+
+// The layout and the list on that page both need it. The router gives the
+// loaders of one navigation the same Request, and each reload a new one, so
+// they share one answer and a reload never gets an old one.
+function sharedBoardList(navigation: Request, userId: string) {
+  const list = requested.get(navigation) ?? requestBoardList(userId);
+  requested.set(navigation, list);
+  return list;
+}
+
+const showsBoardList = (navigation: Request) =>
+  /^\/boards\/?$/.test(new URL(navigation.url).pathname);
+
 // Loads from the server, or from the Offline copy when offline or when the
 // server doesn't answer at all: phones often say they're online with no
 // connection to speak of (a weak signal, a Wi-Fi without internet). A
@@ -215,14 +238,21 @@ export const boardsShouldRevalidate: ShouldRevalidateFunction = ({
   defaultShouldRevalidate,
 }) => defaultShouldRevalidate || boardsLoadedOffline !== isOffline();
 
-async function loadBoardsLayout() {
+// The list for the favorites beside an open board, which don't wait for
+// changes to be sent.
+async function layoutBoardList(userId: string) {
+  const res = await apiFetch("/api/boards");
+  throwIfNotOk(res);
+  return readBoardList(userId, res);
+}
+
+async function loadBoardsLayout({ request }: LoaderFunctionArgs) {
   const me = await getMe();
   return serverOrCopy(
     async () => {
-      const res = await apiFetch("/api/boards");
-      throwIfNotOk(res);
-
-      const list = await readBoardList(me.id, res);
+      const list = showsBoardList(request)
+        ? await sharedBoardList(request, me.id)
+        : await layoutBoardList(me.id);
       boardsLoadedOffline = false;
       return { me, favorites: favoritesOf(list) };
     },
@@ -253,25 +283,17 @@ export type BoardListData = BoardList & {
   };
 };
 
-async function loadBoardList(): Promise<BoardListData> {
+async function loadBoardList({
+  request,
+}: LoaderFunctionArgs): Promise<BoardListData> {
   const me = await getMe();
   if (me.id === GUEST.id) return guestBoardList();
   return serverOrCopy(
-    () => serverBoardList(me.id),
+    () => sharedBoardList(request, me.id),
     () => offlineBoardList(me.id),
   );
 }
 export const boardListLoader = whileSignedIn(loadBoardList);
-
-async function serverBoardList(userId: string): Promise<BoardListData> {
-  await pending().send();
-  const res = await apiFetch("/api/boards");
-
-  if (!res.ok) {
-    throw redirect("/login");
-  }
-  return readBoardList(userId, res);
-}
 
 async function offlineBoardList(userId: string): Promise<BoardListData> {
   const [list, saved] = await Promise.all([
