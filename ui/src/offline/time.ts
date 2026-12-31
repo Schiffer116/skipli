@@ -7,8 +7,8 @@ const units: [Intl.RelativeTimeFormatUnit, number][] = [
 const format = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 
 // "5 minutes ago", "yesterday": how long ago something was saved.
-export function ago(time: number, now = Date.now()) {
-  const elapsed = now - time;
+export function ago(time: number) {
+  const elapsed = Date.now() - time;
   for (const [unit, size] of units) {
     if (elapsed >= size)
       return format.format(-Math.floor(elapsed / size), unit);

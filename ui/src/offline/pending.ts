@@ -11,7 +11,7 @@ import { isOffline } from "./network";
 // What became of a change, for whoever made it: the server has it, it
 // waits as a Pending change (and may still be dropped later), or the
 // server couldn't apply it and it was dropped.
-export type Outcome = "accepted" | "waiting" | "dropped";
+type Outcome = "accepted" | "waiting" | "dropped";
 
 // Sends one change over HTTP under its change id; throws when no answer
 // comes back at all.
@@ -41,6 +41,15 @@ export type PendingState = {
   paused: boolean;
   // Changes dropped since the person was last told.
   dropped: number;
+};
+
+const nothingPending: PendingState = {
+  queued: 0,
+  waiting: 0,
+  waitingIds: new Set(),
+  sending: false,
+  paused: false,
+  dropped: 0,
 };
 
 export type Pending = {
@@ -104,14 +113,7 @@ export function createPending({
   // waiting, as there's nowhere for them to go until the guest signs in.
   sends?: boolean;
 }): Pending {
-  let state: PendingState = {
-    queued: 0,
-    waiting: 0,
-    waitingIds: new Set(),
-    sending: false,
-    paused: false,
-    dropped: 0,
-  };
+  let state = nothingPending;
   const listeners = new Set<() => void>();
   const droppedListeners = new Set<(change: Change) => void>();
   const setState = (update: Partial<PendingState>) => {
@@ -316,7 +318,7 @@ export function createPending({
 
 // Sends a change as its own HTTP request, under its change id, which the
 // server's broadcast of it carries.
-export const httpTransport: Transport = (change, changeId) => {
+const httpTransport: Transport = (change, changeId) => {
   const { url, init } = toRequest(change);
   return apiFetch(url, {
     ...init,
@@ -328,14 +330,6 @@ let current: Pending | null = null;
 let stopForwarding = () => {};
 const droppedListeners = new Set<(change: Change) => void>();
 
-const signedOut: PendingState = {
-  queued: 0,
-  waiting: 0,
-  waitingIds: new Set(),
-  sending: false,
-  paused: false,
-  dropped: 0,
-};
 const swapListeners = new Set<() => void>();
 
 // Starts sending this person's Pending changes, once who is signed in is
@@ -410,6 +404,6 @@ export function usePending(): PendingState {
         stop?.();
       };
     },
-    () => current?.state() ?? signedOut,
+    () => current?.state() ?? nothingPending,
   );
 }

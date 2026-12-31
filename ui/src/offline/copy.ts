@@ -45,7 +45,7 @@ export type SavedBoard = {
   outOfDate?: true;
 };
 
-export type SavedList = BoardList & { savedAt: number; outOfDate?: true };
+type SavedList = BoardList & { savedAt: number; outOfDate?: true };
 
 // id is the change id every attempt to send it carries (X-Change-Id).
 export type PendingChange = {
