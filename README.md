@@ -97,8 +97,9 @@ runs, and destroys it afterwards. It shows the plan and the expected cost and
 asks before it creates anything, and needs `aws`, `terraform`, `go` and `jq`:
 
 ```bash
-# Capacity of 1, 2 and 4 servers, to see whether it grows evenly (about 50 minutes)
-AWS_PROFILE=<profile> benchmark/run_benchmark.sh --servers 1,2,4
+# Capacity of 1, 2 and 4 servers, to see whether it grows evenly (about 55 minutes)
+AWS_PROFILE=<profile> benchmark/run_benchmark.sh --servers 1,2,4 \
+  -var table_warm_read_units=24000
 
 # 26 servers at 10,000 requests per second for 5 minutes
 AWS_PROFILE=<profile> benchmark/run_benchmark.sh --servers 26 --spot \
@@ -114,8 +115,10 @@ them in turn, without a load balancer. The other settings are in
   reported as invalid. The load generator is always On-Demand.
 - The table bills per request, up to `table_maximum_read_units` and
   `table_maximum_write_units` per second. A new table serves 12,000 reads and
-  4,000 writes per second at once, about 3,800 requests per second. For a higher
-  rate from the start, set `table_warm_read_units`, which is charged once.
+  4,000 writes per second at once, about 4,500 requests per second if they
+  spread evenly over its partitions, and fewer if not. For a higher rate from
+  the start, set `table_warm_read_units`, which is charged once. Without it, the
+  table may limit 4 servers before their processors do.
 
 If it reports `NOT DESTROYED`, run the command it prints.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the load steps of one Benchmark, each a line of <directory>/steps.jsonl.
+# Runs the load steps of one Benchmark, each a line of <directory>/steps.jsonl,
+# and the warm-ups before them, each a line of <directory>/warm_ups.jsonl.
 #
 # With REQUEST_RATE, holds that many requests per second for HOLD_SECONDS on
 # the one count of SERVER_COUNTS. Without it, finds the Capacity of each count
@@ -76,7 +77,9 @@ measure() {
 # warm_up <server count> <rate>
 warm_up() {
   echo "warming up with $1 server(s)"
-  run_workload measure "$1" "$2" "$step_seconds" /dev/null || [ $? -eq 99 ]
+  run_workload measure "$1" "$2" "$step_seconds" "$results/warm_up.json" || [ $? -eq 99 ]
+  jq -c . "$results/warm_up.json" >> "$results/warm_ups.jsonl"
+  rm "$results/warm_up.json"
 }
 
 # find_capacity <run> <server count>
@@ -98,6 +101,9 @@ find_capacity() {
 }
 
 run_workload seed "${#server_urls[@]}" 1 1 /dev/null
+# CloudWatch counts the table's units by the minute: keep those of seeding out
+# of the minute in which the first warm-up starts.
+sleep $((60 - $(date +%s) % 60))
 
 if [ -n "$request_rate" ]; then
   count=${server_counts[0]}

@@ -29,7 +29,8 @@ type Settings struct {
 	TableWarmWriteUnits   *int   `json:"table_warm_write_units"`
 }
 
-// Step is one request rate held for a while, a line of steps.jsonl.
+// Step is one request rate held for a while, a line of steps.jsonl or, without
+// a name, run or result, of warm_ups.jsonl.
 type Step struct {
 	Name        string  `json:"name"`
 	Run         int     `json:"run"`
@@ -97,9 +98,12 @@ type Sample struct {
 
 // Results are the files of one Benchmark.
 type Results struct {
-	Settings      Settings
-	Environment   Environment
-	Steps         []Step
+	Settings    Settings
+	Environment Environment
+	Steps       []Step
+	// WarmUps are the loads before the steps of each server count. They count
+	// only towards what the table's units were used for.
+	WarmUps       []Step
 	LoadGenerator []Sample
 	// Servers has each server's samples, by its number less one: nil for a
 	// server whose record could not be collected.
@@ -120,6 +124,9 @@ func readResults(directory string) (Results, error) {
 	stopped := len(r.Environment.LostServers) > 0
 	var err error
 	if r.Steps, err = readSteps(filepath.Join(directory, "steps.jsonl")); err != nil && !(stopped && errors.Is(err, fs.ErrNotExist)) {
+		return r, err
+	}
+	if r.WarmUps, err = readSteps(filepath.Join(directory, "warm_ups.jsonl")); err != nil && !(stopped && errors.Is(err, fs.ErrNotExist)) {
 		return r, err
 	}
 	if r.LoadGenerator, err = readSamples(filepath.Join(directory, "load_generator_utilization.csv")); err != nil && !(stopped && errors.Is(err, fs.ErrNotExist)) {

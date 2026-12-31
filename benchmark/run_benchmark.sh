@@ -151,7 +151,8 @@ fi
 
 read_units=0 write_units=0 read_throttles=0 write_throttles=0 lambda_milliseconds=0 lambda_invocations=0
 if [ -z "$lost" ]; then
-  started=$(jq -s 'map(.started) | min' "$results/steps.jsonl")
+  # With the warm-ups, whose requests the report counts too.
+  started=$(jq -s 'map(.started) | min' "$results/warm_ups.jsonl" "$results/steps.jsonl")
   ended=$(jq -s 'map(.ended) | max' "$results/steps.jsonl")
   echo "Waiting for CloudWatch to receive the table's last metrics"
   sleep "${METRICS_SECONDS:-240}"

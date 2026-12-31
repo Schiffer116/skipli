@@ -262,8 +262,9 @@ func (w writer) cost(all []Fleet) {
 	}
 	hour, capacity := w.prices.InstanceHour[w.Settings.ServerInstanceType], float64(fleet.capacity())
 	fleetHour := hour * float64(fleet.Servers)
+	// The table's units are those of the warm-ups too.
 	requests := 0.0
-	for _, step := range w.Steps {
+	for _, step := range slices.Concat(w.WarmUps, w.Steps) {
 		requests += step.Requests
 	}
 	e := w.Environment

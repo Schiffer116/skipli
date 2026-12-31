@@ -59,8 +59,9 @@ func TestReportsCapacityPerServerForEachCount(t *testing.T) {
 			{Run: 1, Servers: 2, Rate: 400, Passed: true}, {Run: 1, Servers: 2, Rate: 800},
 			{Run: 1, Servers: 4, Rate: 600, Passed: true}, {Run: 1, Servers: 4, Rate: 800},
 		},
+		WarmUps: []Step{{Servers: 1, Rate: 100, Requests: 300}, {Servers: 2, Rate: 200, Requests: 700}},
 		Environment: Environment{
-			ReadUnits: 3000, WriteUnits: 1000,
+			ReadUnits: 6000, WriteUnits: 2000,
 			LambdaMilliseconds: 2000, LambdaInvocations: 100, LambdaGigabytes: 0.5,
 		},
 		Servers: [][]Sample{{}, {}, {}, {}},
@@ -73,7 +74,7 @@ func TestReportsCapacityPerServerForEachCount(t *testing.T) {
 		"| 4 | **600** | 150 | 75% | 5714 | 600 |",
 		"| 4 servers at 600 requests/s | 0.0667 |",
 		"| 4 servers at a tenth of that | 0.6667 |",
-		// (3000 x 0.1 + 1000 x 0.5) / 1000 requests
+		// (6000 x 0.1 + 2000 x 0.5) / 2000 requests, warm-ups included
 		"| DynamoDB, on either deployment | 0.8000 |",
 		// 0.2 + 1 + 0.02 s x 0.5 GB x 0.00001 x 1e6
 		"estimated** | 1.3000 |",
@@ -205,25 +206,60 @@ func TestEstimatesAHeldRate(t *testing.T) {
 	rate, warm := 10000, 40000
 	s.RequestRate, s.TableWarmReadUnits, s.ServerPurchaseOption = &rate, &warm, "spot"
 	// 60 s at 5,000 and 300 s at 10,000 requests/s are 3.3 million requests,
-	// and with 900 s around them and 35 s after each, take 1,330 s.
+	// and with 930 s around them and 35 s after each, take 1,360 s.
 	got := estimateOf(t, s)
 	expect(t, got,
 		"for about 22 minutes",
 		"  0.35  26 small, spot", "On-Demand price, which Spot does not exceed",
-		"  0.13  1 large, on-demand",
+		"  0.14  1 large, on-demand",
 		"  0.10  27 public addresses",
-		// 3.3 x (3.15 x 0.1 + 0.2 x 0.5)
-		"  1.37  DynamoDB, 3.3 million requests",
+		// 3.3 x (2.65 x 0.1 + 0.19 x 0.5)
+		"  1.19  DynamoDB, 3.3 million requests",
 		"  2.80  DynamoDB, warm throughput of 40000 read and 4000 write",
-		"  4.75  in total",
+		"  4.58  in total",
 		// 360 s x (40,000 x 0.1 + 3,000 x 0.5) / 1e6
 		"at most 1.98")
-	refuse(t, got, "WARNING")
+	refuse(t, got, "WARNING", "from each server")
 
 	s.TableWarmReadUnits = nil
-	expect(t, estimateOf(t, s), "WARNING: 10000 requests per second need about 31500 read", "serves 12000 and 4000 at once")
+	expect(t, estimateOf(t, s), "WARNING: 10000 requests per second need about 26500 read", "serves 12000 and 4000 at once: about 4528 requests per second, or 174 for each of 26 servers")
 	s.TableMaximumReadUnits = 20000
 	expect(t, estimateOf(t, s), "more than the table's maximum of 20000 and 3000")
+}
+
+func TestWarnsOfATableThatLimitsACapacitySearch(t *testing.T) {
+	// The highest rate expected is 1,600 for each of 4 servers.
+	s := settings(1, 2, 4)
+	expect(t, estimateOf(t, s), "WARNING: 6400 requests per second need about 16960 read", "or 1132 for each of 4 servers", "assumes 935 requests per second from each server")
+	warm := 24000
+	s.TableWarmReadUnits = &warm
+	refuse(t, estimateOf(t, s), "WARNING")
+	refuse(t, estimateOf(t, settings(1, 2)), "WARNING")
+}
+
+func TestReadsWarmUpsApartFromSteps(t *testing.T) {
+	directory := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("settings.json", `{"server_counts":[1]}`)
+	write("environment.json", `{}`)
+	write("steps.jsonl", `{"requests":10}`+"\n")
+	write("load_generator_utilization.csv", "time,processor,memory\n")
+	if _, err := readResults(directory); err == nil {
+		t.Error("accepted results without warm-ups, whose units would be charged to the steps")
+	}
+	write("warm_ups.jsonl", `{"requests":3}`+"\n"+`{"requests":4}`+"\n")
+	r, err := readResults(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Steps) != 1 || len(r.WarmUps) != 2 || r.WarmUps[1].Requests != 4 {
+		t.Errorf("got steps %v and warm-ups %v", r.Steps, r.WarmUps)
+	}
 }
 
 func TestExpectsTheLoadOfACapacitySearch(t *testing.T) {
@@ -231,8 +267,8 @@ func TestExpectsTheLoadOfACapacitySearch(t *testing.T) {
 	for _, h := range expectedLoad(settings(1, 2)) {
 		rates = append(rates, h.rate)
 	}
-	// The warm-up, then what the run of 28 December 2026 did, for each count.
-	want := []int{200, 200, 400, 800, 600, 700, 650, 400, 400, 800, 1600, 1200, 1400, 1300}
+	// The warm-up, then the search for 935 requests/s per server, for each count.
+	want := []int{200, 200, 400, 800, 1600, 1200, 1000, 900, 400, 400, 800, 1600, 3200, 2400, 2000, 1800}
 	if len(rates) != len(want) {
 		t.Fatalf("got %v, want %v", rates, want)
 	}
