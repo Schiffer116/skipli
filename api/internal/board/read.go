@@ -66,12 +66,12 @@ func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole
 	var users []auth.User
 	cards := []Card{}
 	var tasks []Task
-	var page itemDecoder
 	for pages.HasMorePages() {
-		if _, err := pages.NextPage(ctx, page.use); err != nil {
+		items, err := h.decoder.nextPage(ctx, pages)
+		if err != nil {
 			return Whole{}, 0, err
 		}
-		for _, item := range page.items {
+		for _, item := range items {
 			switch sk := item.SK; {
 			case sk == "META":
 				exists = true

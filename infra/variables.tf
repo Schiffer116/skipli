@@ -73,6 +73,17 @@ variable "api_reserved_concurrency" {
   default     = null
 }
 
+variable "board_decoder" {
+  description = "What decodes a board read from DynamoDB: direct, the API's own decoder, or sdk, the slower one of the AWS SDK, if the other goes wrong."
+  type        = string
+  default     = "direct"
+
+  validation {
+    condition     = contains(["direct", "sdk"], var.board_decoder)
+    error_message = "board_decoder must be direct or sdk."
+  }
+}
+
 variable "e2e_mail" {
   description = "Receive sign-in mail for the E2E test address. Development only."
   type        = bool

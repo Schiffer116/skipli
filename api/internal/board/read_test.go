@@ -48,7 +48,7 @@ func newReadTest(t *testing.T, pages ...[]any) (*awsfake.Server, *Handler) {
 		return 200, map[string]any{}
 	})
 	db := fake.DynamoDB()
-	return fake, NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, nil)
+	return fake, NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, nil, testDecoder)
 }
 
 func task(card, id, order, status string) map[string]any {
@@ -175,7 +175,7 @@ func TestReadKeepsErrorsPrivate(t *testing.T) {
 	db := awsfake.New(t, func(string, map[string]any) (int, any) {
 		return 400, map[string]any{"__type": "com.amazonaws.dynamodb.v20120810#AccessDeniedException", "message": detail}
 	}).DynamoDB()
-	h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, nil)
+	h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, nil, testDecoder)
 
 	var logged strings.Builder
 	log.SetOutput(&logged)

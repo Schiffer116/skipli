@@ -193,6 +193,48 @@ locally with [act](https://github.com/nektos/act).
 
 GitHub Actions signs in to AWS with OIDC, so no AWS keys are stored in GitHub.
 
+### Switch the board decoder
+
+Opening a board decodes DynamoDB's answer with the API's own decoder. If it goes
+wrong, the AWS SDK's can take its place without a build: it is slower, but the
+answers are the same. `BOARD_DECODER` chooses, `direct` (default) or `sdk`. Any
+other value stops the API at start, so on the public site it would be down.
+
+**At once**, for one environment. The command replaces all of the function's
+variables, so the present ones are read first and kept. It needs `jq` and
+credentials for the environment's account:
+
+```bash
+export AWS_PROFILE=<profile> AWS_REGION=<region of the environment>
+aws lambda get-function-configuration --function-name SkipliAPI \
+  --query Environment > environment.json
+jq '.Variables.BOARD_DECODER = "sdk"' environment.json > environment_sdk.json
+aws lambda update-function-configuration --function-name SkipliAPI \
+  --environment file://environment_sdk.json
+aws lambda wait function-updated-v2 --function-name SkipliAPI
+```
+
+`environment.json` takes it back: pass that file to the same command. The next
+deploy undoes the change as well.
+
+**To stay**, set it in `infra/env/dev.tfvars` or `infra/env/prod.tfvars`, and
+deploy (see [CI/CD](#cicd)):
+
+```hcl
+board_decoder = "sdk"
+```
+
+**Which one runs** is in the log, in one line whenever a copy of the API starts:
+
+```bash
+aws logs filter-log-events --log-group-name /aws/lambda/SkipliAPI \
+  --filter-pattern '"board decoder"' --start-time "$(date -d '15 minutes ago' +%s000)" \
+  --query 'events[].message' --output text
+```
+
+Copies start with the first requests after a change. On a server, set the variable
+and restart it: `BOARD_DECODER=sdk make -C api run`.
+
 ### Bootstrap
 
 `infra/bootstrap` creates what the pipeline needs, once per account: the state

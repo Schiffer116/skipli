@@ -24,20 +24,20 @@ func NewRouter(c config.Config, rt interface {
 	idp := cognitoidentityprovider.NewFromConfig(c.AWS, func(o *cognitoidentityprovider.Options) {
 		o.Region = c.PoolRegion
 	})
-	return newRouter(c.DB, idp, c.Tokens, c.PoolID, c.ClientID, c.Table, auth.CanReceiveMail, rt, rt)
+	return newRouter(c.DB, idp, c.Tokens, c.PoolID, c.ClientID, c.Table, auth.CanReceiveMail, rt, rt, c.BoardDecoder)
 }
 
 // newRouter wires the routes onto already-built clients, so tests can run the
 // real router against fakes. canReceiveMail stands in for the invite
 // address's DNS check.
-func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens *auth.TokenVerifier, poolID, clientID, tableName string, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, roster broadcast.Roster) http.Handler {
+func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens *auth.TokenVerifier, poolID, clientID, tableName string, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, roster broadcast.Roster, decoder board.Decoder) http.Handler {
 	router := http.NewServeMux()
 
 	users := auth.NewDirectory(idp, poolID)
 
 	profiles := profile.NewStore(db, tableName)
 	profile.NewHandler(profiles, tokens).RegisterRoutes(router)
-	board.NewHandler(db, tableName, tokens, users, profiles, canReceiveMail, broadcaster).RegisterRoutes(router)
+	board.NewHandler(db, tableName, tokens, users, profiles, canReceiveMail, broadcaster, decoder).RegisterRoutes(router)
 	auth.NewHandler(idp, clientID, users, tokens, auth.NewCooldown(db, tableName), canReceiveMail).RegisterRoutes(router)
 	boardchange.NewHandler(db, tableName, tokens, broadcaster).RegisterRoutes(router)
 	registerPresence(router, db, tableName, tokens, roster)
