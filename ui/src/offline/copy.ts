@@ -18,6 +18,13 @@ import {
   type Change,
 } from "./changes";
 import { newId } from "./ids";
+import {
+  copyNumber,
+  oldCopies,
+  renameCopy,
+  setOldCopy,
+  signOuts,
+} from "./session";
 import type { PendingStore } from "./pending";
 
 // The Offline copy: what one person's boards looked like when last seen
@@ -62,7 +69,11 @@ type Database = IDBPDatabase<Schema>;
 // after signing out can't bring the copy back.
 const databases = new Map<string, Promise<Database | null>>();
 
-const nameFor = (userId: string) => `skipli-offline-${userId}`;
+// Numbered from the second one on: see deleteCopy.
+function nameFor(userId: string) {
+  const number = copyNumber(userId);
+  return `skipli-offline-${userId}${number > 0 ? `-${number}` : ""}`;
+}
 
 const deletedListeners = new Set<() => void>();
 
@@ -164,15 +175,28 @@ async function connect(userId: string, create: boolean) {
 
 // Opens this person's copy as their session starts, making it if this
 // device has none. Only signing in, or starting as a guest, makes one.
-export async function createCopy(userId: string) {
-  if (await databases.get(userId)) return;
-  await connect(userId, true);
-}
+export const createCopy = (userId: string) => openCurrent(userId, true);
 
 // Opens this person's copy if this device has one.
-export async function openCopy(userId: string) {
+export const openCopy = (userId: string) => openCurrent(userId, false);
+
+async function openCurrent(userId: string, create: boolean) {
   if (await databases.get(userId)) return;
-  await connect(userId, false);
+  const before = signOuts();
+  for (;;) {
+    const connection = connect(userId, create);
+    const mine = databases.get(userId);
+    const db = await connection;
+    if (!db || db.name === nameFor(userId)) return;
+    // Another tab's sign-out gave the copy a new name while this one waited
+    // for the old. If this tab signed out, its copy is no longer listed.
+    if (databases.get(userId) !== mine) return;
+    databases.delete(userId);
+    db.close();
+    void deleteDB(db.name);
+    // Only a later session makes the new one.
+    if (signOuts() !== before) create = false;
+  }
 }
 
 const opened = async (userId: string) => (await databases.get(userId)) ?? null;
@@ -188,30 +212,60 @@ const DELETE_LIMIT = 3_000;
 
 // The browser deletes the copy only once every tab has closed it, which a
 // frozen one doesn't. So this empties it first, and leaves the rest to the
-// browser if that takes too long.
+// browser if that takes too long. Until that's done the browser opens no copy
+// of the same name, so the person's next one gets another.
 export async function deleteCopy(userId: string) {
+  const name = nameFor(userId);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, DELETE_LIMIT);
+    const rename = () => {
+      setOldCopy(name, userId);
+      // Another tab may have renamed it already.
+      if (nameFor(userId) === name) renameCopy(userId);
+      resolve();
+    };
+    // In a tab that was frozen itself, the deletion may be done long since:
+    // it gets a moment to hear so.
+    timer = setTimeout(() => {
+      timer = setTimeout(rename, 100);
+    }, DELETE_LIMIT);
   });
-  await Promise.race([emptyAndDelete(userId), limit]);
+  await Promise.race([emptyAndDelete(userId, name), limit]);
   clearTimeout(timer);
 }
 
-async function emptyAndDelete(userId: string) {
+// Deletes the copies whose deletion wasn't done when the app was last open.
+export async function deleteOldCopies() {
+  await Promise.all(
+    oldCopies().map(async ({ name, userId }) => {
+      // Never renamed (storage was full): still the one in use.
+      if (nameFor(userId) === name) return setOldCopy(name, null);
+      const db = await openDB<Schema>(name).catch(() => null);
+      await emptyAndClose(db);
+      await deleteDB(name);
+      setOldCopy(name, null);
+    }),
+  );
+}
+
+async function emptyAndDelete(userId: string, name: string) {
   const connection = databases.get(userId) ?? connect(userId, false);
   databases.delete(userId);
-  const db = await connection.catch(() => null);
-  if (db) {
-    const stores = ["meta", "boards", "pending"] as const;
+  await emptyAndClose(await connection.catch(() => null));
+  await deleteDB(name);
+  setOldCopy(name, null);
+}
+
+async function emptyAndClose(db: Database | null) {
+  const stores = [...(db?.objectStoreNames ?? [])];
+  if (db && stores.length > 0) {
     const tx = db.transaction(stores, "readwrite");
     await Promise.all([
       ...stores.map((store) => tx.objectStore(store).clear()),
       tx.done,
     ]).catch(() => {});
-    db.close();
   }
-  await deleteDB(nameFor(userId));
+  db?.close();
 }
 
 export async function loadMe(userId: string) {

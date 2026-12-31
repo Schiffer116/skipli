@@ -18,7 +18,11 @@ import {
 } from "@/pages/Boards/loaders";
 import UpdatePrompt from "@/components/UpdatePrompt";
 import { Toaster } from "@/components/ui/sonner";
-import { forgetBoard, onDeletedElsewhere } from "@/offline/copy";
+import {
+  deleteOldCopies,
+  forgetBoard,
+  onDeletedElsewhere,
+} from "@/offline/copy";
 import { stopPending } from "@/offline/pending";
 import { activeUser, endSession } from "@/offline/session";
 import { socket } from "@/utils/socket";
@@ -105,6 +109,8 @@ onDeletedElsewhere(() => {
     void router.navigate("/boards");
   }
 });
+
+void deleteOldCopies();
 
 createRoot(document.getElementById("root")!).render(
   <>
