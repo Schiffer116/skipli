@@ -188,6 +188,8 @@ func (h *Handler) verify(w http.ResponseWriter, req *http.Request) {
 	// Browsers send the cookie with the longer path first, so a token left
 	// there would switch the browser back to its account on refresh.
 	setCookie(w, refreshTokenCookie, "", legacyRefreshPath, -1)
+	// Whoever used this browser before may not have signed out, or only offline.
+	forgetKept(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -242,5 +244,14 @@ func (h *Handler) signOut(w http.ResponseWriter, req *http.Request) {
 	setCookie(w, idTokenCookie, "", idTokenPath, -1)
 	setCookie(w, refreshTokenCookie, "", refreshPath, -1)
 	setCookie(w, refreshTokenCookie, "", legacyRefreshPath, -1)
+	forgetKept(w)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// forgetKept tells the browser to delete the answers it kept, such as boards
+// and the board list, so they do not outlive the session they were read in.
+// The browser waits for that before it hands over the answer. The app itself,
+// which the service worker keeps, stays.
+func forgetKept(w http.ResponseWriter) {
+	w.Header().Set("Clear-Site-Data", `"cache"`)
 }

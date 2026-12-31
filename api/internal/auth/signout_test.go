@@ -36,6 +36,9 @@ func TestSignOutRevokesTheRefreshTokenAndClearsCookies(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("got %d, want 204", rec.Code)
 	}
+	if got := rec.Header().Get("Clear-Site-Data"); got != `"cache"` {
+		t.Errorf("Clear-Site-Data is %q, so the browser keeps the boards", got)
+	}
 
 	revokes := fake.Calls("RevokeToken")
 	if len(revokes) != 1 || revokes[0].Body["Token"] != "r1" || revokes[0].Body["ClientId"] != "client" {
@@ -102,6 +105,9 @@ func TestVerifyClearsTheLegacyRefreshToken(t *testing.T) {
 	}
 	if !kept {
 		t.Errorf("did not set the new refresh token; got %v", rec.Result().Cookies())
+	}
+	if got := rec.Header().Get("Clear-Site-Data"); got != `"cache"` {
+		t.Errorf("Clear-Site-Data is %q, so the browser keeps what the last account read", got)
 	}
 }
 

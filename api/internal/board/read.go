@@ -3,7 +3,6 @@ package board
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"log"
 	"net/http"
 	"slices"
@@ -156,6 +155,5 @@ func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(whole)
+	writeIfChanged(w, req, whole)
 }
