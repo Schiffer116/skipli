@@ -1,9 +1,15 @@
 import { sessionSignal } from "@/offline/session";
 
+import { requestSessionCookies } from "./sessionCookies";
+
 let refreshing: Promise<boolean> | null = null;
 
-async function refresh() {
-  const res = await fetch("/api/auth/refresh", { method: "POST" });
+// Signing out aborts it too, or its answer would sign the person back in.
+async function refresh(session: AbortSignal) {
+  const res = await requestSessionCookies(
+    (signal) => fetch("/api/auth/refresh", { method: "POST", signal }),
+    { signal: session, mode: "shared" },
+  );
   return res.ok;
 }
 
@@ -13,6 +19,6 @@ export async function apiFetch(input: string, init?: RequestInit) {
   const res = await fetch(input, request);
   if (res.status !== 401) return res;
 
-  refreshing ??= refresh().finally(() => (refreshing = null));
+  refreshing ??= refresh(request.signal).finally(() => (refreshing = null));
   return (await refreshing) ? fetch(input, request) : res;
 }

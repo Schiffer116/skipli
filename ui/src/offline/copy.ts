@@ -184,10 +184,33 @@ async function required(userId: string) {
   return db;
 }
 
+const DELETE_LIMIT = 3_000;
+
+// The browser deletes the copy only once every tab has closed it, which a
+// frozen one doesn't. So this empties it first, and leaves the rest to the
+// browser if that takes too long.
 export async function deleteCopy(userId: string) {
-  const db = databases.get(userId);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, DELETE_LIMIT);
+  });
+  await Promise.race([emptyAndDelete(userId), limit]);
+  clearTimeout(timer);
+}
+
+async function emptyAndDelete(userId: string) {
+  const connection = databases.get(userId) ?? connect(userId, false);
   databases.delete(userId);
-  (await db?.catch(() => null))?.close();
+  const db = await connection.catch(() => null);
+  if (db) {
+    const stores = ["meta", "boards", "pending"] as const;
+    const tx = db.transaction(stores, "readwrite");
+    await Promise.all([
+      ...stores.map((store) => tx.objectStore(store).clear()),
+      tx.done,
+    ]).catch(() => {});
+    db.close();
+  }
   await deleteDB(nameFor(userId));
 }
 

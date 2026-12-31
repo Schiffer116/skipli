@@ -12,6 +12,7 @@ import {
   setGuestState,
   setSignOutPending,
 } from "@/offline/session";
+import { requestSessionCookies } from "@/utils/sessionCookies";
 import { forgetMe } from "./Boards/loaders";
 import { sendCode } from "./sendCode";
 
@@ -76,12 +77,19 @@ export default function Verify() {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch("/api/auth/verify", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email, code: code.trim(), session }),
+      // Waits for a sign-out under way, which would end the new session.
+      const res = await requestSessionCookies(async (signal) => {
+        const res = await fetch("/api/auth/verify", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ email, code: code.trim(), session }),
+          signal,
+        });
+        // A new session replaces any left over from signing out offline.
+        if (res.ok) setSignOutPending(false);
+        return res;
       });
 
       if (res.status === 401) {
@@ -100,8 +108,6 @@ export default function Verify() {
         return;
       }
 
-      // A new session replaces any left over from signing out offline.
-      setSignOutPending(false);
       // A guest's boards move into the account once it's loaded.
       if (guestState() === "active") {
         setGuestState("moving");
