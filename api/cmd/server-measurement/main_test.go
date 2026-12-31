@@ -6,22 +6,21 @@ import (
 )
 
 func TestChangesTable(t *testing.T) {
-	line := func(requests, live float64) measurement {
-		m := measurement{{"requests/s", "%.0f", requests}, {"read-units/request", "%.1f", 0}}
-		if live > 0 {
-			m = append(m, metric{"live-messages/request", "%.1f", live})
-		}
-		return m
+	line := func(requests float64, more ...metric) measurement {
+		return append(append(measurement{{"requests/s", "%.0f", requests}}, more...), metric{"read-units/request", "%.1f", 0})
 	}
-	// A setting may add a figure that the unchanged workload does not have.
+	unchanged := metric{"unchanged-%", "%.0f", 80}
+	// A setting may add a figure, or take one away.
 	got := changes([]*subject{
-		{name: "unchanged", measurements: []measurement{line(100, 0), line(300, 0), line(210, 0), line(190, 0)}},
-		{name: "sockets", measurements: []measurement{line(150, 2)}},
+		{name: "unchanged", measurements: []measurement{line(100, unchanged), line(300, unchanged), line(210, unchanged), line(190, unchanged)}},
+		{name: "sockets", measurements: []measurement{line(150, unchanged, metric{"live-messages/request", "%.1f", 2})}},
+		{name: "unchangedShare", measurements: []measurement{line(100)}},
 	})
-	want := `| Setting changed | requests/s | read-units/request |
-|---|---|---|
-| unchanged | 200 | 0.0 |
-| sockets | 150 (-25%) | 0.0 |
+	want := `| Setting changed | requests/s | unchanged-% | read-units/request |
+|---|---|---|---|
+| unchanged | 200 | 80 | 0.0 |
+| sockets | 150 (-25%) | 80 (+0%) | 0.0 |
+| unchangedShare | 100 (-50%) | - | 0.0 |
 `
 	if got != want {
 		t.Errorf("printed\n%swant\n%s", got, want)

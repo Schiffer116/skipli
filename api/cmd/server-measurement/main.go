@@ -195,8 +195,13 @@ func changes(subjects []*subject) string {
 	fmt.Fprintln(&table, "\n|---"+strings.Repeat("|---", len(subjects[0].measurements[0]))+"|")
 	for i, s := range subjects {
 		fmt.Fprintf(&table, "| %s |", s.name)
-		for column, m := range subjects[0].measurements[0] {
-			value, base := median(s.measurements, column), median(subjects[0].measurements, column)
+		for _, m := range subjects[0].measurements[0] {
+			value, ok := median(s.measurements, m.unit)
+			if !ok {
+				fmt.Fprint(&table, " - |")
+				continue
+			}
+			base, _ := median(subjects[0].measurements, m.unit)
 			fmt.Fprintf(&table, " "+m.format, value)
 			if i > 0 && base > 0 {
 				fmt.Fprintf(&table, " (%+.0f%%)", 100*(value/base-1))
@@ -208,15 +213,24 @@ func changes(subjects []*subject) string {
 	return table.String()
 }
 
-func median(measurements []measurement, column int) float64 {
+// median is false when the measurements do not have the figure, as some depend
+// on a setting.
+func median(measurements []measurement, unit string) (float64, bool) {
 	var values []float64
 	for _, m := range measurements {
-		values = append(values, m[column].value)
+		for _, metric := range m {
+			if metric.unit == unit {
+				values = append(values, metric.value)
+			}
+		}
+	}
+	if len(values) == 0 {
+		return 0, false
 	}
 	slices.Sort(values)
 	middle := len(values) / 2
 	if len(values)%2 == 0 {
-		return (values[middle-1] + values[middle]) / 2
+		return (values[middle-1] + values[middle]) / 2, true
 	}
-	return values[middle]
+	return values[middle], true
 }
