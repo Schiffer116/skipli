@@ -235,7 +235,8 @@ export default function useDnd(
       const from = cards.findIndex((card) => card.id === id);
       if (
         from === -1 ||
-        (cards[from - 1]?.id === beforeId && cards[from + 1]?.id === afterId)
+        ((cards[from - 1]?.id ?? null) === beforeId &&
+          (cards[from + 1]?.id ?? null) === afterId)
       ) {
         return;
       }
@@ -266,8 +267,8 @@ export default function useDnd(
     const from = fromCard.tasks.findIndex((task) => task.id === id);
     if (
       fromCard.id === taskCard.id &&
-      fromCard.tasks[from - 1]?.id === beforeId &&
-      fromCard.tasks[from + 1]?.id === afterId
+      (fromCard.tasks[from - 1]?.id ?? null) === beforeId &&
+      (fromCard.tasks[from + 1]?.id ?? null) === afterId
     ) {
       return;
     }
