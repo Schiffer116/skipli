@@ -142,6 +142,24 @@ only those 20 seconds. The API serves profiles only when `PROFILE_ADDRESS` is
 set, on that port instead of its own, and never on Lambda. In the Benchmark only
 the load generator can reach the port.
 
+### Compare two versions on this machine
+
+`benchmark/compare_revisions.sh` measures the API before and after a change on
+one core, in about four minutes and without AWS. It needs Linux with systemd:
+
+```bash
+benchmark/compare_revisions.sh origin/dev .   # a change; the same one twice shows the noise
+benchmark/compare_revisions.sh origin/dev     # how much each assumption about the traffic matters
+benchmark/compare_results.sh                  # list the saved results
+benchmark/compare_results.sh <before> <after> # compare two of them, and warn of what became worse
+benchmark/run_alone.sh <command>              # any other measurement, once no other one runs
+```
+
+The traffic is assumed, as there are no figures of how Skipli is used. Every
+assumption is in `api/internal/workload/settings.json` with its reason. Results
+are saved in `~/.local/state/skipli/measurements`; findings are in
+`benchmark/optimization_log.md`. Each script describes its settings at the top.
+
 ## CLI
 
 `skipli-cli` reads and changes boards from a terminal, mostly so agents can
