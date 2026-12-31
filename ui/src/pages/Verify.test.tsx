@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
+import { locks } from "node:worker_threads";
+
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { requestSessionCookies } from "@/utils/sessionCookies";
+
 import Verify from "./Verify";
 
-vi.mock("@/offline/session", () => ({ setSignOutPending: vi.fn() }));
+// jsdom has no Web Locks.
+Object.defineProperty(navigator, "locks", { value: locks });
+
+vi.mock("@/offline/session", () => ({
+  guestState: () => null,
+  setSignOutPending: vi.fn(),
+}));
 vi.mock("./Boards/loaders", () => ({ forgetMe: vi.fn() }));
 
 const fetchMock = vi.fn();
@@ -88,5 +98,30 @@ describe("Verify", () => {
       "Wait a minute before requesting another.",
     );
     expect(sessionStorage.getItem("session")).toBe("old");
+  });
+
+  it("signs in only once a sign-out under way is answered", async () => {
+    let answer = () => {};
+    const signedOut = requestSessionCookies(
+      () => new Promise<void>((resolve) => (answer = resolve)),
+    );
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    open();
+    await userEvent.type(
+      screen.getByLabelText("Verification code"),
+      "12345678",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await screen.findByRole("button", { name: "Verifying…" });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    answer();
+    await signedOut;
+    await vi.waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/auth/verify",
+        expect.anything(),
+      ),
+    );
   });
 });

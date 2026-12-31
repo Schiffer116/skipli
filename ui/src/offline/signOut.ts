@@ -9,6 +9,7 @@ import {
 } from "./session";
 import { isOffline } from "./network";
 import { stopPending } from "./pending";
+import { requestSessionCookies } from "@/utils/sessionCookies";
 
 // Signs out on this device: deletes this person's Offline copy, including
 // Pending changes (the caller confirms that first), and ends
@@ -31,16 +32,17 @@ export async function signOut() {
   }
 }
 
-// Ends a session that was signed out while offline. Resolves true if it
-// did, so the caller can go to sign-in instead of loading a dead session.
+// Ends a session on the server that was signed out on this device, unless
+// that has been done, or replaced by signing in, while this waited its turn.
 export async function finishSignOut() {
-  if (!signOutPending() || isOffline()) return false;
+  if (!signOutPending() || isOffline()) return;
   try {
-    const res = await fetch("/api/auth/signout", { method: "POST" });
-    if (!res.ok) return false;
+    await requestSessionCookies(async (signal) => {
+      if (!signOutPending()) return;
+      const res = await fetch("/api/auth/signout", { method: "POST", signal });
+      if (res.ok) setSignOutPending(false);
+    });
   } catch {
-    return false;
+    // Still pending, for the next time the app asks.
   }
-  setSignOutPending(false);
-  return true;
 }

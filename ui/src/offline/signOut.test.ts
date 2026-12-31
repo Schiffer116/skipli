@@ -15,7 +15,8 @@ const onServer = {
 };
 
 // A fake server, whose answers can be held back. As in a browser, aborting
-// a request rejects it.
+// a request rejects it, and an answer that arrives sets its cookies.
+const cookies = { idToken: true, refreshToken: true };
 const requests: string[] = [];
 const held = new Map<string, Promise<void>>();
 function hold(url: string) {
@@ -36,6 +37,15 @@ vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       ),
     ),
   ]);
+  if (url === "/api/auth/refresh") {
+    cookies.idToken = true;
+    return new Response(null, { status: 204 });
+  }
+  if (url === "/api/auth/signout") {
+    cookies.idToken = cookies.refreshToken = false;
+    return new Response(null, { status: 204 });
+  }
+  if (!cookies.idToken) return new Response(null, { status: 401 });
   if (url === "/api/me") return Response.json(me);
   if (url === "/api/boards/b1") return Response.json(onServer);
   if (url === "/api/boards") {
@@ -47,7 +57,7 @@ vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
 vi.mock("@/utils/socket", () => ({
   socket: { joinEarly: () => () => {} },
 }));
-vi.stubGlobal("navigator", { onLine: true });
+vi.stubGlobal("navigator", { onLine: true, locks: navigator.locks });
 vi.stubGlobal("window", new EventTarget());
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", {
@@ -59,6 +69,7 @@ vi.stubGlobal("localStorage", {
 const copy = await import("./copy");
 const session = await import("./session");
 const { signOut } = await import("./signOut");
+const { requestSessionCookies } = await import("@/utils/sessionCookies");
 const { make, stopPending } = await import("./pending");
 const { boardsLoader, boardListLoader, boardViewLoader, forgetMe } =
   await import("@/pages/Boards/loaders");
@@ -89,8 +100,11 @@ async function signOutElsewhere() {
   await deleteDB(`skipli-offline-${me.id}`);
 }
 
+const signIn = () => (cookies.idToken = cookies.refreshToken = true);
+
 beforeEach(() => {
   requests.length = 0;
+  signIn();
 });
 
 afterEach(async () => {
@@ -129,6 +143,7 @@ describe.each([
     await requested("/api/boards/b1");
 
     await signOut();
+    signIn();
     await boardsLoader();
     release();
     await left;
@@ -187,9 +202,43 @@ it("asks the server to end the session before trusting it again", async () => {
 it("signed in again, changes are kept as before", async () => {
   await boardsLoader();
   await signOut();
+  signIn();
   await boardsLoader();
   expect(
     await make({ type: "updateBoard", boardId: "b1", name: "Renamed" }),
   ).toBe("accepted");
   expect((await copy.loadList(me.id))?.boards[0].name).toBe("Renamed");
+});
+
+describe("signing out while the session is being refreshed", () => {
+  it("in this tab, stays signed out", async () => {
+    await boardsLoader();
+    cookies.idToken = false;
+    const release = hold("/api/auth/refresh");
+    const left = toSignIn(openBoard());
+    await requested("/api/auth/refresh");
+
+    await signOut();
+    release();
+
+    await left;
+    expect(cookies).toEqual({ idToken: false, refreshToken: false });
+  });
+
+  it("in another tab, stays signed out", async () => {
+    await boardsLoader();
+    const release = hold("/api/auth/refresh");
+    const refreshed = requestSessionCookies(
+      () => fetch("/api/auth/refresh", { method: "POST" }),
+      { mode: "shared" },
+    );
+    await requested("/api/auth/refresh");
+
+    const signedOut = signOut();
+    await vi.waitFor(async () => expect(await databases()).toEqual([]));
+    release();
+
+    await Promise.all([refreshed, signedOut]);
+    expect(cookies).toEqual({ idToken: false, refreshToken: false });
+  });
 });
