@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -262,6 +263,36 @@ func TestDeleteCardThatIsGoneIsDeleted(t *testing.T) {
 	}
 	if got := len(fake.Calls("BatchWriteItem")); got != 0 {
 		t.Errorf("got %d batch writes, want none", got)
+	}
+}
+
+// A task created in the card, or moved into it, a moment ago can be missing
+// from a read that isn't consistent. It must not be left without a card.
+func TestDeleteCardDeletesATaskMissingFromAnOutdatedRead(t *testing.T) {
+	outdated, table := awsfake.NewTable(), awsfake.NewTable()
+	seed(outdated, []tableCard{{ID: "c1", Tasks: []tableTask{{ID: "t0"}}}, {ID: "c2", Tasks: []tableTask{{ID: "t2"}}}})
+	seed(table, []tableCard{{ID: "c1", Tasks: []tableTask{{ID: "t0"}, {ID: "t1"}}}, {ID: "c2", Tasks: []tableTask{{ID: "t2"}}}})
+	fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
+		if op == "Query" && body["ConsistentRead"] != true {
+			return outdated.Respond(op, body)
+		}
+		return table.Respond(op, body)
+	})
+	if err := deleteCard(t, fake); err != nil {
+		t.Fatal(err)
+	}
+
+	var left []string
+	for _, item := range table.Items() {
+		if sk := item["SK"].(map[string]any)["S"].(string); strings.HasPrefix(sk, "CARD#") || strings.HasPrefix(sk, "TASK#") {
+			left = append(left, sk)
+		}
+	}
+	if want := []string{"CARD#c2", "TASK#c2#t2"}; !slices.Equal(left, want) {
+		t.Errorf("left %v, want %v", left, want)
+	}
+	if read, _ := table.Units(); read != 1 {
+		t.Errorf("used %v read units, want 1", read)
 	}
 }
 
