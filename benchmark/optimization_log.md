@@ -242,3 +242,47 @@ open, for its WebSocket and `/presence`, are listed by themselves.
 An open makes five DynamoDB calls: two for the board, two to connect the
 WebSocket (is the person a member, and their name) and one for `/presence` (is
 the person a member). Each of its three requests checks the token's signature.
+
+## Memory: open WebSockets, not a leak, but for one small one
+
+The profile above came with 1.5 GB of the server's 2 GB in use, and rising. So
+dev was followed through 40,000 requests, in which everyone left twice (MB;
+"in use" is after a garbage collection):
+
+| Requests | WebSockets | Goroutines | In use: heap | stacks | From the system |
+|---|---|---|---|---|---|
+| 0 | 0 | 7 | 1.5 | 0.3 | 21 |
+| 4,000 | 2,276 | 2,419 | 51 | 39 | 597 |
+| 12,000 | 4,552 | 4,695 | 89 | 76 | 1,468 |
+| 20,000 | 4,917 | 5,060 | 92 | 82 | 1,469 |
+| all left | 0 | 143 | 12 | 1 | 1,256 |
+| 40,000 | 4,917 | 5,050 | 91 | 82 | 1,472 |
+| all left | 0 | 133 | 12 | 1 | 1,251 |
+
+- It levels off once each of the workload's 5,000 users has a WebSocket. In the
+  workload nobody closes one without opening another.
+- An open WebSocket holds about 32 KB: 16 KB of heap, half of it the buffers of
+  its HTTP connection, and 16 KB of stack.
+- The rest is garbage: a server collects when it holds nine times what is in use,
+  or 1,500 MB. 4,500 WebSockets are enough to reach that. It is a limit, not a need.
+- The server gives memory back slowly. 90 seconds after everyone had left, without
+  any request, it still held 1,499 MB. After a forced collection and some 10
+  seconds of new requests it was down to 898 MB.
+- One real leak: about 650 bytes for every different board ever opened over a
+  WebSocket. Fixed by itself.
+
+More WebSockets cost processor time, as each collection goes through all of them
+and comes sooner:
+
+| WebSockets | In use | Processor time per request | Requests/s |
+|---|---|---|---|
+| 2,300 to 3,700 | 90 to 146 MB | 2,062 us | 453 |
+| 8,700 to 9,600 | 296 to 348 MB | 2,318 us | 399 |
+| 14,600 to 14,800 | 487 to 527 MB | 2,673 us | 345 |
+| 19,700 to 19,800 | 660 to 694 MB | 3,195 us | 286 |
+| 24,900 to 25,000 | 827 to 857 MB | 3,685 us | 248 |
+
+One measurement of 4,000 requests each. 25,000 fit, with a peak of 1,527 MB. By
+the 32 KB, some 40,000 would leave no room for garbage under the 1,500 MB. The
+processor is the limit long before: at one request in 10 seconds per person, 400
+requests/s are 4,000 people.
