@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -70,9 +71,20 @@ func Load() Config {
 // processor time it needs to catch up.
 const maxIdleConnections = 512
 
+// All calls to Cognito share one HTTP/2 connection. If the network stops
+// delivering on it without closing it, every call waits on it, for everyone,
+// which can last many minutes. So a connection that has been silent for
+// silenceLimit is asked for a sign of life, and replaced if none comes within
+// pingLimit. The SDK then sends the calls again.
+const (
+	silenceLimit = 3 * time.Second
+	pingLimit    = 3 * time.Second
+)
+
 func newHTTPClient() *awshttp.BuildableClient {
 	return awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
 		transport.MaxIdleConns = maxIdleConnections
 		transport.MaxIdleConnsPerHost = maxIdleConnections
+		transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: silenceLimit, PingTimeout: pingLimit}
 	})
 }
