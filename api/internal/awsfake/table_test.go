@@ -123,3 +123,16 @@ func TestTableLimitsBatchGetItem(t *testing.T) {
 		t.Errorf("answered %d to too many keys", status)
 	}
 }
+
+func TestTableRefusesWhatItIgnores(t *testing.T) {
+	for _, parameter := range []string{"Limit", "Select", "ScanIndexForward"} {
+		status, _ := newTestTable().Respond("Query", map[string]any{
+			"KeyConditionExpression":    "PK = :0",
+			"ExpressionAttributeValues": map[string]any{":0": s("b1")},
+			parameter:                   1,
+		})
+		if status != 400 {
+			t.Errorf("answered %d to a Query with %s", status, parameter)
+		}
+	}
+}

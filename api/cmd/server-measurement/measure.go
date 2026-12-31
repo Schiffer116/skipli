@@ -50,7 +50,7 @@ func (m measurement) others() float64 {
 // the core, and returns the least disturbed one.
 func measureUndisturbed(o options, aws *standIn, s *subject) (best measurement, answers []string, err error) {
 	for range attempts {
-		result, answered, err := measure(o, aws, s.binary, s.workload)
+		result, answered, err := measure(o, aws, s)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -67,35 +67,43 @@ func measureUndisturbed(o options, aws *standIn, s *subject) (best measurement, 
 
 // measure runs one build under load and returns its result, with its answers
 // to a sample of the requests.
-func measure(o options, aws *standIn, binary string, w *workload.Workload) (result measurement, answers []string, err error) {
+func measure(o options, aws *standIn, s *subject) (result measurement, answers []string, err error) {
+	w := s.workload
 	aws.reset(w)
-	api, err := startServer(binary, o.core, aws)
+	api, err := startServer(s.binary, o.core, aws)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer api.stop()
 
-	if answers, err = sampleAnswers(api.address, aws.tokens, w); err != nil {
+	b := newBrowsers(api.address, aws.tokens, s.tags)
+	defer b.close()
+	if answers, err = b.sampleAnswers(w); err != nil {
 		return nil, nil, err
 	}
-	sockets, err := openSockets(o, api.address, aws.tokens, w)
-	if err != nil {
+	if err := b.connectOthers(o, w); err != nil {
 		return nil, nil, err
 	}
-	defer sockets.close()
-	if _, err := send(o, api.address, aws.tokens, w.Present(), w.Opening); err != nil {
-		return nil, nil, err
-	}
-	if _, err := send(o, api.address, aws.tokens, o.warmUp, w.Nth); err != nil {
-		return nil, nil, err
+	served := w.Served(o.warmUp, o.requests)
+	for _, phase := range []struct {
+		count   int
+		request func(n int) workload.Request
+	}{
+		{len(served), func(n int) workload.Request { return served[n] }},
+		{w.Present(), w.Opening},
+		{o.warmUp, w.Nth},
+	} {
+		if _, err := b.send(o, phase.count, phase.request); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	used, err := api.processorTime()
 	busy, errBusy := coreTime(o.core)
 	readUnits, writeUnits := aws.table.Load().Units()
-	received := sockets.received.Load()
+	messages, opens, notModified := b.messages.Load(), b.opens.Load(), b.notModified.Load()
 	begun := time.Now()
-	times, errLoad := send(o, api.address, aws.tokens, o.requests, func(n int) workload.Request { return w.Nth(o.warmUp + n) })
+	times, errLoad := b.send(o, o.requests, func(n int) workload.Request { return w.Nth(o.warmUp + n) })
 	elapsed := time.Since(begun)
 	usedAfter, errAfter := api.processorTime()
 	busyAfter, errBusyAfter := coreTime(o.core)
@@ -119,23 +127,27 @@ func measure(o options, aws *standIn, binary string, w *workload.Workload) (resu
 		{"core-%", "%.0f", 100 * (usedAfter - used).Seconds() / elapsed.Seconds()},
 		{othersUnit, "%.0f", 100 * max(0, (busyAfter-busy)-(usedAfter-used)).Seconds() / elapsed.Seconds()},
 	}
-	if w.Sockets > 0 {
-		result = append(result, metric{"live-messages/request", "%.3f", float64(sockets.received.Load()-received) / count})
+	if w.UnchangedShare > 0 {
+		result = append(result, metric{"unchanged-%", "%.0f", 100 * float64(b.notModified.Load()-notModified) / float64(b.opens.Load()-opens)})
+	}
+	if w.LiveShare > 0 || w.Sockets > 0 {
+		result = append(result, metric{"live-messages/request", "%.3f", float64(b.messages.Load()-messages) / count})
 	}
 	return result, answers, nil
 }
 
 // send sends count requests, as many at once as there are connections, and
 // returns how long each took once all are answered. A fixed number of
-// requests, rather than of seconds, has every build do the same work.
-func send(o options, address string, tokens []string, count int, request func(n int) workload.Request) ([]time.Duration, error) {
+// requests, rather than of seconds, has every build do the same work. What the
+// app does after opening a board is not part of its time.
+func (b *browsers) send(o options, count int, request func(n int) workload.Request) ([]time.Duration, error) {
 	var sent atomic.Int64
 	times := make([]time.Duration, count)
 	failures := make([]error, o.connections)
 	var clients sync.WaitGroup
 	for i := range o.connections {
 		clients.Go(func() {
-			c, err := dial(address, tokens)
+			c, err := b.dial()
 			if err != nil {
 				failures[i] = err
 				return
@@ -144,11 +156,15 @@ func send(o options, address string, tokens []string, count int, request func(n 
 			for n := int(sent.Add(1)) - 1; n < count; n = int(sent.Add(1)) - 1 {
 				r := request(n)
 				begun := time.Now()
-				if _, err := c.send(r, "gzip"); err != nil {
+				_, err := c.send(r, "gzip")
+				times[n] = time.Since(begun)
+				if err == nil && r.Live {
+					err = b.watch(c, r)
+				}
+				if err != nil {
 					failures[i] = err
 					return
 				}
-				times[n] = time.Since(begun)
 			}
 		})
 	}
@@ -156,8 +172,8 @@ func send(o options, address string, tokens []string, count int, request func(n 
 	return times, errors.Join(failures...)
 }
 
-func sampleAnswers(address string, tokens []string, w *workload.Workload) ([]string, error) {
-	c, err := dial(address, tokens)
+func (b *browsers) sampleAnswers(w *workload.Workload) ([]string, error) {
+	c, err := b.dial()
 	if err != nil {
 		return nil, err
 	}
@@ -174,18 +190,18 @@ func sampleAnswers(address string, tokens []string, w *workload.Workload) ([]str
 }
 
 type client struct {
-	conn   net.Conn
-	in     *bufio.Reader
-	out    bytes.Buffer
-	tokens []string
+	*browsers
+	conn net.Conn
+	in   *bufio.Reader
+	out  bytes.Buffer
 }
 
-func dial(address string, tokens []string) (*client, error) {
-	conn, err := net.Dial("tcp", address)
+func (b *browsers) dial() (*client, error) {
+	conn, err := net.Dial("tcp", b.address)
 	if err != nil {
 		return nil, err
 	}
-	return &client{conn: conn, in: bufio.NewReaderSize(conn, 16<<10), tokens: tokens}, nil
+	return &client{browsers: b, conn: conn, in: bufio.NewReaderSize(conn, 16<<10)}, nil
 }
 
 // send writes the request itself, as net/http's client would take more
@@ -193,6 +209,9 @@ func dial(address string, tokens []string) (*client, error) {
 func (c *client) send(r workload.Request, encoding string) (string, error) {
 	c.out.Reset()
 	fmt.Fprintf(&c.out, "%s %s HTTP/1.1\r\nHost: skipli\r\nAccept-Encoding: %s\r\nCookie: id_token=%s\r\n", r.Method, r.Path, encoding, c.tokens[r.User])
+	if tag, ok := c.tags.Load(r.Path); ok && r.Unchanged {
+		fmt.Fprintf(&c.out, "If-None-Match: %s\r\n", tag)
+	}
 	if r.Body != "" {
 		fmt.Fprintf(&c.out, "Content-Type: application/json\r\nContent-Length: %d\r\n", len(r.Body))
 	}
@@ -208,6 +227,16 @@ func (c *client) send(r workload.Request, encoding string) (string, error) {
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return "", err
+	}
+	if r.OpensBoard() {
+		c.opens.Add(1)
+		if tag := response.Header.Get("ETag"); tag != "" {
+			c.tags.Store(r.Path, tag)
+		}
+		if response.StatusCode == http.StatusNotModified && r.Unchanged {
+			c.notModified.Add(1)
+			return "", nil
+		}
 	}
 	if response.StatusCode != r.Status {
 		return "", fmt.Errorf("%s %s answered %d: %s", r.Method, r.Path, response.StatusCode, body)

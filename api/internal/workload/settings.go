@@ -15,6 +15,9 @@ import (
 type Settings struct {
 	Users              int
 	ReturningShare     float64
+	ServedShare        float64
+	UnchangedShare     float64
+	LiveShare          float64
 	BoardsPerUser      int
 	MembersPerBoard    []Choice[int]
 	BoardSizes         []Choice[BoardSize]

@@ -1,6 +1,9 @@
 package workload
 
 import (
+	"encoding/json"
+	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -171,4 +174,59 @@ func TestLargestBoardTakesSeveralPages(t *testing.T) {
 		return
 	}
 	t.Error("no board is that large")
+}
+
+func TestServedShare(t *testing.T) {
+	const warmUp, count = 500, 1500
+	for _, share := range []float64{0.66, 0.99} {
+		w := load(t, "realistic", fmt.Sprintf("servedShare=%v", share))
+		served := map[string]bool{}
+		for _, r := range w.Served(warmUp, count) {
+			served[r.Path] = true
+		}
+		opens, hits, unchanged := 0, 0, 0
+		for n := range warmUp + count {
+			r := w.Nth(n)
+			if kindOf(r) != "OpenBoard" {
+				continue
+			}
+			if !r.Live {
+				t.Fatal("the app does not connect after opening a board")
+			}
+			if n >= warmUp {
+				opens++
+				if served[r.Path] {
+					hits++
+				}
+				if r.Unchanged {
+					unchanged++
+				}
+			}
+			served[r.Path] = true
+		}
+		if got := float64(hits) / float64(opens); math.Abs(got-share) > 0.001 {
+			t.Errorf("%.3f of the opens are of boards served before, want %v", got, share)
+		}
+		if got := float64(unchanged) / float64(opens); math.Abs(got-0.8) > 0.03 {
+			t.Errorf("%.3f of the opens hold the board, want 0.8", got)
+		}
+	}
+	if served := load(t, "small").Served(warmUp, count); len(served) != 0 {
+		t.Errorf("the small workload opens %d boards beforehand", len(served))
+	}
+}
+
+// TestEditsChangeSomething reads the table before every edit.
+func TestEditsChangeSomething(t *testing.T) {
+	w := load(t, "realistic")
+	for n := range 2000 {
+		r := w.Nth(n)
+		if kindOf(r) != "EditTask" {
+			continue
+		}
+		var edit struct{ Description string }
+		if err := json.Unmarshal([]byte(r.Body), &edit); err != nil || edit.Description == "" {
+			t.Fatalf("request %d sends %s", n, r.Body)
+		}
+	}
 }

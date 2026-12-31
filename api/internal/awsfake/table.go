@@ -205,7 +205,20 @@ func str(v any) string {
 	return s
 }
 
-// Respond serves the table's operations, for New.
+// supported are the parameters the table heeds, or that change nothing here.
+var supported = map[string][]string{
+	"GetItem":            {"Key", "ProjectionExpression", "ConsistentRead"},
+	"BatchGetItem":       {"RequestItems"},
+	"PutItem":            {"Item", "ConditionExpression"},
+	"UpdateItem":         {"Key", "ConditionExpression", "UpdateExpression"},
+	"DeleteItem":         {"Key", "ConditionExpression"},
+	"Query":              {"IndexName", "KeyConditionExpression", "FilterExpression", "ProjectionExpression", "ConsistentRead", "ExclusiveStartKey"},
+	"TransactWriteItems": {"TransactItems", "ClientRequestToken"},
+	"BatchWriteItem":     {"RequestItems"},
+}
+
+// Respond serves the table's operations, for New. It refuses parameters it
+// does not support, as ignoring one would give wrong answers and units.
 func (t *Table) Respond(op string, body map[string]any) (int, any) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -213,6 +226,12 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 	names, _ := body["ExpressionAttributeNames"].(map[string]any)
 	values, _ := body["ExpressionAttributeValues"].(map[string]any)
 	conditionFailed := map[string]any{"__type": "ConditionalCheckFailedException", "message": "The conditional request failed"}
+
+	for parameter := range body {
+		if !slices.Contains(supported[op], parameter) && !slices.Contains([]string{"TableName", "ExpressionAttributeNames", "ExpressionAttributeValues"}, parameter) {
+			return 400, map[string]any{"__type": "ValidationException", "message": "awsfake does not support " + op + " with " + parameter}
+		}
+	}
 
 	switch op {
 	case "GetItem":

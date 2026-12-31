@@ -65,6 +65,7 @@ func main() {
 type subject struct {
 	name, binary string
 	workload     *workload.Workload
+	tags         map[string]string // of the boards browsers hold, by path
 	results      *os.File
 	measurements []measurement
 }
@@ -122,6 +123,12 @@ func compare(o options, arguments []string) error {
 	}
 	defer aws.close()
 
+	for _, s := range subjects {
+		if err := s.readEntityTags(o, aws); err != nil {
+			return fmt.Errorf("%s: %w", s.name, err)
+		}
+	}
+
 	expected := map[*workload.Workload][]string{}
 	order := slices.Clone(subjects)
 	for range o.rounds {
@@ -149,6 +156,22 @@ func compare(o options, arguments []string) error {
 		fmt.Print("\n" + changes(subjects))
 	}
 	return nil
+}
+
+// readEntityTags runs the build once before the measurements, so that asking
+// for the tags does not have the measured server serve those boards.
+func (s *subject) readEntityTags(o options, aws *standIn) error {
+	if s.workload.UnchangedShare == 0 {
+		return nil
+	}
+	aws.reset(s.workload)
+	api, err := startServer(s.binary, o.core, aws)
+	if err != nil {
+		return err
+	}
+	defer api.stop()
+	s.tags, err = entityTags(o, newBrowsers(api.address, aws.tokens, nil), s.workload, o.warmUp+o.requests)
+	return err
 }
 
 // difference shows where two answers part, as they may be megabytes long.

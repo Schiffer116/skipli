@@ -37,6 +37,24 @@ type Request struct {
 	Body   string
 	Status int // of a successful answer
 	User   int
+
+	// Of opening a board:
+	Unchanged bool // the browser holds the board as it is
+	Live      bool // the app then connects a WebSocket and asks who is present
+	board     int
+}
+
+// OpensBoard says whether the request is that of opening a board.
+func (r Request) OpensBoard() bool {
+	return r.Method == "GET" && r.Path == "/api/boards/"+boardID(r.board)
+}
+
+// Watching is what the app sends after a request that opens a board: the path
+// of its WebSocket, and the request for who is present.
+func Watching(opening Request) (socket string, presence Request) {
+	return "/api/ws?boardId=" + boardID(opening.board), Request{
+		Method: "GET", Path: opening.Path + "/presence", Status: 200, User: opening.User,
+	}
 }
 
 // Workload is the users, boards and requests that follow from the settings.
@@ -144,7 +162,11 @@ func (w *Workload) Nth(n int) Request {
 			}
 			number = w.choose(user, r)
 		}
-		return w.request(kind, user, number, r.IntN(max(1, w.boards[number].tasks())), n)
+		request := w.request(kind, user, number, r.IntN(max(1, w.boards[number].tasks())), n)
+		if kind == "OpenBoard" {
+			request.Unchanged, request.Live = r.Float64() < w.UnchangedShare, r.Float64() < w.LiveShare
+		}
+		return request
 	}
 	panic("the shares do not add up to a session")
 }
@@ -187,15 +209,47 @@ func (w *Workload) request(kind string, user, number, task, version int) Request
 	case "BoardList":
 		return Request{Method: "GET", Path: "/api/boards", Status: 200, User: user}
 	case "EditTask":
+		// The app sends an edit only when the text differs.
+		for range w.boards[number].tasks() {
+			if w.description(number, task, version+1) != w.description(number, task, 0) {
+				break
+			}
+			task = (task + 1) % w.boards[number].tasks()
+		}
 		body, _ := json.Marshal(map[string]string{
 			"type": "updateTask", "boardId": boardID(number), "cardId": w.cardOf(number, task),
 			"taskId": taskID(number, task), "description": w.description(number, task, version+1),
 		})
 		return Request{Method: "POST", Path: path + "/changes", Body: string(body), Status: 204, User: user}
 	case "OpenBoard":
-		return Request{Method: "GET", Path: path, Status: 200, User: user}
+		return Request{Method: "GET", Path: path, Status: 200, User: user, board: number}
 	}
 	panic("no such request: " + kind)
+}
+
+// Served are requests that open boards before the count requests from the first
+// one on, so that ServedShare of the opens among those find a board the server
+// has served.
+func (w *Workload) Served(first, count int) []Request {
+	served := map[int]bool{}
+	var openings []Request // of boards not served yet
+	opens := 0
+	for n := range first + count {
+		request := w.Nth(n)
+		if !request.OpensBoard() {
+			continue
+		}
+		if n >= first {
+			opens++
+			if !served[request.board] {
+				openings = append(openings, w.request("OpenBoard", request.User, request.board, 0, 0))
+			}
+		}
+		served[request.board] = true
+	}
+	missing := int(w.ServedShare*float64(opens)) - (opens - len(openings))
+	random("served", 0).Shuffle(len(openings), func(i, j int) { openings[i], openings[j] = openings[j], openings[i] })
+	return openings[:min(max(0, missing), len(openings))]
 }
 
 // Sample is every kind of request on a board of each size, for comparing the

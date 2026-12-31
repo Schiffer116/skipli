@@ -9,6 +9,24 @@
     "realistic": 0.62,
     "reason": "Share of requests from someone this server has answered before. 26 servers answer in turn, so each gets 2.4 of the 63 requests of a session, and the first of those is from a stranger. One server alone would have 0.98."
   },
+  "servedShare": {
+    "small": 0,
+    "realistic": 0.66,
+    "variation": 0.99,
+    "reason": "Share of the board opens that go to a board this server has served before, which a cache of boards lives on. Simulated with this file: 0.66 after 200,000 requests to one of 26 servers with 130,000 users, 0.99 where one server has all 5,000. A run by itself has about 0.3, so more boards are opened before it. Only boards the run needs are, so how large a cache must be has to be judged separately."
+  },
+  "unchangedShare": {
+    "small": 0,
+    "realistic": 0.8,
+    "variation": 0,
+    "reason": "Share of the board opens by a browser that holds the board as it is and says so in If-None-Match. An estimate from 49 opens to 12 edits (benchmark/conditional_board_response.md). Slightly fewer are answered with 304, as edits during the run change boards (unchanged-%)."
+  },
+  "liveShare": {
+    "small": 0,
+    "realistic": 1,
+    "variation": 0,
+    "reason": "Share of the board opens after which the app connects a WebSocket, closing that of the board before, and asks who is present. The app always does. Both come with the open and are not counted as requests, so that requests per second still give the number of people served."
+  },
   "boardsPerUser": {
     "small": 2,
     "realistic": 2,
@@ -72,6 +90,6 @@
     "small": 0,
     "realistic": 0,
     "variation": 4000,
-    "reason": "Open WebSockets, which receive the changes made to their board. Off, as they take seconds to open before every measurement. One server at 400 requests per second would have about 4,000, one for each person using it."
+    "reason": "WebSockets open besides those of liveShare, on boards nobody leaves. Off, as they take seconds to open before every measurement. One server at 400 requests per second would have about 4,000, one for each person using it."
   }
 }
