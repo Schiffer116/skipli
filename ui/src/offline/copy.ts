@@ -18,7 +18,13 @@ import {
   type Change,
 } from "./changes";
 import { newId } from "./ids";
-import { copyNumber, oldCopies, renameCopy, setOldCopy } from "./session";
+import {
+  copyNumber,
+  oldCopies,
+  renameCopy,
+  setOldCopy,
+  signOuts,
+} from "./session";
 import type { PendingStore } from "./pending";
 
 // The Offline copy: what one person's boards looked like when last seen
@@ -176,6 +182,7 @@ export const openCopy = (userId: string) => openCurrent(userId, false);
 
 async function openCurrent(userId: string, create: boolean) {
   if (await databases.get(userId)) return;
+  const before = signOuts();
   for (;;) {
     const connection = connect(userId, create);
     const mine = databases.get(userId);
@@ -188,7 +195,7 @@ async function openCurrent(userId: string, create: boolean) {
     db.close();
     void deleteDB(db.name);
     // Only a later session makes the new one.
-    create = false;
+    if (signOuts() !== before) create = false;
   }
 }
 

@@ -465,3 +465,32 @@ it("a tab frozen while deleting the copy doesn't rename the next one", async () 
   expect(page.session.copyNumber("u1")).toBe(0);
   expect(inStorage("skipli:oldCopy:")).toEqual([]);
 });
+
+it("a session that waited for the old copy gets the new one", async () => {
+  await page.openBoards();
+  const frozen = await inAnotherTab(COPY);
+  const deletion = freezeDuring("deleteDatabase");
+  deletion.wake();
+  let signedOut = false;
+  const signingOut = page.signOut().then(() => (signedOut = true));
+  // Before the copy is renamed, the same person signs in in another tab.
+  await deletion.asked;
+  expect(page.session.copyNumber("u1")).toBe(0);
+  page.session.setSignOutPending(false);
+  page = await anotherPage();
+  const opening = page.openBoards();
+  await vi.waitFor(async () => {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(signedOut).toBe(true);
+  });
+  await signingOut;
+  expect(page.session.copyNumber("u1")).toBe(1);
+
+  frozen.close();
+
+  await opening;
+  expect(await rename("Online")).toBe("accepted");
+  goOffline(true);
+  expect(await rename("Offline")).toBe("waiting");
+  expect(await page.copy.loadPending("u1")).toHaveLength(1);
+});
