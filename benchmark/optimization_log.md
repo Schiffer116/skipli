@@ -68,3 +68,50 @@ stayed at 112 ms.
 An outsider who asks for a board now costs the pages of its Query up to the
 board item (2.5 read units for a board of 50 tasks) instead of two small reads
 (1). They get nothing of it.
+
+## Since January 2027: measured with realistic traffic
+
+Everything above was measured with 50 users, each with two boards of 50 tasks.
+That misled twice: keeping verified tokens looked like 17% and is close to
+nothing with many users, and fewer garbage collections gained nothing with
+10,000 open WebSockets. `compare_revisions.sh` now sends the traffic described
+in `api/internal/workload/settings.json`: 5,000 users with 10,000 boards, from
+empty to 6,000 tasks. `WORKLOAD=small` is the traffic from before.
+
+d6e5d0b does about 400 requests/s with it, at 2,400 us of processor time per
+request, p95 235 ms, p99 515 ms, about 240 MB of memory, 10.2 read and 0.21
+write units per request. The laptop ran on its battery, so compare these with
+each other and not with the figures above.
+
+**Noise:** d6e5d0b against itself, 6 measurements each: processor time differed
+by 0.7%, requests/s by 1.3%, p95 by 2%, p99 by 2.4%, memory by 12%, DynamoDB
+units not at all. A measurement during which other programs take more than 10%
+of the core is repeated, up to twice.
+
+How the figures move when one setting changes to its small value, or to its
+`variation` (medians of 4 measurements):
+
+| Setting changed | Requests/s | Processor time | p99 | Read units | Memory |
+|---|---|---|---|---|---|
+| none | 402 | 2,393 us | 528 ms | 10.2 | 213 MB |
+| `boardSizes`: all of 50 tasks | +45% | -31% | -37% | -24% | -38% |
+| `users`: 50 | +36% | -26% | -36% | -24% | -19% |
+| `requestShares`: 30 edits per 63 requests, not 12 | +19% | -20% | -24% | -27% | +16% |
+| `vocabulary`: one word | +13% | -12% | -14% | 0 | +22% |
+| `sockets`: 4,000 | -11% | +12% | +4% | 0 | +533% |
+| `boardsPerUser`: 4 | -11% | +11% | +74% | +11% | +51% |
+| `descriptionLengths`: all of 120 bytes | +7% | -10% | -9% | -10% | +16% |
+| `returningShare`: 1 | +4% | -6% | -16% | -7% | +7% |
+| `boardPopularity`: even | -5% | +4% | +2% | 0 | +27% |
+| `membersPerBoard`: 1 | +3% | -3% | -49% | -48% | +33% |
+| `escapedShare`: 0 | +1% | -2% | +1% | 0 | +14% |
+
+- The sizes of boards matter most, and they are a guess. A few large boards
+  make most of the read units and the slowest answers.
+- 50 users have only 100 boards, too few for one of the largest, which explains
+  part of that row. `returningShare` draws other users and so other boards; the
+  API keeps nothing between requests that it could save.
+- A change to what the server keeps per user or per board has to be measured
+  with `returningShare` and `sockets` at more than one value.
+- Memory varies too much between measurements to read anything but the
+  WebSockets' row from it.
