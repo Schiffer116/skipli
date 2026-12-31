@@ -76,6 +76,9 @@ const maxIdleConnections = 512
 // which can last many minutes. So a connection that has been silent for
 // silenceLimit is asked for a sign of life, and replaced if none comes within
 // pingLimit. The SDK then sends the calls again.
+//
+// Not on a Lambda: its process is frozen between requests, so pingLimit has
+// often passed when it wakes, and healthy connections would be replaced.
 const (
 	silenceLimit = 3 * time.Second
 	pingLimit    = 3 * time.Second
@@ -85,6 +88,8 @@ func newHTTPClient() *awshttp.BuildableClient {
 	return awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
 		transport.MaxIdleConns = maxIdleConnections
 		transport.MaxIdleConnsPerHost = maxIdleConnections
-		transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: silenceLimit, PingTimeout: pingLimit}
+		if os.Getenv("AWS_LAMBDA_RUNTIME_API") == "" {
+			transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: silenceLimit, PingTimeout: pingLimit}
+		}
 	})
 }
