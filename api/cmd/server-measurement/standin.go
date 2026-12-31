@@ -30,6 +30,8 @@ import (
 // endpoint setting, and the user pool, whose address is fixed, through a proxy.
 type standIn struct {
 	table       atomic.Pointer[awsfake.Table]
+	workload    atomic.Pointer[workload.Workload]
+	calls       atomic.Int64 // to DynamoDB since the last reset
 	tokens      []string
 	address     string
 	proxy       string
@@ -79,7 +81,9 @@ func startStandIn(users int) (*standIn, error) {
 				w.Write(keySet)
 				return
 			}
-			dynamoDB.ServeHTTP(w, r)
+			// The time the stand-in itself needs is part of the delay.
+			answerAt := time.Now().Add(s.workload.Load().DatabaseDelay(int(s.calls.Add(1))))
+			dynamoDB.ServeHTTP(&delayedWriter{w, answerAt}, r)
 		}))
 
 	proxy, err := net.Listen("tcp", "127.0.0.1:0")
@@ -96,6 +100,19 @@ func (s *standIn) reset(w *workload.Workload) {
 	table := awsfake.NewTable()
 	w.Seed(table)
 	s.table.Store(table)
+	s.workload.Store(w)
+	s.calls.Store(0)
+}
+
+// delayedWriter begins its answer no earlier than at a given time.
+type delayedWriter struct {
+	http.ResponseWriter
+	answerAt time.Time
+}
+
+func (w *delayedWriter) WriteHeader(status int) {
+	time.Sleep(time.Until(w.answerAt))
+	w.ResponseWriter.WriteHeader(status)
 }
 
 func (s *standIn) serve(listener net.Listener, handler http.Handler) {

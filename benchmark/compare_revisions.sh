@@ -13,10 +13,12 @@
 #   "sockets=10000 returningShare=0.98"; api/internal/workload/settings.json
 #   describes them. ROUNDS (default 6), SERVER_CORE (default 3) and OTHER_CORES,
 #   for the load generator and the DynamoDB stand-in (default 0-2,4-7).
+# Only one measurement runs on this machine at a time; others wait (run_alone.sh).
 # requests/s falls when other programs use SERVER_CORE (core-% shows how much
 # of it the API got); cpu-us/request hardly does, so judge by that.
 set -euo pipefail
 [ $# -eq 1 ] || [ $# -eq 2 ] || { sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p}' "$0" >&2; exit 2; }
+[ -n "${MEASURING_ALONE:-}" ] || exec "$(dirname "$0")/run_alone.sh" "$0" "$@"
 rounds=${ROUNDS:-6} server_core=${SERVER_CORE:-3} other_cores=${OTHER_CORES:-0-2,4-7}
 versions=("$@")
 names=(before after)

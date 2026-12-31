@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
@@ -228,5 +230,30 @@ func TestEditsChangeSomething(t *testing.T) {
 		if err := json.Unmarshal([]byte(r.Body), &edit); err != nil || edit.Description == "" {
 			t.Fatalf("request %d sends %s", n, r.Body)
 		}
+	}
+
+}
+// TestDatabaseDelay holds the delays to the response times measured on AWS, of
+// requests that made two calls in turn.
+func TestDatabaseDelay(t *testing.T) {
+	const processing = 1800 * time.Microsecond
+	w := load(t, "realistic")
+	r := random("pairs", 0)
+	var times []time.Duration
+	for range 100_000 {
+		times = append(times, processing+w.DatabaseDelay(r.IntN(1e6))+w.DatabaseDelay(r.IntN(1e6)))
+	}
+	slices.Sort(times)
+	for _, measured := range []struct {
+		percentile int
+		want       float64 // milliseconds
+	}{{50, 5.5}, {95, 7.4}, {99, 10.6}} {
+		got := times[len(times)*measured.percentile/100].Seconds() * 1000
+		if got < 0.9*measured.want || got > 1.1*measured.want {
+			t.Errorf("p%d is %.1f ms, AWS had %.1f", measured.percentile, got, measured.want)
+		}
+	}
+	if delay := load(t, "small").DatabaseDelay(7); delay != 0 {
+		t.Errorf("the small workload has a delay of %s", delay)
 	}
 }
