@@ -642,6 +642,9 @@ func (h *Handler) deleteItems(ctx context.Context, builder expression.Builder) e
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
 		FilterExpression:          expr.Filter(),
+		// An item written a moment ago would otherwise be missed and stay in the
+		// table without a board.
+		ConsistentRead: aws.Bool(true),
 	})
 
 	var deletes []types.WriteRequest

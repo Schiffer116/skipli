@@ -114,6 +114,42 @@ func TestDeletingABoardTellsItsConnectionsAfterItIsGone(t *testing.T) {
 	}
 }
 
+// An item written a moment ago can be missing from a read that isn't
+// consistent. It must not be left without a board.
+func TestDeletingABoardDeletesAnItemMissingFromAnOutdatedRead(t *testing.T) {
+	text := func(value string) map[string]any { return map[string]any{"S": value} }
+	outdated, table := awsfake.NewTable(), awsfake.NewTable()
+	for _, sk := range []string{"META", "CARD#c1"} {
+		outdated.Put(map[string]any{"PK": text("b1"), "SK": text(sk), "Owner": text("u1")})
+		table.Put(map[string]any{"PK": text("b1"), "SK": text(sk), "Owner": text("u1")})
+	}
+	table.Put(map[string]any{"PK": text("b1"), "SK": text("TASK#c1#t1")})
+	table.Put(map[string]any{"PK": text("b2"), "SK": text("META")})
+	fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
+		if op == "Query" && body["ConsistentRead"] != true {
+			return outdated.Respond(op, body)
+		}
+		return table.Respond(op, body)
+	})
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, broadcast.Discard{})
+	req := httptest.NewRequest("DELETE", "/boards/b1", nil)
+	req.SetPathValue("id", "b1")
+	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.User{ID: "u1"}))
+	rec := httptest.NewRecorder()
+	h.delete(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+	if left := table.Items(); len(left) != 1 || left[0]["PK"].(map[string]any)["S"] != "b2" {
+		t.Errorf("left %v, want only board b2", left)
+	}
+	// 0.5 to check the owner, 1 to list the items.
+	if read, _ := table.Units(); read != 1.5 {
+		t.Errorf("used %v read units, want 1.5", read)
+	}
+}
+
 type broadcasterFunc func()
 
 func (f broadcasterFunc) Broadcast(context.Context, string, broadcast.Message) { f() }
