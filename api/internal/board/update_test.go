@@ -3,14 +3,18 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
+	"github.com/Schiffer116/skipli/api/internal/profile"
 )
 
 func TestRenameOfADeletedBoardIsNotFound(t *testing.T) {
@@ -109,7 +113,7 @@ func TestDeletingABoardTellsItsConnectionsAfterItIsGone(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
 	}
-	if last := order[len(order)-1]; last != "Broadcast" || order[len(order)-2] != "BatchWriteItem" {
+	if last := order[len(order)-1]; last != "Broadcast" || order[len(order)-2] != "TransactWriteItems" {
 		t.Errorf("calls %v, want the broadcast after the board was deleted", order)
 	}
 }
@@ -119,7 +123,7 @@ func TestDeletingABoardTellsItsConnectionsAfterItIsGone(t *testing.T) {
 func TestDeletingABoardDeletesAnItemMissingFromAnOutdatedRead(t *testing.T) {
 	text := func(value string) map[string]any { return map[string]any{"S": value} }
 	outdated, table := awsfake.NewTable(), awsfake.NewTable()
-	for _, sk := range []string{"META", "CARD#c1"} {
+	for _, sk := range []string{"META", "MEMBER#u1", "CARD#c1"} {
 		outdated.Put(map[string]any{"PK": text("b1"), "SK": text(sk), "Owner": text("u1")})
 		table.Put(map[string]any{"PK": text("b1"), "SK": text(sk), "Owner": text("u1")})
 	}
@@ -144,9 +148,76 @@ func TestDeletingABoardDeletesAnItemMissingFromAnOutdatedRead(t *testing.T) {
 	if left := table.Items(); len(left) != 1 || left[0]["PK"].(map[string]any)["S"] != "b2" {
 		t.Errorf("left %v, want only board b2", left)
 	}
-	// 0.5 to check the owner, 1 to list the items.
-	if read, _ := table.Units(); read != 1.5 {
-		t.Errorf("used %v read units, want 1.5", read)
+	// Reads: 0.5 to check the owner, 1 to list the items. Writes: the card, the
+	// task, and double for the two items of the transaction.
+	if read, write := table.Units(); read != 1.5 || write != 6 {
+		t.Errorf("used %v read and %v write units, want 1.5 and 6", read, write)
+	}
+}
+
+// Whichever write a deletion fails at, its owner still has the board and can
+// delete it again. A teammate has all of it or none.
+func TestDeletingABoardAgainFinishesAFailedDeletion(t *testing.T) {
+	const tasks = 30 // with the card and the teammate, two batches
+	text := func(value string) map[string]any { return map[string]any{"S": value} }
+	for failing, teammate := range map[int]int{1: http.StatusOK, 2: http.StatusForbidden, 3: http.StatusForbidden} {
+		table := awsfake.NewTable()
+		put := func(sk string, attributes map[string]any) {
+			item := map[string]any{"PK": text("b1"), "SK": text(sk)}
+			maps.Copy(item, attributes)
+			table.Put(item)
+		}
+		put("META", map[string]any{"ID": text("b1"), "Owner": text("u1")})
+		put("MEMBER#u1", map[string]any{"Member": text("u1")})
+		put("MEMBER#u2", map[string]any{"Member": text("u2")})
+		put("CARD#c1", map[string]any{"ID": text("c1")})
+		for i := range tasks {
+			put(fmt.Sprintf("TASK#c1#t%d", i), map[string]any{"CardID": text("c1")})
+		}
+
+		writes := 0
+		fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
+			if op == "BatchWriteItem" || op == "TransactWriteItems" {
+				if writes++; writes == failing {
+					return 400, map[string]any{"__type": "ValidationException", "message": "refused"}
+				}
+			}
+			return table.Respond(op, body)
+		})
+		db := fake.DynamoDB()
+		var sent sentMessages
+		h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, &sent)
+		as := func(user string, handler http.HandlerFunc) *httptest.ResponseRecorder {
+			req := httptest.NewRequest("DELETE", "/boards/b1", nil)
+			req.SetPathValue("id", "b1")
+			rec := httptest.NewRecorder()
+			handler(rec, req.WithContext(auth.ContextWithUser(req.Context(), auth.User{ID: user})))
+			return rec
+		}
+
+		if rec := as("u1", h.delete); rec.Code != http.StatusInternalServerError || len(sent) != 0 {
+			t.Fatalf("write %d fails: got %d and %d broadcasts, want 500 and none", failing, rec.Code, len(sent))
+		}
+		if status, err := access.Check(context.Background(), db, "Skipli", "b1", "u1"); err != nil || status != http.StatusOK {
+			t.Errorf("write %d fails: the owner gets %d, %v, want 200", failing, status, err)
+		}
+		if list := as("u1", h.list).Body.String(); !strings.Contains(list, `"id":"b1"`) {
+			t.Errorf("write %d fails: the owner's list is %s, want the board in it", failing, list)
+		}
+		whole, status, err := h.read(context.Background(), "b1", "u2")
+		if err != nil || status != teammate || status == http.StatusOK && (len(whole.Cards) != 1 || len(whole.Cards[0].Tasks) != tasks) {
+			t.Errorf("write %d fails: a teammate gets %d, %v and %+v, want %d and nothing missing", failing, status, err, whole, teammate)
+		}
+		if rec := as("u2", h.delete); rec.Code != http.StatusForbidden {
+			t.Errorf("write %d fails: a teammate's deletion gets %d, want 403", failing, rec.Code)
+		}
+
+		if rec := as("u1", h.delete); rec.Code != http.StatusNoContent || len(sent) != 1 {
+			t.Errorf("write %d fails: the second deletion gets %d and %d broadcasts, want 204 and 1", failing, rec.Code, len(sent))
+		}
+		if left := table.Items(); len(left) != 0 {
+			t.Errorf("write %d fails: the second deletion leaves %v", failing, left)
+		}
 	}
 }
 
