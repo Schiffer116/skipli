@@ -27,7 +27,8 @@ func NewStore(db *dynamodb.Client, table string) *Store {
 	return &Store{db: db, table: table}
 }
 
-func key(userID string) map[string]types.AttributeValue {
+// Key is where a user's profile is in the table.
+func Key(userID string) map[string]types.AttributeValue {
 	return access.Key("USER#"+userID, "PROFILE")
 }
 
@@ -45,7 +46,7 @@ func (s *Store) Names(ctx context.Context, users []auth.User) (map[string]string
 	for start := 0; start < len(users); start += 100 {
 		var keys []map[string]types.AttributeValue
 		for _, u := range users[start:min(start+100, len(users))] {
-			keys = append(keys, key(u.ID))
+			keys = append(keys, Key(u.ID))
 		}
 
 		for len(keys) > 0 {
@@ -138,7 +139,7 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	item := key(user.ID)
+	item := Key(user.ID)
 	item["Name"] = &types.AttributeValueMemberS{Value: name}
 	if _, err := h.store.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(h.store.table), Item: item}); err != nil {
 		log.Printf("failed to save profile: %v", err)

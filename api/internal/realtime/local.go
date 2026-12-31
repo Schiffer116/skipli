@@ -10,7 +10,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
 )
 
@@ -44,7 +43,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	}
 
 	boardID := req.URL.Query().Get("boardId")
-	allowed, err := access.Check(ctx, h.db, h.table, boardID, user.ID)
+	person, allowed, err := h.admit(ctx, boardID, user)
 	if err != nil {
 		log.Printf("failed to check membership: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -55,7 +54,6 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		return
 	}
 
-	person := h.person(ctx, user)
 	conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{OriginPatterns: []string{"localhost:*"}})
 	if err != nil {
 		return
