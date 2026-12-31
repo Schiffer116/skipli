@@ -136,6 +136,10 @@ func NewStore(db *dynamodb.Client, table string) *Store {
 	return &Store{db: db, table: table}
 }
 
+func (s *Store) withConsistentReads() *Store {
+	return &Store{db: s.db, table: s.table, consistentReads: true}
+}
+
 // maxConflictAttempts bounds how often a change that meets others is applied
 // from the start; the change queue sends it again after that.
 const maxConflictAttempts = 5
@@ -153,7 +157,7 @@ func (s *Store) Apply(ctx context.Context, c Change) error {
 			return err
 		}
 		// The read that led to the conflict may have been out of date.
-		err = (&Store{db: s.db, table: s.table, consistentReads: true}).apply(ctx, c)
+		err = s.withConsistentReads().apply(ctx, c)
 	}
 	return err
 }
