@@ -122,7 +122,8 @@ func newWorkloadAPI(tb testing.TB) workloadAPI {
 	return workloadAPI{router, table, token, requests}
 }
 
-func (a workloadAPI) send(tb testing.TB, request workload.Request) {
+// send returns the length of the answer.
+func (a workloadAPI) send(tb testing.TB, request workload.Request) int {
 	req := httptest.NewRequest(request.Method, request.Path, strings.NewReader(request.Body))
 	req.Header.Set("Cookie", "id_token="+a.token)
 	req.Header.Set("Accept-Encoding", "gzip")
@@ -131,6 +132,7 @@ func (a workloadAPI) send(tb testing.TB, request workload.Request) {
 	if rec.Code != request.Status {
 		tb.Fatalf("answered %d: %s", rec.Code, rec.Body)
 	}
+	return rec.Body.Len()
 }
 
 // TestRequestUnits holds the DynamoDB capacity units each request of the
@@ -160,9 +162,11 @@ func BenchmarkRequest(b *testing.B) {
 			request := api.requests[i]
 			b.ReportAllocs()
 			begun := processorTime()
+			length := 0
 			for b.Loop() {
-				api.send(b, request)
+				length = api.send(b, request)
 			}
+			b.ReportMetric(float64(length), "response-bytes/op")
 			b.ReportMetric(float64(processorTime()-begun)/float64(b.N), "cpu-ns/op")
 			b.ReportMetric(api.table.read/float64(b.N), "read-units/op")
 			b.ReportMetric(api.table.write/float64(b.N), "write-units/op")

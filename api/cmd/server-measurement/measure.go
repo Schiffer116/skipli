@@ -101,6 +101,7 @@ func measure(o options, aws *standIn, s *subject) (result measurement, answers [
 	used, err := api.processorTime()
 	busy, errBusy := coreTime(o.core)
 	readUnits, writeUnits := aws.table.Load().Units()
+	bytesBefore := b.bytes.Load()
 	messages, opens, notModified := b.messages.Load(), b.opens.Load(), b.notModified.Load()
 	begun := time.Now()
 	times, errLoad := b.send(o, o.requests, func(n int) workload.Request { return w.Nth(o.warmUp + n) })
@@ -123,6 +124,7 @@ func measure(o options, aws *standIn, s *subject) (result measurement, answers [
 		{"p99-ms", "%.1f", percentile(99)},
 		{"read-units/request", "%.3f", (readAfter - readUnits) / count},
 		{"write-units/request", "%.3f", (writeAfter - writeUnits) / count},
+		{"response-KB/request", "%.3f", float64(b.bytes.Load()-bytesBefore) / 1000 / count},
 		{"peak-MB", "%.1f", float64(memory) / 1e6},
 		{"core-%", "%.0f", 100 * (usedAfter - used).Seconds() / elapsed.Seconds()},
 		{othersUnit, "%.0f", 100 * max(0, (busyAfter-busy)-(usedAfter-used)).Seconds() / elapsed.Seconds()},
@@ -228,6 +230,7 @@ func (c *client) send(r workload.Request, encoding string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.bytes.Add(int64(len(body)))
 	if r.OpensBoard() {
 		c.opens.Add(1)
 		if tag := response.Header.Get("ETag"); tag != "" {
