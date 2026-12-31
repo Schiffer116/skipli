@@ -381,7 +381,7 @@ func TestAdmitReadsMembershipAndNameTogether(t *testing.T) {
 		{"name left for later", "u-member", []func() (int, any){answer([]any{member}, keyOnly(profile)), answer([]any{profile})}, 200, "Mem", []string{"BatchGetItem", "GetItem", "BatchGetItem"}},
 		{"membership left for later", "u-member", []func() (int, any){answer([]any{profile}, keyOnly(member)), answer([]any{profile})}, 200, "Mem", []string{"BatchGetItem", "GetItem", "BatchGetItem"}},
 		{"name can't be read", "u-member", []func() (int, any){failure}, 200, "u-member", []string{"BatchGetItem", "GetItem", "BatchGetItem"}},
-		{"outsider", "u-outsider", []func() (int, any){answer([]any{profile})}, 403, "", []string{"BatchGetItem", "GetItem"}},
+		{"outsider", "u-outsider", []func() (int, any){answer([]any{profile})}, 403, "", []string{"BatchGetItem", "GetItem", "GetItem"}},
 		{"outsider, name can't be read", "u-outsider", []func() (int, any){failure}, 403, "", []string{"BatchGetItem", "GetItem", "GetItem"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

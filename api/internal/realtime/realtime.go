@@ -157,38 +157,37 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 }
 
 // admit answers whether a user may open the board's socket, as access.Check does,
-// and how they show to the others on it. One call reads both.
+// and how they show to the others on it. For a member, one call reads both.
 func (h *Handler) admit(ctx context.Context, boardID string, user auth.User) (broadcast.Person, int, error) {
 	out, err := h.db.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
 		RequestItems: map[string]types.KeysAndAttributes{h.table: {Keys: []map[string]types.AttributeValue{
 			access.Key(boardID, "MEMBER#"+user.ID), profile.Key(user.ID),
 		}}},
 	})
-	if err != nil || len(out.UnprocessedKeys) > 0 {
-		// One by one, so that a name that can't be read keeps nobody out.
-		allowed, err := access.Check(ctx, h.db, h.table, boardID, user.ID)
-		if err != nil || allowed != http.StatusOK {
-			return broadcast.Person{}, allowed, err
-		}
-		return h.person(ctx, user), allowed, nil
-	}
-
 	member := false
 	person := broadcast.Person{ID: user.ID, Name: profile.DefaultName(user.Email), Email: user.Email}
-	for _, item := range out.Responses[h.table] {
-		sk, _ := item["SK"].(*types.AttributeValueMemberS)
-		name, _ := item["Name"].(*types.AttributeValueMemberS)
-		if sk != nil && sk.Value == "MEMBER#"+user.ID {
-			member = true
-		} else if name != nil && name.Value != "" {
-			person.Name = name.Value
+	if err == nil && len(out.UnprocessedKeys) == 0 {
+		for _, item := range out.Responses[h.table] {
+			sk, _ := item["SK"].(*types.AttributeValueMemberS)
+			name, _ := item["Name"].(*types.AttributeValueMemberS)
+			if sk != nil && sk.Value == "MEMBER#"+user.ID {
+				member = true
+			} else if name != nil && name.Value != "" {
+				person.Name = name.Value
+			}
 		}
 	}
-	if !member {
-		allowed, err := access.Missing(ctx, h.db, h.table, boardID)
+	if member {
+		return person, http.StatusOK, nil
+	}
+
+	// Not a member, or not everything was read. One by one, a name that can't be
+	// read keeps nobody out.
+	allowed, err := access.Check(ctx, h.db, h.table, boardID, user.ID)
+	if err != nil || allowed != http.StatusOK {
 		return broadcast.Person{}, allowed, err
 	}
-	return person, http.StatusOK, nil
+	return h.person(ctx, user), allowed, nil
 }
 
 // person is how a signed-in user shows to the others on a board.
