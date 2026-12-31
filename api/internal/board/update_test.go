@@ -17,7 +17,7 @@ func TestRenameOfADeletedBoardIsNotFound(t *testing.T) {
 	fake := awsfake.New(t, func(string, map[string]any) (int, any) {
 		return 400, map[string]any{"__type": "ConditionalCheckFailedException", "message": "missing"}
 	})
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, broadcast.Discard{})
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, noBroadcast{})
 	req := httptest.NewRequest("PUT", "/boards/b1", strings.NewReader(`{"name":"Plans"}`))
 	req.SetPathValue("id", "b1")
 	rec := httptest.NewRecorder()
@@ -76,7 +76,7 @@ func TestRenameLeavesTheDescriptionAlone(t *testing.T) {
 }
 
 func TestUpdateWithNothingToChangeIsRefused(t *testing.T) {
-	h := NewHandler(nil, "Skipli", nil, nil, nil, nil, broadcast.Discard{})
+	h := NewHandler(nil, "Skipli", nil, nil, nil, nil, noBroadcast{})
 	req := httptest.NewRequest("PUT", "/boards/b1", strings.NewReader(`{}`))
 	req.SetPathValue("id", "b1")
 	rec := httptest.NewRecorder()

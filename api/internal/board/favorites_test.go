@@ -8,12 +8,11 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
-	"github.com/Schiffer116/skipli/api/internal/broadcast"
 )
 
 func putAsU1(t *testing.T, path, body string, respond awsfake.Respond, serve func(*Handler) http.HandlerFunc) (*awsfake.Server, *httptest.ResponseRecorder) {
 	fake := awsfake.New(t, respond)
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, broadcast.Discard{})
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, noBroadcast{})
 	req := httptest.NewRequest("PUT", path, strings.NewReader(body))
 	req.SetPathValue("id", "b1")
 	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.User{ID: "u1", Email: "me@example.com"}))

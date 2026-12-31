@@ -14,31 +14,31 @@ import (
 // Check answers 200 for a member of the board, 403 for anyone else, and 404
 // when the board doesn't exist.
 func Check(ctx context.Context, db *dynamodb.Client, table, boardID, userID string) (int, error) {
-	member, err := Exists(ctx, db, table, boardID, "MEMBER#"+userID)
+	member, err := exists(ctx, db, table, boardID, "MEMBER#"+userID)
 	if err != nil {
 		return 0, err
 	}
 	if member {
 		return http.StatusOK, nil
 	}
-	return Missing(ctx, db, table, boardID)
+	return missing(ctx, db, table, boardID)
 }
 
-// Missing is the answer for someone who isn't a member: 403, or 404 when the
+// missing is the answer for someone who isn't a member: 403, or 404 when the
 // board doesn't exist. Members are deleted along with their board, so this
 // read only happens for callers who are about to be turned away.
-func Missing(ctx context.Context, db *dynamodb.Client, table, boardID string) (int, error) {
-	exists, err := Exists(ctx, db, table, boardID, "META")
+func missing(ctx context.Context, db *dynamodb.Client, table, boardID string) (int, error) {
+	found, err := exists(ctx, db, table, boardID, "META")
 	if err != nil {
 		return 0, err
 	}
-	if !exists {
+	if !found {
 		return http.StatusNotFound, nil
 	}
 	return http.StatusForbidden, nil
 }
 
-func Exists(ctx context.Context, db *dynamodb.Client, table, pk, sk string) (bool, error) {
+func exists(ctx context.Context, db *dynamodb.Client, table, pk, sk string) (bool, error) {
 	out, err := db.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:            aws.String(table),
 		Key:                  Key(pk, sk),
