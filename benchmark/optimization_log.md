@@ -119,3 +119,10 @@ How the figures move when one setting changes to its small value, or to its
 - `servedShare` and `returningShare` do little here, as this API keeps nothing
   about boards or users between requests. Judge a change that does at several
   values of both, and of `sockets`.
+
+The DynamoDB stand-in now answers after a delay (`databaseDelays`, about 2 ms).
+It changes little at full load. Measured before opens brought a WebSocket: 2,409
+us, 398 requests/s and p95 236 ms without it, 2,404 us, 399 requests/s and 239
+ms with it. The core is busy either way, and requests wait far longer for the
+core than for the database. Writes stopped by their condition count their units,
+as DynamoDB charges them; the workload has none, so its figures are the same.

@@ -278,6 +278,12 @@ func (w *Workload) On(number int) []Request {
 	return requests
 }
 
+// DatabaseDelay is how long DynamoDB takes for the nth call. Calls in a row have
+// each delay by its share.
+func (w *Workload) DatabaseDelay(n int) time.Duration {
+	return time.Duration(pick(w.DatabaseDelays, fraction(n, math.Phi)) * float64(time.Millisecond))
+}
+
 // Socket is the path of the nth WebSocket, and the user who opens it.
 func (w *Workload) Socket(n int) (path string, user int) {
 	user = n % w.Users

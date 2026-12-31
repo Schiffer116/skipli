@@ -264,12 +264,15 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 
 	case "PutItem", "UpdateItem", "DeleteItem":
 		w := write{op: strings.TrimSuffix(op, "Item"), body: body}
-		if !t.holds(w.target(), body["ConditionExpression"], names, values) {
-			return 400, conditionFailed
-		}
-		if err := t.apply(w, 1, names, values); err != nil {
+		after, err := t.outcome(w)
+		if err != nil {
 			return 400, map[string]any{"__type": "ValidationException", "message": err.Error()}
 		}
+		t.countWrite(w, after, 1)
+		if !t.holds(w) {
+			return 400, conditionFailed
+		}
+		t.store(w, after)
 		return 200, map[string]any{}
 
 	case "Query":
@@ -310,13 +313,19 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 				writes = append(writes, write{op: kind, body: b.(map[string]any)})
 			}
 		}
+		outcomes := make([]map[string]any, len(writes))
+		for i, w := range writes {
+			var err error
+			if outcomes[i], err = t.outcome(w); err != nil {
+				return 400, map[string]any{"__type": "ValidationException", "message": err.Error()}
+			}
+		}
 		reasons := make([]any, len(writes))
 		failed := false
 		for i, w := range writes {
-			n, _ := w.body["ExpressionAttributeNames"].(map[string]any)
-			v, _ := w.body["ExpressionAttributeValues"].(map[string]any)
+			t.countWrite(w, outcomes[i], 2)
 			code := "None"
-			if !t.holds(w.target(), w.body["ConditionExpression"], n, v) {
+			if !t.holds(w) {
 				code, failed = "ConditionalCheckFailed", true
 			}
 			reasons[i] = map[string]any{"Code": code}
@@ -328,24 +337,19 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 				"CancellationReasons": reasons,
 			}
 		}
-		for _, w := range writes {
-			n, _ := w.body["ExpressionAttributeNames"].(map[string]any)
-			v, _ := w.body["ExpressionAttributeValues"].(map[string]any)
-			if err := t.apply(w, 2, n, v); err != nil {
-				return 400, map[string]any{"__type": "ValidationException", "message": err.Error()}
-			}
+		for i, w := range writes {
+			t.store(w, outcomes[i])
 		}
 		return 200, map[string]any{}
 
 	case "BatchWriteItem":
 		for _, requests := range body["RequestItems"].(map[string]any) {
 			for _, raw := range requests.([]any) {
-				request := raw.(map[string]any)
-				if put, ok := request["PutRequest"].(map[string]any); ok {
-					t.apply(write{op: "Put", body: put}, 1, nil, nil)
-				}
-				if del, ok := request["DeleteRequest"].(map[string]any); ok {
-					t.apply(write{op: "Delete", body: del}, 1, nil, nil)
+				for kind, b := range raw.(map[string]any) {
+					w := write{op: strings.TrimSuffix(kind, "Request"), body: b.(map[string]any)}
+					after, _ := t.outcome(w) // only an update can fail
+					t.countWrite(w, after, 1)
+					t.store(w, after)
 				}
 			}
 		}
@@ -369,43 +373,68 @@ func (w write) target() map[string]any {
 	return w.body["Key"].(map[string]any)
 }
 
-func (t *Table) holds(key map[string]any, cond any, names, values map[string]any) bool {
-	return eval(t.get(key), cond, names, values)
+func (w write) expressions() (names, values map[string]any) {
+	names, _ = w.body["ExpressionAttributeNames"].(map[string]any)
+	values, _ = w.body["ExpressionAttributeValues"].(map[string]any)
+	return names, values
+}
+
+// holds says whether the write's condition is met.
+func (t *Table) holds(w write) bool {
+	names, values := w.expressions()
+	return eval(t.get(w.target()), w.body["ConditionExpression"], names, values)
 }
 
 var setClause = regexp.MustCompile(`^\s*(\S+)\s*=\s*(\S+)\s*$`)
 
-// apply makes one write and counts its units, as many times over as factor: a
-// transaction uses double.
-func (t *Table) apply(w write, factor float64, names, values map[string]any) error {
+// outcome is the item as the write would leave it, or nil when deleted.
+func (t *Table) outcome(w write) (map[string]any, error) {
 	before := t.get(w.target())
-	after := before
 	switch w.op {
 	case "Put":
-		after = w.target()
-		t.put(after)
+		return w.target(), nil
 	case "Delete":
-		t.remove(w.target())
+		return nil, nil
 	case "Update":
-		after = map[string]any{}
+		names, values := w.expressions()
+		after := map[string]any{}
 		maps.Copy(after, before)
 		maps.Copy(after, w.target())
 		update, _ := w.body["UpdateExpression"].(string)
 		update = strings.TrimSpace(update)
 		if !strings.HasPrefix(update, "SET ") {
-			return fmt.Errorf("unsupported update %q", update)
+			return nil, fmt.Errorf("unsupported update %q", update)
 		}
 		for _, clause := range strings.Split(strings.TrimPrefix(update, "SET "), ",") {
 			m := setClause.FindStringSubmatch(clause)
 			if m == nil {
-				return fmt.Errorf("unsupported update %q", update)
+				return nil, fmt.Errorf("unsupported update %q", update)
 			}
 			after[resolve(m[1], names)] = values[m[2]]
 		}
-		t.put(after)
+		return after, nil
 	}
-	t.writeUnits += factor * float64(max(1, (max(size(before), size(after))+writeUnitSize-1)/writeUnitSize))
-	return nil
+	return before, nil
+}
+
+func (t *Table) store(w write, after map[string]any) {
+	switch w.op {
+	case "Put", "Update":
+		t.put(after)
+	case "Delete":
+		t.remove(w.target())
+	}
+}
+
+// countWrite counts a write by the larger of the item before and after it, as
+// many times over as factor: a transaction uses double. DynamoDB charges the
+// same for a write whose condition is not met, and for every write of a
+// transaction that is cancelled:
+// https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html
+// https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+func (t *Table) countWrite(w write, after map[string]any, factor float64) {
+	larger := max(size(t.get(w.target())), size(after))
+	t.writeUnits += factor * float64(max(1, (larger+writeUnitSize-1)/writeUnitSize))
 }
 
 // partitionKey is the value a key condition gives to the attribute key.

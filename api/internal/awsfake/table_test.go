@@ -136,3 +136,42 @@ func TestTableRefusesWhatItIgnores(t *testing.T) {
 		}
 	}
 }
+
+// TestTableCountsFailedWrites holds the units to those DynamoDB charges for a
+// write that its condition stops.
+func TestTableCountsFailedWrites(t *testing.T) {
+	task := map[string]any{"PK": s("b1"), "SK": s("TASK#1")} // 5 units
+	missing := map[string]any{"PK": s("b1"), "SK": s("none")}
+	const mustNotExist, mustExist = "attribute_not_exists(PK)", "attribute_exists(PK)"
+	for _, tc := range []struct {
+		name  string
+		op    string
+		body  map[string]any
+		units float64
+	}{
+		{"put over a larger item", "PutItem", map[string]any{"Item": task, "ConditionExpression": mustNotExist}, 5},
+		{"update of nothing", "UpdateItem", map[string]any{
+			"Key": missing, "ConditionExpression": mustExist, "UpdateExpression": "SET Description = :d",
+			"ExpressionAttributeValues": map[string]any{":d": s(strings.Repeat("d", 1500))},
+		}, 2},
+		{"delete of nothing", "DeleteItem", map[string]any{"Key": missing, "ConditionExpression": mustExist}, 1},
+		{"transaction", "TransactWriteItems", map[string]any{"TransactItems": []any{
+			map[string]any{"Delete": map[string]any{"Key": task}},
+			map[string]any{"ConditionCheck": map[string]any{"Key": missing, "ConditionExpression": mustExist}},
+		}}, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			table := newTestTable()
+			before := table.Items()
+			if status, _ := table.Respond(tc.op, tc.body); status != 400 {
+				t.Errorf("answered %d", status)
+			}
+			if _, write := table.Units(); write != tc.units {
+				t.Errorf("used %v write units, want %v", write, tc.units)
+			}
+			if !reflect.DeepEqual(table.Items(), before) {
+				t.Error("changed the table")
+			}
+		})
+	}
+}

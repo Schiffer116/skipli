@@ -26,6 +26,7 @@ type Settings struct {
 	Vocabulary         int
 	EscapedShare       float64
 	RequestShares      map[string]int
+	DatabaseDelays     []Choice[float64]
 	Sockets            int
 }
 
