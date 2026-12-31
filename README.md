@@ -20,7 +20,7 @@ see each other's changes as they happen.
 | `ui/`        | Web app: React, TypeScript, Tailwind CSS, Vite             |
 | `api/`       | API and `skipli-cli`: Go                                   |
 | `infra/`     | AWS infrastructure: Terraform                              |
-| `benchmark/` | Benchmark of the API on a server: scripts, results, report |
+| `benchmark/` | Benchmark of the API on servers: scripts, results, report  |
 | `scripts/`   | Helpers for end-to-end testing against Development         |
 
 ## Architecture
@@ -90,17 +90,57 @@ cd ui && pnpm lint && pnpm test && pnpm build
 ## Benchmark
 
 `benchmark/run_benchmark.sh` measures how many requests per second the API
-sustains on one server (terms in `GLOSSARY.md`, latest findings in
-`benchmark/capacity_report.md`). It creates a separate, temporary environment
+sustains on a number of small servers (terms in `GLOSSARY.md`, latest findings
+in `benchmark/capacity_report.md`). It creates a separate, temporary environment
 from `infra/benchmark` in the Development account, which costs money while it
-runs, and destroys it afterwards. It takes about 20 minutes, shows the plan and
+runs, and destroys it afterwards. It shows the plan and the expected cost and
 asks before it creates anything, and needs `aws`, `terraform`, `go` and `jq`:
 
 ```bash
-AWS_PROFILE=<profile> benchmark/run_benchmark.sh
+# Capacity of 1, 2 and 4 servers, to see whether it grows evenly (about 55 minutes)
+AWS_PROFILE=<profile> benchmark/run_benchmark.sh --servers 1,2,4 \
+  -var table_warm_read_units=24000
+
+# 26 servers at 10,000 requests per second for 5 minutes
+AWS_PROFILE=<profile> benchmark/run_benchmark.sh --servers 26 --spot \
+  --rate 10000 -var table_warm_read_units=40000
 ```
 
+Servers have one core (`c7g.medium`), and larger ones are refused: the Benchmark
+is about more servers, not bigger ones. The load generator sends requests to
+them in turn, without a load balancer. The other settings are in
+`infra/benchmark/variables.tf`:
+
+- `--spot` uses cheaper Spot servers, which AWS may reclaim. The run is then
+  reported as invalid. The load generator is always On-Demand.
+- The table bills per request, up to `table_maximum_read_units` and
+  `table_maximum_write_units` per second. A new table serves 12,000 reads and
+  4,000 writes per second at once, about 4,500 requests per second if they
+  spread evenly over its partitions, and fewer if not. For a higher rate from
+  the start, set `table_warm_read_units`, which is charged once. Without it, the
+  table may limit 4 servers before their processors do.
+
 If it reports `NOT DESTROYED`, run the command it prints.
+
+### Profiles
+
+In the last 20 seconds of every load step (`profile_seconds`, 0 turns it off),
+each server records processor, heap, mutex and blocking profiles and counts its
+goroutines. The files stay on the server until the load is over. The report
+lists the top functions of each step, and the files are beside it, ignored by
+git as they are large and show how the API was built. Open one, or compare two:
+
+```bash
+cd benchmark/results/<time>/profiles
+go tool pprof -http=: step-03-servers-1-rate-800/server-1-processor.pprof
+go tool pprof -http=: -diff_base step-01-servers-1-rate-200/server-1-heap.pprof \
+  step-03-servers-1-rate-800/server-1-heap.pprof
+```
+
+The heap profile counts allocations since the server started; the others cover
+only those 20 seconds. The API serves profiles only when `PROFILE_ADDRESS` is
+set, on that port instead of its own, and never on Lambda. In the Benchmark only
+the load generator can reach the port.
 
 ## CLI
 

@@ -61,6 +61,7 @@ jobs:
         run: |
           terraform init -backend=false
           terraform validate -no-color
+          terraform test -no-color
 
   api:
     runs-on: ubuntu-latest

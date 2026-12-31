@@ -32,7 +32,19 @@ chmod 755 ./*.sh
 ulimit -n 1048576
 ./record_utilization.sh results/load_generator_utilization.csv &
 
-export BASE_URL=http://${server_address}:3000
+SERVER_URLS=
+PROFILE_URLS=
+for address in ${server_addresses}; do
+  SERVER_URLS+="http://$address:3000 "
+%{ if profile_seconds > 0 ~}
+  PROFILE_URLS+="http://$address:6060 "
+%{ endif ~}
+done
+export SERVER_URLS PROFILE_URLS
+export SERVER_COUNTS="${server_counts}"
+export REQUEST_RATE=${request_rate}
+export HOLD_SECONDS=${hold_seconds}
+export PROFILE_SECONDS=${profile_seconds}
 export USER_COUNT=${user_count}
 USER_PASSWORD=$(aws ssm get-parameter --name "${password_parameter}" --with-decryption \
   --query Parameter.Value --output text)

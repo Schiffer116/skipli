@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-lambda-go/lambda"
 
 	"github.com/Schiffer116/skipli/api/internal/config"
+	"github.com/Schiffer116/skipli/api/internal/profiling"
 	"github.com/Schiffer116/skipli/api/internal/realtime"
 	"github.com/Schiffer116/skipli/api/internal/server"
 )
@@ -30,9 +31,9 @@ func main() {
 	}
 
 	reduceCollections()
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/ws", rt.ServeLocal(socketLimits()))
-	mux.Handle("/", router)
+	if address := profiling.Address(os.Getenv); address != "" {
+		go func() { log.Fatal(profiling.Serve(address, os.Getenv("PROFILE_DIRECTORY"))) }()
+	}
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -40,7 +41,15 @@ func main() {
 	}
 
 	fmt.Println("Server is running on port", port)
-	log.Fatal(http.ListenAndServe(":"+port, mux))
+	log.Fatal(http.ListenAndServe(":"+port, serverHandler(router, rt.ServeLocal(socketLimits()))))
+}
+
+// serverHandler is all that a server's API port serves.
+func serverHandler(router http.Handler, socket http.HandlerFunc) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/ws", socket)
+	mux.Handle("/", router)
+	return mux
 }
 
 // A server holds only a few megabytes between requests but allocates hundreds
