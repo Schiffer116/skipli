@@ -102,3 +102,31 @@ func (s *server) peakMemory() (int64, error) {
 	}
 	return strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
 }
+
+// coreTime is how long a processor core has been busy since the machine
+// started, for any program.
+func coreTime(core int) (time.Duration, error) {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(raw)) {
+		fields := strings.Fields(line)
+		if fields[0] != fmt.Sprintf("cpu%d", core) {
+			continue
+		}
+		var busy time.Duration
+		for i, field := range fields[1:9] {
+			if i == 3 || i == 4 { // idle, and idle while waiting for a disk
+				continue
+			}
+			hundredths, err := strconv.Atoi(field)
+			if err != nil {
+				return 0, err
+			}
+			busy += time.Duration(hundredths) * 10 * time.Millisecond
+		}
+		return busy, nil
+	}
+	return 0, fmt.Errorf("there is no processor core %d", core)
+}

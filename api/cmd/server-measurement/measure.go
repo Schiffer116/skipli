@@ -17,6 +17,11 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/workload"
 )
 
+const (
+	attempts    = 3  // at one measurement
+	disturbance = 10 // percent of the core used by other programs that spoils one
+)
+
 // measurement is one line of results.
 type measurement []metric
 
@@ -32,6 +37,32 @@ func (m measurement) String() string {
 		fmt.Fprintf(&line, " "+metric.format+" %s", metric.value, metric.unit)
 	}
 	return line.String()
+}
+
+// othersUnit is the share of the core that went to other programs.
+const othersUnit = "others-%"
+
+func (m measurement) others() float64 {
+	return m[slices.IndexFunc(m, func(metric metric) bool { return metric.unit == othersUnit })].value
+}
+
+// measureUndisturbed repeats a measurement during which other programs used
+// the core, and returns the least disturbed one.
+func measureUndisturbed(o options, aws *standIn, s *subject) (best measurement, answers []string, err error) {
+	for range attempts {
+		result, answered, err := measure(o, aws, s.binary, s.workload)
+		if err != nil {
+			return nil, nil, err
+		}
+		if best == nil || result.others() < best.others() {
+			best, answers = result, answered
+		}
+		if result.others() <= disturbance {
+			break
+		}
+		fmt.Printf("%-18s%s (disturbed)\n", s.name, result)
+	}
+	return best, answers, nil
 }
 
 // measure runs one build under load and returns its result, with its answers
@@ -60,15 +91,17 @@ func measure(o options, aws *standIn, binary string, w *workload.Workload) (resu
 	}
 
 	used, err := api.processorTime()
+	busy, errBusy := coreTime(o.core)
 	readUnits, writeUnits := aws.table.Load().Units()
 	received := sockets.received.Load()
 	begun := time.Now()
 	times, errLoad := send(o, api.address, aws.tokens, o.requests, func(n int) workload.Request { return w.Nth(o.warmUp + n) })
 	elapsed := time.Since(begun)
 	usedAfter, errAfter := api.processorTime()
+	busyAfter, errBusyAfter := coreTime(o.core)
 	readAfter, writeAfter := aws.table.Load().Units()
 	memory, errMemory := api.peakMemory()
-	if err := errors.Join(err, errLoad, errAfter, errMemory); err != nil {
+	if err := errors.Join(err, errBusy, errLoad, errAfter, errBusyAfter, errMemory); err != nil {
 		return nil, nil, err
 	}
 
@@ -84,6 +117,7 @@ func measure(o options, aws *standIn, binary string, w *workload.Workload) (resu
 		{"write-units/request", "%.3f", (writeAfter - writeUnits) / count},
 		{"peak-MB", "%.1f", float64(memory) / 1e6},
 		{"core-%", "%.0f", 100 * (usedAfter - used).Seconds() / elapsed.Seconds()},
+		{othersUnit, "%.0f", 100 * max(0, (busyAfter-busy)-(usedAfter-used)).Seconds() / elapsed.Seconds()},
 	}
 	if w.Sockets > 0 {
 		result = append(result, metric{"live-messages/request", "%.3f", float64(sockets.received.Load()-received) / count})

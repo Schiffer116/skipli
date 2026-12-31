@@ -126,7 +126,7 @@ func compare(o options, arguments []string) error {
 	order := slices.Clone(subjects)
 	for range o.rounds {
 		for _, s := range order {
-			result, answers, err := measure(o, aws, s.binary, s.workload)
+			result, answers, err := measureUndisturbed(o, aws, s)
 			if err != nil {
 				return fmt.Errorf("%s: %w", s.name, err)
 			}
@@ -146,7 +146,7 @@ func compare(o options, arguments []string) error {
 		slices.Reverse(order)
 	}
 	if o.assumptions {
-		printChanges(subjects)
+		fmt.Print("\n" + changes(subjects))
 	}
 	return nil
 }
@@ -161,26 +161,28 @@ func difference(got, want string) string {
 	return fmt.Sprintf("at byte %d\n%s\nnot\n%s", at, excerpt(got), excerpt(want))
 }
 
-// printChanges prints a Markdown table of each subject's medians, with their
+// changes is a Markdown table of each subject's medians, with their
 // change from the first one's.
-func printChanges(subjects []*subject) {
-	fmt.Print("\n| Setting changed |")
+func changes(subjects []*subject) string {
+	var table strings.Builder
+	fmt.Fprint(&table, "| Setting changed |")
 	for _, m := range subjects[0].measurements[0] {
-		fmt.Printf(" %s |", m.unit)
+		fmt.Fprintf(&table, " %s |", m.unit)
 	}
-	fmt.Println("\n|---" + strings.Repeat("|---", len(subjects[0].measurements[0])) + "|")
+	fmt.Fprintln(&table, "\n|---"+strings.Repeat("|---", len(subjects[0].measurements[0]))+"|")
 	for i, s := range subjects {
-		fmt.Printf("| %s |", s.name)
-		for column, m := range s.measurements[0] {
+		fmt.Fprintf(&table, "| %s |", s.name)
+		for column, m := range subjects[0].measurements[0] {
 			value, base := median(s.measurements, column), median(subjects[0].measurements, column)
-			fmt.Printf(" "+m.format, value)
+			fmt.Fprintf(&table, " "+m.format, value)
 			if i > 0 && base > 0 {
-				fmt.Printf(" (%+.0f%%)", 100*(value/base-1))
+				fmt.Fprintf(&table, " (%+.0f%%)", 100*(value/base-1))
 			}
-			fmt.Print(" |")
+			fmt.Fprint(&table, " |")
 		}
-		fmt.Println()
+		fmt.Fprintln(&table)
 	}
+	return table.String()
 }
 
 func median(measurements []measurement, column int) float64 {
