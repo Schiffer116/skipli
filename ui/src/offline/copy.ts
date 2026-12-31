@@ -186,6 +186,9 @@ async function openCurrent(userId: string, create: boolean) {
     if (databases.get(userId) !== mine) return;
     databases.delete(userId);
     db.close();
+    void deleteDB(db.name);
+    // Only a later session makes the new one.
+    create = false;
   }
 }
 
@@ -208,11 +211,16 @@ export async function deleteCopy(userId: string) {
   const name = nameFor(userId);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
+    const rename = () => {
       setOldCopy(name, userId);
       // Another tab may have renamed it already.
       if (nameFor(userId) === name) renameCopy(userId);
       resolve();
+    };
+    // In a tab that was frozen itself, the deletion may be done long since:
+    // it gets a moment to hear so.
+    timer = setTimeout(() => {
+      timer = setTimeout(rename, 100);
     }, DELETE_LIMIT);
   });
   await Promise.race([emptyAndDelete(userId, name), limit]);

@@ -94,8 +94,12 @@ async function inAnotherTab(name: string, blocking?: () => void) {
 let page: Awaited<ReturnType<typeof importApp>>;
 async function load() {
   await leavePage();
+  page = await anotherPage();
+}
+
+async function anotherPage() {
   vi.resetModules();
-  page = await importApp();
+  return importApp();
 }
 
 async function leavePage() {
@@ -377,14 +381,87 @@ describe("at the next start", () => {
   });
 });
 
-it("opens the new copy when another tab renames it meanwhile", async () => {
-  await page.openBoards();
-  await load();
-  await whileOpeningIsSlow(COPY, async () => {
-    const opening = page.openBoards();
-    setTimeout(() => page.session.renameCopy("u1"), 3_000);
-    return opening;
+// Has this tab hear nothing of the next request of this kind until it wakes,
+// as when it's frozen meanwhile. The browser carries the request out.
+function freezeDuring(method: "open" | "deleteDatabase") {
+  let wake = () => {};
+  const awake = new Promise<void>((resolve) => (wake = resolve));
+  const asked = new Promise<void>((resolve) => {
+    const request = IDBFactory.prototype[method];
+    IDBFactory.prototype[method] = function (
+      this: IDBFactory,
+      ...args: [string]
+    ) {
+      IDBFactory.prototype[method] = request;
+      const made = request.apply(this, args);
+      const listen = made.addEventListener.bind(made) as (
+        type: string,
+        listener: (event: Event) => void,
+      ) => void;
+      made.addEventListener = (
+        type: string,
+        listener: (event: Event) => void,
+      ) =>
+        listen(type, (event) => {
+          if (type === "success") void awake.then(() => listener(event));
+          else listener(event);
+        });
+      setImmediate(() => setImmediate(resolve));
+      return made;
+    };
   });
-  expect(await databases()).toContain(`${COPY}-1`);
-  expect(await page.copy.loadMe("u1")).toEqual(u1);
+  return { asked, wake };
+}
+
+describe("a tab frozen while opening the copy, as another one signs out", () => {
+  // The other tab, and what the frozen one ends up doing.
+  async function frozenWhileOpening() {
+    await page.openBoards();
+    const frozen = freezeDuring("open");
+    const other = page;
+    page = await anotherPage();
+    const opening = page.openBoards().catch((error: unknown) => error);
+    await frozen.asked;
+    page = other;
+    await passingLimits(page.signOut);
+    return { opening, wake: frozen.wake };
+  }
+
+  it("leaves the next session's copy and its unsent changes", async () => {
+    const { opening, wake } = await frozenWhileOpening();
+    await page.openBoards();
+    goOffline(true);
+    expect(await rename("Offline")).toBe("waiting");
+    const session = page.session.sessionSignal();
+
+    wake();
+
+    const answer = (await opening) as Response;
+    expect(answer.headers.get("Location")).toBe("/login");
+    expect(session.aborted).toBe(false);
+    expect(page.session.activeUser()).toBe("u1");
+    expect(await page.copy.loadPending("u1")).toHaveLength(1);
+  });
+
+  it("makes no copy when nobody signed in again", async () => {
+    const { opening, wake } = await frozenWhileOpening();
+    wake();
+    const answer = (await opening) as Response;
+    expect(answer.headers.get("Location")).toBe("/login");
+    await vi.waitFor(async () => expect(await databases()).toEqual([]));
+  });
+});
+
+it("a tab frozen while deleting the copy doesn't rename the next one", async () => {
+  await page.openBoards();
+  const frozen = freezeDuring("deleteDatabase");
+  const signedOut = page.signOut();
+  await frozen.asked;
+  // Meanwhile someone signs in in another tab. This one's timer is overdue
+  // when it wakes, and runs first.
+  await vi.advanceTimersByTimeAsync(3_000);
+  frozen.wake();
+  await signedOut;
+  expect(page.session.copyNumber("u1")).toBe(0);
+  expect(inStorage("skipli:oldCopy:")).toEqual([]);
 });

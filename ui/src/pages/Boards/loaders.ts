@@ -33,6 +33,7 @@ import {
 } from "@/offline/copy";
 import {
   activeUser,
+  copyNumber,
   guestState,
   isGuest,
   sessionSignal,
@@ -184,8 +185,11 @@ async function meFromServer(): Promise<Me> {
   // deletes the copy, so one made too late to be deleted is noticed.
   if (signOuts() !== before) throw redirect("/login");
   setActiveUser(me.id);
+  const number = copyNumber(me.id);
   await createCopy(me.id);
   if (signOuts() !== before) {
+    // A copy named since then belongs to a later session.
+    if (copyNumber(me.id) !== number) throw redirect("/login");
     if (activeUser() === me.id) setActiveUser(null);
     await deleteCopy(me.id);
     throw redirect("/login");
