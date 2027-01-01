@@ -48,6 +48,36 @@ describe("Edit board", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("leaves alone what a teammate changed while it was open", async () => {
+    const user = userEvent.setup();
+    make.mockClear();
+    const dialog = (name: string) => (
+      <EditBoardDialog
+        id="b1"
+        name={name}
+        description=""
+        onSaved={onSaved}
+        onDeleted={onDeleted}
+      />
+    );
+    const { rerender } = render(dialog("Home"));
+    await user.click(screen.getByRole("button", { name: "Edit board" }));
+    await user.type(screen.getByLabelText("Description"), "Chores");
+    rerender(dialog("Renamed elsewhere"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(make).toHaveBeenCalledExactlyOnceWith({
+      type: "updateBoard",
+      boardId: "b1",
+      description: "Chores",
+    });
+
+    // Opened again, it starts from what the board has now.
+    await user.click(screen.getByRole("button", { name: "Edit board" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Renamed elsewhere",
+    );
+  });
+
   it("keeps Enter as a line break and saves the lines on Ctrl+Enter", async () => {
     const user = await open();
     const description = screen.getByLabelText("Description");

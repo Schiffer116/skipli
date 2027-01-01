@@ -323,7 +323,8 @@ export async function saveBoard(
   await db?.put("boards", { ...board, savedAt: Date.now() });
 }
 
-// Updates part of a saved board, if this device has it.
+// Updates part of a saved board, if this device has it, and of the list, which
+// has its name and description too.
 export async function updateBoard(
   userId: string,
   boardId: string,
@@ -331,9 +332,19 @@ export async function updateBoard(
 ) {
   const db = await opened(userId);
   if (!db) return;
-  const tx = db.transaction("boards", "readwrite");
-  const board = await tx.store.get(boardId);
-  if (board) await tx.store.put({ ...board, ...update, savedAt: Date.now() });
+  const tx = db.transaction(["meta", "boards"], "readwrite");
+  const boards = tx.objectStore("boards");
+  const board = await boards.get(boardId);
+  if (board) await boards.put({ ...board, ...update, savedAt: Date.now() });
+  const { name, description } = update;
+  if (name !== undefined || description !== undefined) {
+    const meta = tx.objectStore("meta");
+    const list = (await meta.get("list")) as SavedList | undefined;
+    const change = { type: "updateBoard", boardId, name, description } as const;
+    if (list) {
+      await meta.put({ ...list, ...applyToList(list, change, userId) }, "list");
+    }
+  }
   await tx.done;
 }
 

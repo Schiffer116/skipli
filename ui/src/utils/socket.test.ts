@@ -163,7 +163,9 @@ describe("a board's socket", () => {
       type: "board",
       board: { name: "Plans", description: "Q4" },
     });
-    expect(updated).toHaveBeenCalledOnce();
+    expect(updated.mock.calls).toEqual([
+      ["b1", { name: "Plans", description: "Q4" }],
+    ]);
     last().reply({ type: "deleted" });
     expect(deleted).toHaveBeenCalledWith("b1", "alice");
   });
@@ -740,6 +742,17 @@ describe("a socket opened ahead of its board", () => {
     last().reply({ type: "change", id: "theirs", change: createTask });
 
     expect(socket.takeEarly("b1")).toEqual([createTask]);
+    expect(socket.takeEarly("b1")).toBeNull();
+  });
+
+  it.each([
+    { type: "board", board: { name: "Renamed" } },
+    { type: "memberRemoved", member: "bob" },
+  ])("lets the board load again after a $type it missed", (message) => {
+    leaves.push(socket.joinEarly("b1", "alice"));
+    last().accept();
+    last().reply(message);
+    last().reply({ type: "change", change: createTask });
     expect(socket.takeEarly("b1")).toBeNull();
   });
 
