@@ -21,6 +21,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
 	"github.com/Schiffer116/skipli/api/internal/clientid"
+	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/profile"
 )
 
@@ -35,12 +36,13 @@ type Handler struct {
 	canReceiveMail func(context.Context, string) bool
 	broadcaster    broadcast.Broadcaster
 	decoder        Decoder
+	invitations    *invitation.Mailer
 }
 
 // NewHandler builds the board routes. canReceiveMail vets invite addresses
 // before a user is created for them; production passes auth.CanReceiveMail.
-func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, users *auth.Directory, profiles *profile.Store, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, decoder Decoder) *Handler {
-	return &Handler{db: db, table: table, tokens: tokens, users: users, profiles: profiles, canReceiveMail: canReceiveMail, broadcaster: broadcaster, decoder: decoder}
+func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, users *auth.Directory, profiles *profile.Store, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, decoder Decoder, invitations *invitation.Mailer) *Handler {
+	return &Handler{db: db, table: table, tokens: tokens, users: users, profiles: profiles, canReceiveMail: canReceiveMail, broadcaster: broadcaster, decoder: decoder, invitations: invitations}
 }
 
 func (h *Handler) RegisterRoutes(router *http.ServeMux) {
@@ -111,7 +113,6 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "missing user in context", http.StatusInternalServerError)
 		return
 	}
-	log.Println("owner's email:", user.Email)
 
 	var r CreateRequest
 	if err := json.NewDecoder(req.Body).Decode(&r); err != nil {
@@ -119,8 +120,6 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer req.Body.Close()
-
-	log.Printf("got: %+v", r)
 
 	id, err := clientid.Pick(r.ID)
 	if err != nil {
@@ -500,9 +499,21 @@ type InviteRequest struct {
 	Email string `json:"email"`
 }
 
+// InviteResponse says whether the person invited was mailed. They are a member
+// either way.
+type InviteResponse struct {
+	EmailSent bool `json:"emailSent"`
+}
+
+// invite makes someone a member, then mails them unless they were one already.
 func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 	id := req.PathValue("id")
+	user, ok := auth.UserFromContext(ctx)
+	if !ok {
+		http.Error(w, "missing user in context", http.StatusInternalServerError)
+		return
+	}
 
 	var r InviteRequest
 	if err := json.NewDecoder(req.Body).Decode(&r); err != nil {
@@ -521,6 +532,8 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Cognito is as far away, so this is done by the time it has answered.
+	h.invitations.Connect(ctx)
 	invitee, err := h.users.Ensure(ctx, inviteeEmail)
 	if err != nil {
 		log.Printf("failed to look up invitee: %v", err)
@@ -546,7 +559,9 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	sent := err == nil && h.invitations.Send(ctx, user, id, invitee.Email)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(InviteResponse{EmailSent: sent})
 }
 
 func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {

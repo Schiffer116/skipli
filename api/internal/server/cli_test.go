@@ -176,7 +176,7 @@ func newCLIHarness(t *testing.T) *cliHarness {
 	tokens := auth.NewTokenVerifierWithKeyfunc(func(*jwt.Token) (any, error) { return &h.key.PublicKey, nil }, testIssuer, testClientID)
 	broadcasts := &recordedBroadcasts{}
 	router := newRouter(h.fake.DynamoDB(), h.fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli",
-		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder)
+		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/changes") {
 			data, _ := io.ReadAll(r.Body)
