@@ -93,15 +93,43 @@ func boardKey(boardID string) string     { return "CONNS#" + boardID }
 func connKey(connectionID string) string { return "CONN#" + connectionID }
 
 // Handle serves the board WebSocket API Gateway: members connect, and the
-// app pings to keep an idle connection open. Nothing else is accepted.
+// app pings to keep an idle connection open and to learn whether it still
+// works. Nothing else is accepted.
 func (h *Handler) Handle(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
 	switch req.RequestContext.RouteKey {
 	case "$connect":
 		return status(h.connect(ctx, req)), nil
 	case "$disconnect":
 		h.disconnect(ctx, req.RequestContext.ConnectionID)
+	case "$default":
+		if isPing([]byte(req.Body)) {
+			h.answerPing(ctx, req.RequestContext.ConnectionID)
+		}
 	}
 	return status(http.StatusOK), nil
+}
+
+func isPing(data []byte) bool {
+	var message struct{ Action string }
+	return json.Unmarshal(data, &message) == nil && message.Action == "ping"
+}
+
+var pong = []byte(`{"type":"` + broadcast.Pong + `"}`)
+
+// answerPing posts the answer as broadcasts are, as what this Lambda returns for
+// a message does not reach the app.
+func (h *Handler) answerPing(ctx context.Context, connectionID string) {
+	if h.gateway == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
+	defer cancel()
+	if _, err := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{
+		ConnectionId: aws.String(connectionID),
+		Data:         pong,
+	}); err != nil {
+		log.Printf("failed to answer a ping of %s: %v", connectionID, err)
+	}
 }
 
 func status(code int) events.APIGatewayProxyResponse {

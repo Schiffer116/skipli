@@ -31,14 +31,34 @@ func (f *fixture) dial(t *testing.T, url string) *websocket.Conn {
 	return conn
 }
 
-// read is the next message that isn't about Presence.
+// read is the next message that isn't about Presence or the answer to a ping.
 func read(t *testing.T, conn *websocket.Conn) (map[string]any, error) {
 	t.Helper()
 	for {
 		message, err := readAny(t, conn)
-		if err != nil || message["type"] != "presence" {
+		if err != nil || message["type"] != "presence" && message["type"] != "pong" {
 			return message, err
 		}
+	}
+}
+
+func TestLocalRelayAnswersAPingOnItsConnectionOnly(t *testing.T) {
+	f := setup(t)
+	srv := httptest.NewServer(f.handler.ServeLocal(GatewayLimits))
+	t.Cleanup(srv.Close)
+	pinging, other := f.dial(t, srv.URL), f.dial(t, srv.URL)
+	// The second one's arrival.
+	if got, err := readAny(t, pinging); err != nil || got["type"] != "presence" {
+		t.Fatalf("got %v %v, want Presence", got, err)
+	}
+
+	pinging.Write(context.Background(), websocket.MessageText, []byte(`{"action":"ping"}`))
+	if got, err := readAny(t, pinging); err != nil || got["type"] != "pong" {
+		t.Fatalf("got %v %v, want the answer to the ping", got, err)
+	}
+	f.handler.Broadcast(context.Background(), "b1", changed)
+	if got, err := readAny(t, other); err != nil || got["type"] != "change" {
+		t.Fatalf("the other connection got %v %v, want only the change", got, err)
 	}
 }
 
@@ -191,5 +211,24 @@ func TestLocalRelayForgetsABoardWhenTheLastConnectionCloses(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("holds %d boards after the last connection closed, want none", rooms())
 		}
+	}
+}
+
+// The app opens a second connection before it closes one that seems dead.
+func TestLocalRelayKeepsShowingSomeoneWhoReplacesTheirConnection(t *testing.T) {
+	f := setup(t)
+	// Only the relay's own connections, not those in the table.
+	f.handler.gateway = nil
+	srv := httptest.NewServer(f.handler.ServeLocal(GatewayLimits))
+	t.Cleanup(srv.Close)
+	seemsDead := f.dial(t, srv.URL)
+	next := f.dial(t, srv.URL)
+	seemsDead.Close(websocket.StatusNormalClosure, "")
+	message, err := readAny(t, next)
+	if err != nil || message["type"] != "presence" {
+		t.Fatalf("got %v %v, want Presence", message, err)
+	}
+	if people, _ := message["people"].([]any); len(people) != 1 {
+		t.Errorf("%d people present, want the one", len(people))
 	}
 }

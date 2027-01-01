@@ -50,6 +50,10 @@ run "public_without_link" {
   }
 
   assert {
+    condition     = length(random_password.access_key) == 0 && length(regexall("private_link_version|public_access", file("env/prod.tfvars"))) == 0
+    error_message = "Production must stay public, and the plan that its deploy uploads must hold no secret."
+  }
+  assert {
     condition     = length(random_password.access_key) + length(random_password.origin_secret) + length(aws_cloudfront_function.private_access) + length(aws_cloudfront_function.renew_access) == 0
     error_message = "A public environment must have no secret and no function for private access."
   }

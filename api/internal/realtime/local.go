@@ -104,11 +104,16 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	idle := time.AfterFunc(limits.Idle, goAway(fmt.Sprintf("closed a board socket idle for %v", limits.Idle)))
 	defer idle.Stop()
 	for {
-		// What the app sends is only a keepalive, so it's read and dropped.
-		if _, _, err := conn.Read(ctx); err != nil {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
 			return
 		}
 		idle.Reset(limits.Idle)
+		if isPing(data) {
+			answering, cancel := context.WithTimeout(ctx, broadcastTimeout)
+			conn.Write(answering, websocket.MessageText, pong)
+			cancel()
+		}
 	}
 }
 

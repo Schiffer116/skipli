@@ -11,7 +11,7 @@ const SAME_RETURN = 500;
 
 // Calls back when the connection is back, or the person is back at this tab,
 // until the returned function is called.
-function onReturn(handler: (of: "connection" | "person") => void) {
+export function onReturn(handler: (of: "connection" | "person") => void) {
   const whenOnline = () => handler("connection");
   const whenFocused = () => handler("person");
   const whenVisible = () => {

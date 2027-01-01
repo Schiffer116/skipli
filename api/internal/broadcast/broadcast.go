@@ -20,6 +20,8 @@ const (
 	PresenceChanged = "presence"
 	// MemberRemoved says that someone left the board or was removed from it.
 	MemberRemoved = "memberRemoved"
+	// Pong answers an app's ping, on its connection only.
+	Pong = "pong"
 )
 
 type Message struct {

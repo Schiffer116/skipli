@@ -59,8 +59,7 @@ opened its private link once. Anything else gets a 503, "This site is private",
 or "Something went wrong" in the installed app, which keeps its boards and
 waiting changes until the link is opened again. The link sets a cookie for 400
 days, which each load of the app renews. `infra/private_access.tf` describes how
-it works. Development has a link (`private_link_version`) but is still public;
-Production has none.
+it works. Development is private; Production is public and has no link.
 
 The link is a password shared by all devices. Terraform generates it. Read it with
 Terraform initialised for Development (see [Running locally](#running-locally))
@@ -87,6 +86,16 @@ curl -H @- https://dev.skipli.schifferarchitecture.com/api/me \
 
 To replace the link, raise `private_link_version` in `infra/env/dev.tfvars` and
 deploy. Every device then needs the new one.
+
+To make Development public again, set `public_access = true` there and deploy. If
+that takes too long, apply the same from a checkout of `dev`, with Terraform
+initialised for Development, and change the file afterwards, as the next deploy
+makes it private again:
+
+```bash
+make -C api build
+terraform -chdir=infra apply -var-file=env/dev.tfvars -var public_access=true
+```
 
 Don't make Production private as it is deployed now: the plan that
 `deploy.yaml` uploads would hold the secrets, and anyone signed in to GitHub can
@@ -252,7 +261,8 @@ aws lambda get-function-configuration --function-name SkipliAPI \
   --query Environment --output json > environment.json
 jq '.Variables.BOARD_DECODER = "sdk"' environment.json > environment_sdk.json
 aws lambda update-function-configuration --function-name SkipliAPI \
-  --environment file://environment_sdk.json
+  --environment file://environment_sdk.json \
+  --query LastUpdateStatus --output text   # without it, every variable is printed
 aws lambda wait function-updated-v2 --function-name SkipliAPI
 ```
 

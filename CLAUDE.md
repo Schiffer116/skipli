@@ -42,11 +42,23 @@ chrome-devtools-axi quirks:
 
 # The deployed Development site
 
-It has a private link, described under "Private link" in `README.md`. With
-`public_access = false` the site, its API and `skipli-cli --env dev` answer 503
-without the link's key. That is not an outage. Testing as above, with a local API
-and UI, needs no key. Never print the link or the key, or put them on a command
-line.
+It is private (see "Private link" in `README.md`): without the link's key the site,
+its API and `skipli-cli --env dev` answer 503. That is not an outage. Testing as
+above, with a local API and UI, needs no key, so prefer that.
+
+If you must use the deployed site, never print the link or the key, or put them on
+a command line, where other programs can read them. With `infra` initialised as in
+step 1:
+
+```sh
+link=$(AWS_PROFILE=iamadmin-general terraform -chdir=infra output -raw private_link)
+export SKIPLI_ACCESS_KEY=${link#*key=}   # all that skipli-cli --env dev needs
+curl -H @- https://dev.skipli.schifferarchitecture.com/api/me \
+  <<< "Cookie: __Host-private-access=$SKIPLI_ACCESS_KEY"
+chrome-devtools-axi run <<EOF             # not open, which prints the address
+await page.open("$link")
+EOF
+```
 
 # Architecture diagram
 
