@@ -132,6 +132,26 @@ resource "aws_iam_role_policy" "cognito_access" {
   policy = data.aws_iam_policy_document.cognito_access.json
 }
 
+data "aws_iam_policy_document" "email_access" {
+  statement {
+    effect    = "Allow"
+    actions   = ["ses:SendEmail"]
+    resources = [aws_sesv2_email_identity.domain.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ses:FromAddress"
+      values   = [local.email_address]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "email_access" {
+  name   = "SkipliEmailAccess"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.email_access.json
+}
+
 data "aws_iam_policy_document" "realtime_access" {
   statement {
     effect    = "Allow"
@@ -152,11 +172,42 @@ data "archive_file" "api" {
   output_path = "${path.module}/../api/bin/api.zip"
 }
 
+locals {
+  api_function_name  = "SkipliAPI"
+  api_log_group_name = "/aws/lambda/${local.api_function_name}"
+}
+
+# Lambda creates its log group at the first run if nobody else has, and then
+# keeps the logs for ever. So the group may exist before Terraform knows it, or
+# not, as in a new environment: import it only if it is there.
+data "aws_cloudwatch_log_groups" "api" {
+  log_group_name_prefix = local.api_log_group_name
+}
+
+import {
+  for_each = setintersection(data.aws_cloudwatch_log_groups.api.log_group_names, [local.api_log_group_name])
+  to       = aws_cloudwatch_log_group.api
+  id       = each.value
+}
+
+resource "aws_cloudwatch_log_group" "api" {
+  name              = local.api_log_group_name
+  retention_in_days = 30
+
+  # Undoing this, or deploying an older release, leaves the group and its logs.
+  skip_destroy = true
+
+  # An existing group keeps its tags, so that only the retention changes.
+  lifecycle {
+    ignore_changes = [tags, tags_all]
+  }
+}
+
 # One function serves both the HTTP API and the WebSocket API; it tells their
 # events apart by shape (api/cmd/skipli).
 resource "aws_lambda_function" "skipli" {
   filename      = data.archive_file.api.output_path
-  function_name = "SkipliAPI"
+  function_name = local.api_function_name
   role          = aws_iam_role.lambda.arn
 
   # Custom runtimes run the file named bootstrap, whatever the handler says.
@@ -178,10 +229,16 @@ resource "aws_lambda_function" "skipli" {
       USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.skipli.id
       TABLE_NAME          = aws_dynamodb_table.skipli.name
       BOARD_DECODER       = var.board_decoder
+      # Invitation emails: whom they are from, and the app they link to.
+      EMAIL_FROM = local.email_sender
+      APP_URL    = "https://${var.ui_domain}"
       # Where the HTTP handlers push what they save to a board's WebSockets.
       REALTIME_ENDPOINT = replace(aws_apigatewayv2_stage.realtime.invoke_url, "wss://", "https://")
     }, var.public_access ? {} : { ORIGIN_SECRET = random_password.origin_secret[0].result })
   }
+
+  # In a new environment, or the first run could create the group first.
+  depends_on = [aws_cloudwatch_log_group.api]
 }
 
 # The HTTP API is declared piece by piece rather than through quick create

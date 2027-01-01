@@ -138,6 +138,8 @@ it("removes someone just invited, who is listed by address, by their id", async 
   await user.click(screen.getByRole("button", { name: "Remove" }));
   expect(removals()).toEqual([["/api/boards/b1/members/u2", "u1"]]);
   expect(people()).toEqual(["Ann (you)"]);
+  // Nor does it go on saying that they have access.
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 it("leaves for the boards page once confirmed", async () => {
@@ -175,9 +177,9 @@ it.each([
   me = person;
   offline = true;
   await openDialog();
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
-  ).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(
+    true,
+  );
   expect(screen.getByText(hint)).toBeTruthy();
 });
 

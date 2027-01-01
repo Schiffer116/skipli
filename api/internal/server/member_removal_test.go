@@ -62,7 +62,7 @@ func newRemovalFixture(t *testing.T) *removalFixture {
 	})
 	tokens := auth.NewTokenVerifierWithKeyfunc(func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, testIssuer, testClientID)
 	canReceiveMail := func(context.Context, string) bool { return true }
-	f.router = newRouter(fake.DynamoDB(), fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, f.broadcasts, f.broadcasts, testDecoder)
+	f.router = newRouter(fake.DynamoDB(), fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, f.broadcasts, f.broadcasts, testDecoder, nil)
 	return f
 }
 
@@ -236,21 +236,53 @@ func TestRemovalChecksTheOwnerInTheWriteItself(t *testing.T) {
 	}
 }
 
-func TestRemovalThatCannotDisconnectFailsAndCanBeRepeated(t *testing.T) {
-	f := newRemovalFixture(t)
-	f.broadcasts.disconnectFails = true
-	if got := f.remove("u-owner", "u-member"); got != 500 {
-		t.Errorf("got %d, want 500", got)
+// removeWithin removes as on a Lambda that has this much of its time left, and
+// fails the test if the answer comes too late.
+func (f *removalFixture) removeWithin(left time.Duration, user, member string) int {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.t.Context(), left)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "DELETE", "/api/boards/b1/members/"+member, nil)
+	req.AddCookie(&http.Cookie{Name: "id_token", Value: signToken(f.t, f.key, user)})
+	rec := httptest.NewRecorder()
+	f.router.ServeHTTP(rec, req)
+	if ctx.Err() != nil {
+		f.t.Errorf("no answer within %v", left)
 	}
-	// The repetition finds no membership, so the board is told now.
-	if got, want := f.broadcasts.take(), []string{"b1 disconnect u-member", "b1 memberRemoved"}; !slices.Equal(got, want) {
+	return rec.Code
+}
+
+// The owner no longer sees the person, and so can't repeat the removal.
+func TestRemovalTriesAgainToDisconnect(t *testing.T) {
+	f := newRemovalFixture(t)
+	f.broadcasts.disconnectFailures = 2
+	if got := f.removeWithin(3*time.Second, "u-owner", "u-member"); got != 204 {
+		t.Errorf("got %d, want 204", got)
+	}
+	disconnect := "b1 disconnect u-member"
+	if got, want := f.broadcasts.take(), []string{disconnect, disconnect, disconnect, "b1 memberRemoved"}; !slices.Equal(got, want) {
 		t.Errorf("told %v, want %v", got, want)
 	}
-	f.broadcasts.disconnectFails = false
-	if got := f.remove("u-owner", "u-member"); got != 204 {
-		t.Errorf("repeated, got %d, want 204", got)
-	}
-	if got, want := f.broadcasts.take(), []string{"b1 disconnect u-member"}; !slices.Equal(got, want) {
-		t.Errorf("repeated, told %v, want %v", got, want)
+}
+
+func TestRemovalThatCannotDisconnectFailsInTimeAndCanBeRepeated(t *testing.T) {
+	for _, left := range []time.Duration{750 * time.Millisecond, 400 * time.Millisecond} {
+		f := newRemovalFixture(t)
+		f.broadcasts.disconnectFailures = 1000
+		if got := f.removeWithin(left, "u-owner", "u-member"); got != 500 {
+			t.Errorf("with %v left, got %d, want 500", left, got)
+		}
+		// The repetition finds no membership, so the board is told now.
+		got := f.broadcasts.take()
+		if tries := len(got) - 1; tries < 1 || got[tries] != "b1 memberRemoved" || slices.Contains(got[:tries], "b1 memberRemoved") {
+			t.Errorf("with %v left, told %v, want disconnections and then the broadcast", left, got)
+		}
+		f.broadcasts.disconnectFailures = 0
+		if got := f.remove("u-owner", "u-member"); got != 204 {
+			t.Errorf("repeated, got %d, want 204", got)
+		}
+		if got, want := f.broadcasts.take(), []string{"b1 disconnect u-member"}; !slices.Equal(got, want) {
+			t.Errorf("repeated, told %v, want %v", got, want)
+		}
 	}
 }

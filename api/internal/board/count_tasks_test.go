@@ -47,7 +47,7 @@ func TestCountTasksOfManyBoardsAtOnce(t *testing.T) {
 		}
 		return 200, map[string]any{"Items": items}
 	})
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, nil, testDecoder)
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, nil, testDecoder, nil)
 
 	boards := boardsToCount(3 * maxCountsAtOnce)
 	if err := h.countTasks(context.Background(), boards); err != nil {
@@ -70,7 +70,7 @@ func TestCountTasksStopsAtAFailure(t *testing.T) {
 	fake := awsfake.New(t, func(string, map[string]any) (int, any) {
 		return 400, map[string]any{"__type": "ValidationException", "message": "broken"}
 	})
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, nil, testDecoder)
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, nil, testDecoder, nil)
 
 	boards := boardsToCount(5 * maxCountsAtOnce)
 	if err := h.countTasks(context.Background(), boards); err == nil || !strings.Contains(err.Error(), "broken") {

@@ -9,6 +9,7 @@ import AuthShell from "@/components/AuthShell";
 import { setGuestState } from "@/offline/session";
 import { finishSignOut } from "@/offline/signOut";
 import { SOMEONE_ELSE } from "@/utils/throwIfNotOk";
+import { boardInAddress, keepBoard } from "./boardAfterSignIn";
 import { forgetMe } from "./Boards/loaders";
 import { sendCode } from "./sendCode";
 
@@ -17,7 +18,8 @@ export default function Login() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const navigate = useNavigate();
-  const someoneElse = useSearchParams()[0].has(SOMEONE_ELSE);
+  const [address] = useSearchParams();
+  const someoneElse = address.has(SOMEONE_ELSE);
 
   // Going back to the boards then opens those of whoever is signed in.
   useEffect(() => {
@@ -39,6 +41,7 @@ export default function Login() {
 
     sessionStorage.setItem("email", email);
     sessionStorage.setItem("session", result.session);
+    keepBoard(boardInAddress(address));
     navigate("/verify");
   };
 

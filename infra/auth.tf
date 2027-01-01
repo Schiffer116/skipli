@@ -1,3 +1,9 @@
+locals {
+  # Sends the sign-in emails (Cognito) and the invitation emails (the API)
+  email_address = "no-reply@${data.aws_route53_zone.hosted_zone.name}"
+  email_sender  = "${var.email_from_name} <${local.email_address}>"
+}
+
 resource "aws_sesv2_email_identity" "domain" {
   region         = "us-east-1"
   email_identity = data.aws_route53_zone.hosted_zone.name
@@ -34,7 +40,7 @@ resource "aws_cognito_user_pool" "skipli" {
   email_configuration {
     email_sending_account = "DEVELOPER"
     source_arn            = aws_sesv2_email_identity.domain.arn
-    from_email_address    = "${var.email_from_name} <no-reply@${data.aws_route53_zone.hosted_zone.name}>"
+    from_email_address    = local.email_sender
   }
 }
 

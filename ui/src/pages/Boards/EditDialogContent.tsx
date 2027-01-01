@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import {
   AlertDialog,
   AlertDialogAction,
@@ -37,8 +39,22 @@ type EditDialogContentProps = {
   onDelete: () => void;
 };
 
-// The form in the edit dialog of a board, a card or a task.
-export default function EditDialogContent({
+// The edit dialog of a board, a card or a task.
+export default function EditDialogContent(props: EditDialogContentProps) {
+  return (
+    <DialogContent
+      className="sm:max-w-[425px]"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <EditForm {...props} />
+    </DialogContent>
+  );
+}
+
+// Mounted each time the dialog opens. A teammate may change the name or the
+// description while it is open: what counts as changed here is what differs from
+// what this person was shown, or saving would undo the teammate's change.
+function EditForm({
   kind,
   name,
   description,
@@ -48,6 +64,8 @@ export default function EditDialogContent({
   onSave,
   onDelete,
 }: EditDialogContentProps) {
+  const [opened] = useState({ name, description });
+
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
@@ -59,70 +77,65 @@ export default function EditDialogContent({
     if (!entered.name) return;
 
     close();
-    const changed = changedFields({ name, description }, entered);
+    const changed = changedFields(opened, entered);
     if (Object.keys(changed).length > 0) onSave(changed);
   };
 
   return (
-    <DialogContent
-      className="sm:max-w-[425px]"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <form onSubmit={handleSubmit} autoComplete={autoComplete}>
-        <DialogHeader>
-          <DialogTitle>Edit {kind}</DialogTitle>
-        </DialogHeader>
-        <DialogDescription></DialogDescription>
+    <form onSubmit={handleSubmit} autoComplete={autoComplete}>
+      <DialogHeader>
+        <DialogTitle>Edit {kind}</DialogTitle>
+      </DialogHeader>
+      <DialogDescription></DialogDescription>
 
-        <div className="grid gap-4 mt-4">
-          <div className="grid gap-3">
-            <Label htmlFor={`${kind}-name`}>Name</Label>
-            <Input id={`${kind}-name`} name="name" defaultValue={name} />
-          </div>
-          <div className="grid gap-3">
-            <Label htmlFor={`${kind}-description`}>Description</Label>
-            <Textarea
-              id={`${kind}-description`}
-              name="description"
-              defaultValue={description}
-              onKeyDown={submitOnModEnter}
-            />
-          </div>
+      <div className="grid gap-4 mt-4">
+        <div className="grid gap-3">
+          <Label htmlFor={`${kind}-name`}>Name</Label>
+          <Input id={`${kind}-name`} name="name" defaultValue={opened.name} />
         </div>
-        <DialogFooter className="mt-4 flex-row justify-end">
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button type="button" variant="destructive" className="mr-auto">
-                Delete
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Are you absolutely sure?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  This action cannot be undone. This will permanently delete{" "}
-                  {deleted}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction asChild>
-                  <DialogClose onClick={onDelete}>Delete</DialogClose>
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-
-          <DialogClose asChild>
-            <Button type="button" variant="outline">
-              Cancel
+        <div className="grid gap-3">
+          <Label htmlFor={`${kind}-description`}>Description</Label>
+          <Textarea
+            id={`${kind}-description`}
+            name="description"
+            defaultValue={opened.description}
+            onKeyDown={submitOnModEnter}
+          />
+        </div>
+      </div>
+      <DialogFooter className="mt-4 flex-row justify-end">
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button type="button" variant="destructive" className="mr-auto">
+              Delete
             </Button>
-          </DialogClose>
-          {/* Not a DialogClose: closing unmounts the form before the
-              browser submits it, and the edit is lost. */}
-          <Button type="submit">Save</Button>
-        </DialogFooter>
-      </form>
-    </DialogContent>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Are you absolutely sure?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This action cannot be undone. This will permanently delete{" "}
+                {deleted}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction asChild>
+                <DialogClose onClick={onDelete}>Delete</DialogClose>
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <DialogClose asChild>
+          <Button type="button" variant="outline">
+            Cancel
+          </Button>
+        </DialogClose>
+        {/* Not a DialogClose: closing unmounts the form before the
+            browser submits it, and the edit is lost. */}
+        <Button type="submit">Save</Button>
+      </DialogFooter>
+    </form>
   );
 }

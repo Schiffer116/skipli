@@ -130,7 +130,7 @@ func newWorkloadAPI(tb testing.TB) workloadAPI {
 			return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret", SessionToken: strings.Repeat("t", 800)}, nil
 		}),
 	})
-	router := newRouter(db, nil, verifier, workload.PoolID, workload.ClientID, "Skipli", nil, noBroadcast{}, noBroadcast{}, testDecoder)
+	router := newRouter(db, nil, verifier, workload.PoolID, workload.ClientID, "Skipli", nil, noBroadcast{}, noBroadcast{}, testDecoder, nil)
 	return workloadAPI{router, table, token, requests}
 }
 

@@ -119,8 +119,8 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type recordedBroadcasts struct {
 	mu   sync.Mutex
 	sent []string
-	// disconnectFails makes Disconnect fail.
-	disconnectFails bool
+	// disconnectFailures is how often Disconnect fails from now on.
+	disconnectFailures int
 }
 
 func (r *recordedBroadcasts) Broadcast(_ context.Context, boardID string, m broadcast.Message) {
@@ -133,7 +133,8 @@ func (r *recordedBroadcasts) Disconnect(_ context.Context, boardID, userID strin
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sent = append(r.sent, boardID+" disconnect "+userID)
-	if r.disconnectFails {
+	if r.disconnectFailures > 0 {
+		r.disconnectFailures--
 		return errors.New("unreachable")
 	}
 	return nil
@@ -213,7 +214,7 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 
 	canReceiveMail := func(context.Context, string) bool { return true }
 	broadcasts := &recordedBroadcasts{}
-	router := newRouter(db, idp, tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, broadcasts, broadcasts, testDecoder)
+	router := newRouter(db, idp, tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, broadcasts, broadcasts, testDecoder, nil)
 
 	// {board} is replaced with the board under test; routes without it
 	// aren't scoped to a board and only need a signed-in caller.
@@ -232,7 +233,7 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 		{"GET", "/api/boards/{board}/presence", "", 200, 403},
 		{"PUT", "/api/boards/{board}", `{"name":"Renamed","description":""}`, 204, 403},
 		{"PUT", "/api/boards/{board}/favorite", `{"favorite":true}`, 204, 403},
-		{"POST", "/api/boards/{board}/invite", `{"email":"invitee@example.com"}`, 204, 403},
+		{"POST", "/api/boards/{board}/invite", `{"email":"invitee@example.com"}`, 200, 403},
 		{"DELETE", "/api/boards/{board}", "", 204, 403},
 		{"DELETE", "/api/boards/{board}/members/u-other", "", 204, 403},
 	}

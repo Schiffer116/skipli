@@ -14,9 +14,11 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/board"
+	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
@@ -34,6 +36,9 @@ type Config struct {
 	BoardDecoder board.Decoder
 	// Started is what the log says of this part of the start.
 	Started []slog.Attr
+	// InvitationMailer is nil where EMAIL_FROM and APP_URL aren't both set, as
+	// on a Server Deployment: invitations then work without a mail.
+	InvitationMailer *invitation.Mailer
 }
 
 // Load ends the program if a setting is missing or wrong.
@@ -74,16 +79,21 @@ func Load() Config {
 		slog.Float64("signing_keys_ms", requestlog.Milliseconds(time.Since(configured))),
 	}
 
+	db := dynamodb.NewFromConfig(cfg)
+	// The sender's identity is in the user pool's region, which mails from it too.
+	ses := sesv2.NewFromConfig(cfg, func(o *sesv2.Options) { o.Region = poolRegion })
+
 	return Config{
-		AWS:          cfg,
-		DB:           dynamodb.NewFromConfig(cfg),
-		Table:        table,
-		PoolID:       poolID,
-		ClientID:     clientID,
-		PoolRegion:   poolRegion,
-		Tokens:       tokens,
-		BoardDecoder: decoder,
-		Started:      started,
+		AWS:              cfg,
+		DB:               db,
+		Table:            table,
+		PoolID:           poolID,
+		ClientID:         clientID,
+		PoolRegion:       poolRegion,
+		Tokens:           tokens,
+		BoardDecoder:     decoder,
+		InvitationMailer: invitation.NewMailer(ses, db, table, os.Getenv("EMAIL_FROM"), os.Getenv("APP_URL")),
+		Started:          started,
 	}
 }
 

@@ -1,4 +1,4 @@
-import type { BoardChange } from "@/offline/changes";
+import { isBoardChange, type BoardChange } from "@/offline/changes";
 import { loadPending, updateBoard } from "@/offline/copy";
 import { GUEST } from "@/offline/guest";
 import { onDropped, pending } from "@/offline/pending";
@@ -29,13 +29,14 @@ const REFETCHES = 3;
 // Pending change), which broadcasts it to teammates once it accepts it.
 // Teammates' changes come in over the board's socket, and the whole board
 // is fetched again with reload whenever that socket opens, to catch up on
-// anything saved while it wasn't, or when one of this person's changes to
+// anything saved while it wasn't, when a teammate renames it, or when one of this person's changes to
 // it was dropped. What's on screen is kept in the Offline copy too.
 export function openBoard(
   userId: string,
   boardId: string,
   loaded: CardType[],
-  reload: () => Promise<CardType[]>,
+  // The signal aborts once another reload has begun: this one is out of date.
+  reload: (signal: AbortSignal) => Promise<CardType[]>,
   // When loaded was read from the server (performance.now()), if it was.
   fetchedAt?: number,
 ): OpenBoard {
@@ -84,15 +85,20 @@ export function openBoard(
   // has loaded, the board lacks what was missed but looks live, so a failure
   // is tried again.
   let catchUps = 0;
+  let superseded = new AbortController();
   const catchUp = async () => {
     const number = ++catchUps;
+    superseded.abort();
+    superseded = new AbortController();
+    const { signal } = superseded;
     retry.began();
     for (let attempt = 0; attempt < REFETCHES && live; attempt++) {
       await pending().settled();
+      if (signal.aborted) return;
       const before = shown;
       let fresh: CardType[];
       try {
-        fresh = await reload();
+        fresh = await reload(signal);
       } catch (error) {
         // A later one is under way, or the board was closed.
         if (!live || number !== catchUps) return;
@@ -105,15 +111,14 @@ export function openBoard(
         }
         return;
       }
-      const waiting = (await loadPending(userId)).filter(
-        ({ change }) => "boardId" in change && change.boardId === boardId,
-      );
+      // Only those to its cards: a rename of the board can wait too.
+      const waiting = (await loadPending(userId))
+        .map(({ change }) => change)
+        .filter(isBoardChange)
+        .filter((change) => change.boardId === boardId);
       if (held) await new Promise<void>((resolve) => (letGo = resolve));
       if (!live || shown !== before) continue;
-      const next = waiting.reduce(
-        (cards, { change }) => apply(cards, change as BoardChange),
-        fresh,
-      );
+      const next = waiting.reduce(apply, fresh);
       // Most often the board on screen was already up to date.
       if (JSON.stringify(next) !== JSON.stringify(cards)) set(next);
       if (number === catchUps) {
@@ -167,6 +172,11 @@ export function openBoard(
       const stopCatchingUp = socket.onOpen((opened) => {
         if (opened === boardId) void catchUp();
       });
+      // What changed shows already (useFreshBoard). Loading the board settles
+      // what the name is when that crossed a load, or another rename.
+      const stopUpdated = socket.onUpdated((updated) => {
+        if (updated === boardId) void catchUp();
+      });
       const stopDropped = onDropped((change) => {
         if ("boardId" in change && change.boardId === boardId) void catchUp();
       });
@@ -187,6 +197,7 @@ export function openBoard(
         retry.settled();
         letGo?.();
         stopDropped();
+        stopUpdated();
         stopCatchingUp();
         stopReceiving();
         leave();

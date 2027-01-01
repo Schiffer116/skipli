@@ -298,12 +298,21 @@ export async function saveList(userId: string, list: BoardList) {
   await tx.done;
 }
 
+// An earlier version could save a board without its cards, when the board
+// loaded while a rename or favorite of it waited. That counts as no copy, so
+// the board comes from the server again, which saves it whole.
+const isWhole = (board: SavedBoard | undefined): board is SavedBoard =>
+  Array.isArray(board?.cards);
+
 export async function loadBoard(userId: string, boardId: string) {
-  return (await opened(userId))?.get("boards", boardId);
+  const board = await (await opened(userId))?.get("boards", boardId);
+  return isWhole(board) ? board : undefined;
 }
 
 export async function loadBoards(userId: string) {
-  return (await (await opened(userId))?.getAll("boards")) ?? [];
+  return ((await (await opened(userId))?.getAll("boards")) ?? []).filter(
+    isWhole,
+  );
 }
 
 export async function saveBoard(
@@ -314,7 +323,8 @@ export async function saveBoard(
   await db?.put("boards", { ...board, savedAt: Date.now() });
 }
 
-// Updates part of a saved board, if this device has it.
+// Updates part of a saved board, if this device has it, and of the list, which
+// has its name and description too.
 export async function updateBoard(
   userId: string,
   boardId: string,
@@ -322,9 +332,19 @@ export async function updateBoard(
 ) {
   const db = await opened(userId);
   if (!db) return;
-  const tx = db.transaction("boards", "readwrite");
-  const board = await tx.store.get(boardId);
-  if (board) await tx.store.put({ ...board, ...update, savedAt: Date.now() });
+  const tx = db.transaction(["meta", "boards"], "readwrite");
+  const boards = tx.objectStore("boards");
+  const board = await boards.get(boardId);
+  if (board) await boards.put({ ...board, ...update, savedAt: Date.now() });
+  const { name, description } = update;
+  if (name !== undefined || description !== undefined) {
+    const meta = tx.objectStore("meta");
+    const list = (await meta.get("list")) as SavedList | undefined;
+    const change = { type: "updateBoard", boardId, name, description } as const;
+    if (list) {
+      await meta.put({ ...list, ...applyToList(list, change, userId) }, "list");
+    }
+  }
   await tx.done;
 }
 
@@ -391,7 +411,7 @@ async function queueIn(
     await boards.delete(change.boardId);
   } else if ("boardId" in change) {
     const board = await boards.get(change.boardId);
-    if (board) await boards.put(withChange(board, change));
+    if (isWhole(board)) await boards.put(withChange(board, change));
   }
 }
 

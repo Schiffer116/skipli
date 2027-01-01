@@ -25,12 +25,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	smithymiddleware "github.com/aws/smithy-go/middleware"
 	"github.com/coder/websocket"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
+	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/realtime"
 	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
@@ -155,7 +157,8 @@ func newLoggedAPI(t *testing.T) *loggedAPI {
 	api.sockets = realtime.NewHandler(cfg, db, "Skipli", aws4.URL, tokens)
 	api.local = realtime.NewHandler(cfg, db, "Skipli", "", tokens)
 	api.router = newRouter(db, cognitoidentityprovider.NewFromConfig(cfg), tokens, "us-east-1_test", testClientID, "Skipli",
-		func(context.Context, string) bool { return true }, api.sockets, api.sockets, testDecoder)
+		func(context.Context, string) bool { return true }, api.sockets, api.sockets, testDecoder,
+		invitation.NewMailer(sesv2.NewFromConfig(cfg), db, "Skipli", "Skipli <secret-sender@example.com>", "https://skipli.test"))
 	sign := func(id, email string) string {
 		token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 			"iss": testIssuer, "aud": testClientID, "exp": time.Now().Add(time.Hour).Unix(), "token_use": "id", "sub": id, "email": email,

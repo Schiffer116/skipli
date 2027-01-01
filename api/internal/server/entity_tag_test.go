@@ -15,6 +15,7 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
+	"github.com/Schiffer116/skipli/api/internal/invitation"
 )
 
 const boardPath = "/api/boards/b1"
@@ -22,10 +23,13 @@ const boardPath = "/api/boards/b1"
 // boardServer is the real router on an in-memory table holding board b1, so
 // that what one request writes, the next one reads.
 type boardServer struct {
+	table  *awsfake.Table
 	router http.Handler
 	fake   *awsfake.Server
 	key    *rsa.PrivateKey
 	t      *testing.T
+	// sendEmail answers for SES, which otherwise takes every mail.
+	sendEmail func() (int, any)
 }
 
 func newBoardServer(t *testing.T) *boardServer {
@@ -41,14 +45,23 @@ func newBoardServer(t *testing.T) *boardServer {
 		fields["PK"] = "b1"
 		table.Put(item(fields))
 	}
+	s := &boardServer{table: table, t: t}
 	fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
+		if op == "SendEmail" {
+			if s.sendEmail != nil {
+				return s.sendEmail()
+			}
+			return 200, map[string]any{"MessageId": "m1"}
+		}
 		if op == "AdminSetUserPassword" {
 			return 200, map[string]any{}
 		}
 		if op == "AdminCreateUser" {
+			email := body["Username"].(string)
+			name, _, _ := strings.Cut(email, "@")
 			return 200, map[string]any{"User": map[string]any{"Attributes": []any{
-				map[string]any{"Name": "sub", "Value": "u-invitee"},
-				map[string]any{"Name": "email", "Value": "invitee@example.com"},
+				map[string]any{"Name": "sub", "Value": "u-" + name},
+				map[string]any{"Name": "email", "Value": email},
 			}}}
 		}
 		return table.Respond(op, body)
@@ -60,8 +73,10 @@ func newBoardServer(t *testing.T) *boardServer {
 	tokens := auth.NewTokenVerifierWithKeyfunc(func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, testIssuer, testClientID)
 	broadcasts := &recordedBroadcasts{}
 	router := newRouter(fake.DynamoDB(), fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli",
-		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder)
-	return &boardServer{router: router, fake: fake, key: key, t: t}
+		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder,
+		invitation.NewMailer(fake.SES(), fake.DynamoDB(), "Skipli", "Skipli <no-reply@skipli.test>", "https://skipli.test"))
+	s.router, s.fake, s.key = router, fake, key
+	return s
 }
 
 func (s *boardServer) send(user, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {

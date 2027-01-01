@@ -7,7 +7,6 @@ import Boards from "@/pages/Boards/Boards";
 import BoardList from "@/pages/Boards/BoardList/BoardList";
 import Login from "@/pages/Login";
 import Verify from "@/pages/Verify";
-import AcceptInvite from "@/pages/AcceptInvite";
 import ErrorPage from "@/pages/ErrorPage";
 import BoardView from "@/pages/Boards/BoardView";
 import {
@@ -77,10 +76,6 @@ const router = createBrowserRouter([
         Component: Verify,
       },
       {
-        path: "/boards/:boardId/invite/accept",
-        Component: AcceptInvite,
-      },
-      {
         path: "*",
         loader: () => {
           throw data(null, { status: 404, statusText: "Not Found" });
@@ -89,9 +84,6 @@ const router = createBrowserRouter([
     ],
   },
 ]);
-// A teammate renamed the open board: load its data again.
-socket.onUpdated(() => void router.revalidate());
-
 // A teammate deleted the open board: leave it, and forget the device's copy.
 socket.onDeleted((boardId, userId) => {
   void forgetBoard(userId, boardId);

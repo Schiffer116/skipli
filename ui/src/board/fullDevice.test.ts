@@ -22,6 +22,7 @@ vi.mock("@/utils/socket", () => ({
     join: () => () => {},
     onChange: () => () => {},
     onOpen: () => () => {},
+    onUpdated: () => () => {},
     takeEarly: () => null,
     openedAt: () => 100,
   },

@@ -24,7 +24,7 @@ variable "dns_role_arn" {
 }
 
 variable "email_from_name" {
-  description = "Sender name on sign-in and invite emails."
+  description = "Sender name on sign-in and invitation emails."
   type        = string
 }
 

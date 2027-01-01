@@ -2,14 +2,17 @@ package realtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	gwtypes "github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi/types"
 	"github.com/coder/websocket"
 
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
@@ -108,6 +111,82 @@ func TestDisconnectFailsWhenConnectionsCannotBeListedOrForgotten(t *testing.T) {
 		if err := f.handler.Disconnect(context.Background(), "b1", "u-member"); err == nil {
 			t.Errorf("no error although %s fails", failing)
 		}
+	}
+}
+
+// addConnections lists more connections of u-member to the board.
+func (r *racingTable) addConnections(ids ...string) {
+	for _, id := range ids {
+		r.live.Put(map[string]any{"PK": text("CONNS#b1"), "SK": text(id), "UserID": text("u-member"), "UserName": text("member"), "Email": text("")})
+	}
+}
+
+// API Gateway says "gone" of connections that are still opening, too.
+func TestDisconnectClosesConnectionsThatAreStillOpening(t *testing.T) {
+	f := setup(t)
+	table := f.onRacingTable(t)
+	table.addConnections("conn-second", "conn-third")
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	allTried := make(chan struct{})
+	f.gateway.closing = func(id string) error {
+		mu.Lock()
+		attempts[id]++
+		attempt := attempts[id]
+		if attempt == 1 && len(attempts) == 3 {
+			close(allTried)
+		}
+		mu.Unlock()
+		// None is waited for before the others are tried.
+		select {
+		case <-allTried:
+		case <-time.After(4 * time.Second):
+			t.Error("the connections are closed one after the other")
+		}
+		switch attempt {
+		case 1:
+			return &gwtypes.GoneException{}
+		case 2:
+			return errors.New("unreachable")
+		}
+		return nil
+	}
+	if err := f.handler.Disconnect(context.Background(), "b1", "u-member"); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(f.gateway.closed)
+	if want := []string{"conn-member", "conn-second", "conn-third"}; !slices.Equal(f.gateway.closed, want) {
+		t.Errorf("closed %v, want %v", f.gateway.closed, want)
+	}
+}
+
+func TestDisconnectGivesUpOnAConnectionThatStaysGone(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		left time.Duration
+		// The least and most attempts, as a busy machine makes fewer.
+		least, most int
+	}{
+		{"with time left", time.Minute, 2, 1 + int(openingLimit/closingPause)},
+		{"at the deadline", closingPause / 2, 1, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := setup(t)
+			f.onRacingTable(t)
+			attempts := 0
+			f.gateway.closing = func(string) error {
+				attempts++
+				return &gwtypes.GoneException{}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), c.left)
+			defer cancel()
+			if err := f.handler.Disconnect(ctx, "b1", "u-member"); err != nil {
+				t.Errorf("a dead connection fails the removal: %v", err)
+			}
+			if attempts < c.least || attempts > c.most {
+				t.Errorf("tried %d times, want %d to %d", attempts, c.least, c.most)
+			}
+		})
 	}
 }
 
