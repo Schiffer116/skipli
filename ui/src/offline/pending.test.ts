@@ -266,6 +266,25 @@ describe("a dropped change", () => {
     expect(pending.state().dropped).toBe(0);
   });
 
+  it("of a board the person was removed from doesn't hold up other boards", async () => {
+    network.onLine = false;
+    await pending.make(createTask("t1"));
+    await pending.make({ type: "deleteCard", boardId: "b2", cardId: "c2" });
+    await pending.make(createTask("t3"));
+    answer = (change) =>
+      "boardId" in change && change.boardId === "b1" ? 403 : 200;
+    goOnline();
+    await pending.settled();
+
+    expect(sent.map(({ change }) => change)).toEqual([
+      createTask("t1"),
+      { type: "deleteCard", boardId: "b2", cardId: "c2" },
+      createTask("t3"),
+    ]);
+    expect(await loadPending(me.id)).toEqual([]);
+    expect(pending.state()).toMatchObject({ queued: 0, dropped: 2 });
+  });
+
   it("marks the board it touched out of date", async () => {
     await saveBoard(me.id, {
       id: "b1",

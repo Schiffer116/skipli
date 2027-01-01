@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Users } from "lucide-react";
 
 import UserAvatar from "@/components/UserAvatar";
@@ -12,15 +12,20 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { fetchBoard } from "@/board/fetch";
+import { removeMember } from "@/board/membership";
 import { updateBoard } from "@/offline/copy";
 import { useOffline } from "@/offline/network";
 import { apiFetch } from "@/utils/apiFetch";
+import { socket } from "@/utils/socket";
 
 import { useMe } from "../favorites";
 import type { Member } from "../loaders";
+import { LeaveBoardButton, RemoveMemberButton } from "./MembershipButtons";
 
 // Who may do what, in one place for roles to slot into later: today every
-// member can invite, and only the owner can edit or delete the board.
+// member can invite, and only the owner can edit or delete the board, or remove
+// someone else. Everyone but the owner can leave.
 const canInvite = () => true;
 
 export default function ShareDialog({
@@ -47,6 +52,39 @@ export default function ShareDialog({
   const [email, setEmail] = useState("");
   const [failed, setFailed] = useState(false);
   const [inviting, setInviting] = useState(false);
+
+  // Shown in the Offline copy too.
+  useEffect(() => {
+    const remove = (from: string, memberId: string) => {
+      if (from !== boardId) return;
+      const left = members.filter((member) => member.id !== memberId);
+      if (left.length === members.length) return;
+      setMembers(left);
+      void updateBoard(me.id, boardId, { members: left });
+    };
+    return socket.onMemberRemoved(remove);
+  }, [boardId, me.id, members]);
+
+  const remove = async (member: Member) => {
+    let id: string | undefined = member.id;
+    // Someone just invited is listed by address until the board loads again.
+    if (id === member.email) {
+      const address = id.toLowerCase();
+      try {
+        const board = await fetchBoard(me.id, boardId);
+        id = board.members.find(({ email }) => email === address)?.id;
+      } catch {
+        return false;
+      }
+    }
+    // Without an id they have left already.
+    if (id && !(await removeMember(me.id, boardId, id))) return false;
+    const without = (members: Member[]) =>
+      members.filter((other) => other.id !== member.id && other.id !== id);
+    setMembers(without);
+    void updateBoard(me.id, boardId, { members: without(members) });
+    return true;
+  };
 
   const invite = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -153,9 +191,25 @@ export default function ShareDialog({
                     Owner
                   </span>
                 )}
+                {me.id === owner && member.id !== owner && (
+                  <RemoveMemberButton
+                    member={member}
+                    boardName={name}
+                    onRemove={() => remove(member)}
+                  />
+                )}
+                {member.id === me.id && member.id !== owner && (
+                  <LeaveBoardButton boardId={boardId} boardName={name} />
+                )}
               </li>
             ))}
           </ul>
+          {offline && (me.id !== owner || members.length > 1) && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {me.id === owner ? "Removing people" : "Leaving the board"} needs
+              a connection
+            </p>
+          )}
         </section>
       </DialogContent>
     </Dialog>
