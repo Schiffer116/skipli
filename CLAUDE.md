@@ -12,6 +12,9 @@ is its own user, so its boards are yours alone: delete test boards when done.
    so init `infra` with `-backend-config=env/dev.s3.tfbackend` first). Pick
    free ports, other agents run their own:
    `AWS_PROFILE=iamadmin-general PORT=3417 make -C api run`
+   It sends invitation emails only with
+   `EMAIL_FROM='Skipli Dev <no-reply@schifferarchitecture.com>' APP_URL=http://localhost:4417`
+   set too; invite only addresses at the test domain then.
 2. UI: `cd ui && pnpm install && pnpm build && API_URL=http://localhost:3417 pnpm preview --port 4417 --strictPort`
 3. Browser, with this env on every `chrome-devtools-axi` call (`<name>` as in
    your address, so agents don't share a profile; it is outside `/tmp` so a

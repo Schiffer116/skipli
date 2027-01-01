@@ -28,6 +28,19 @@ import { LeaveBoardButton, RemoveMemberButton } from "./MembershipButtons";
 // someone else. Everyone but the owner can leave.
 const canInvite = () => true;
 
+type Invited = { address: string; news: "sent" | "not sent" | "member" };
+
+function newsOf({ address, news }: Invited) {
+  switch (news) {
+    case "member":
+      return `${address} already has access to this board.`;
+    case "sent":
+      return `We emailed ${address}. They'll see this board when they sign in with that address.`;
+    case "not sent":
+      return `${address} has access, but no email was sent. Let them know: they'll see this board when they sign in with that address.`;
+  }
+}
+
 export default function ShareDialog({
   boardId,
   name,
@@ -40,7 +53,7 @@ export default function ShareDialog({
   members: Member[];
 }) {
   const me = useMe();
-  // Inviting needs the server, to send the invitation email.
+  // Inviting needs the server, which finds or creates the person's account.
   const offline = useOffline();
   const [members, setMembers] = useState(loaded);
   // The server's members, once they come, replace the ones loaded first.
@@ -52,6 +65,8 @@ export default function ShareDialog({
   const [email, setEmail] = useState("");
   const [failed, setFailed] = useState(false);
   const [inviting, setInviting] = useState(false);
+  // Whom was invited last and how they get to know, while the dialog is open.
+  const [invited, setInvited] = useState<Invited | null>(null);
 
   // Who left or was removed, here or elsewhere.
   useEffect(
@@ -70,6 +85,13 @@ export default function ShareDialog({
       }),
     [boardId, me.id, members],
   );
+
+  // Not once they have been removed again.
+  const newlyInvited =
+    invited &&
+    members.some(
+      ({ email }) => email.toLowerCase() === invited.address.toLowerCase(),
+    );
 
   const remove = async (member: Member) => {
     let id: string | undefined = member.id;
@@ -95,8 +117,12 @@ export default function ShareDialog({
     e.preventDefault();
     const address = email.trim();
     if (!address || offline || inviting) return;
+    const isMember = members.some(
+      (member) => member.email.toLowerCase() === address.toLowerCase(),
+    );
     setInviting(true);
     setFailed(false);
+    setInvited(null);
     try {
       const res = await apiFetch(`/api/boards/${boardId}/invite`, {
         owner: me.id,
@@ -108,6 +134,14 @@ export default function ShareDialog({
         setFailed(true);
         return;
       }
+      // An API from before invitation mails answers nothing.
+      const answer: { emailSent?: boolean } = await res
+        .json()
+        .catch(() => ({}));
+      setInvited({
+        address,
+        news: answer.emailSent ? "sent" : isMember ? "member" : "not sent",
+      });
     } catch {
       setFailed(true);
       return;
@@ -115,20 +149,20 @@ export default function ShareDialog({
       setInviting(false);
     }
 
-    const invited = members.some((member) => member.email === address)
+    const shared = isMember
       ? members
       : [
           ...members,
           { id: address, email: address, name: address.split("@")[0] },
         ];
-    setMembers(invited);
+    setMembers(shared);
     setEmail("");
     // Shown in the Offline copy too.
-    void updateBoard(me.id, boardId, { members: invited });
+    void updateBoard(me.id, boardId, { members: shared });
   };
 
   return (
-    <Dialog>
+    <Dialog onOpenChange={() => setInvited(null)}>
       <DialogTrigger asChild>
         <Button aria-label="Share" title="Share">
           <Users />
@@ -161,6 +195,11 @@ export default function ShareDialog({
             {offline && (
               <p className="text-xs text-muted-foreground">
                 Inviting needs a connection
+              </p>
+            )}
+            {newlyInvited && (
+              <p role="status" className="text-xs break-words">
+                {newsOf(invited)}
               </p>
             )}
             {failed && (

@@ -15,22 +15,24 @@ import (
 // SendCooldown is how long an address must wait between sign-in emails.
 const SendCooldown = time.Minute
 
-// Cooldown records when each inbox was last sent a sign-in email, as a
+// Cooldown records when each inbox was last sent one kind of email, as a
 // DynamoDB item that the table's TTL eventually removes.
 type Cooldown struct {
 	db     *dynamodb.Client
 	table  string
+	name   string
 	window time.Duration
 }
 
-func NewCooldown(db *dynamodb.Client, table string) *Cooldown {
-	return &Cooldown{db: db, table: table, window: SendCooldown}
+// NewCooldown is for the kind of email called name, sent once per window.
+func NewCooldown(db *dynamodb.Client, table, name string, window time.Duration) *Cooldown {
+	return &Cooldown{db: db, table: table, name: name, window: window}
 }
 
-// inbox maps a normalized address to the mailbox it delivers to, so aliases of
+// Inbox maps a normalized address to the mailbox it delivers to, so aliases of
 // one inbox share a cooldown: a "+tag" is dropped for every domain, and Gmail
 // also ignores dots and treats googlemail.com as gmail.com.
-func inbox(email string) string {
+func Inbox(email string) string {
 	at := strings.LastIndex(email, "@")
 	if at < 0 {
 		return email
@@ -44,10 +46,10 @@ func inbox(email string) string {
 	return local + "@" + domain
 }
 
-func cooldownKey(email string) map[string]types.AttributeValue {
+func (c *Cooldown) key(email string) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{
-		"PK": &types.AttributeValueMemberS{Value: "EMAIL#" + inbox(email)},
-		"SK": &types.AttributeValueMemberS{Value: "SEND_COOLDOWN"},
+		"PK": &types.AttributeValueMemberS{Value: "EMAIL#" + Inbox(email)},
+		"SK": &types.AttributeValueMemberS{Value: c.name},
 	}
 }
 
@@ -56,7 +58,7 @@ func cooldownKey(email string) map[string]types.AttributeValue {
 // exists is treated as absent.
 func (c *Cooldown) Start(ctx context.Context, email string) (bool, time.Duration, error) {
 	now := time.Now()
-	item := cooldownKey(email)
+	item := c.key(email)
 	item["ExpiresAt"] = &types.AttributeValueMemberN{
 		Value: strconv.FormatInt(now.Add(c.window).Unix(), 10),
 	}
@@ -90,7 +92,7 @@ func (c *Cooldown) Start(ctx context.Context, email string) (bool, time.Duration
 func (c *Cooldown) Cancel(ctx context.Context, email string) error {
 	_, err := c.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName: aws.String(c.table),
-		Key:       cooldownKey(email),
+		Key:       c.key(email),
 	})
 	return err
 }

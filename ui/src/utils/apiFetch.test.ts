@@ -89,9 +89,9 @@ it("is refused when refreshing brings back someone else's session", async () => 
   expect(isSomeoneElsesSession(res)).toBe(true);
 });
 
-// Leaving the owner out doesn't compile; this keeps null for the requests that
-// mean whoever is signed in, and every other request going through apiFetch.
-it("is told whom every request is for, but for two", () => {
+// Leaving the owner out doesn't compile; this keeps null for the question
+// who is signed in, and every other request going through apiFetch.
+it("is told whom every request is for, but for the question who is signed in", () => {
   const sources = import.meta.glob<string>(
     ["/src/**/*.{ts,tsx}", "!/src/**/*.test.*"],
     { query: "?raw", import: "default", eager: true },
@@ -101,7 +101,6 @@ it("is told whom every request is for, but for two", () => {
       .filter((file) => text.test(sources[file]))
       .sort();
   expect(withText(/owner: null[,\s}]/)).toEqual([
-    "/src/pages/AcceptInvite.tsx",
     "/src/pages/Boards/loaders.ts",
   ]);
   expect(sources["/src/pages/Boards/loaders.ts"]).toMatch(

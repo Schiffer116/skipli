@@ -32,7 +32,7 @@ func newInviteTest(t *testing.T) (*awsfake.Server, *Handler) {
 		return 200, map[string]any{}
 	})
 	idp := fake.Cognito()
-	return fake, NewHandler(fake.DynamoDB(), "Skipli", nil, auth.NewDirectory(idp, "pool"), nil, auth.CanReceiveMail, noBroadcast{}, testDecoder)
+	return fake, NewHandler(fake.DynamoDB(), "Skipli", nil, auth.NewDirectory(idp, "pool"), nil, auth.CanReceiveMail, noBroadcast{}, testDecoder, nil)
 }
 
 func invite(h *Handler, email string) *httptest.ResponseRecorder {
@@ -77,8 +77,8 @@ func TestInviteNormalizesEmail(t *testing.T) {
 		return true
 	}
 
-	if rec := invite(h, "  Friend@Example.COM "); rec.Code != http.StatusNoContent {
-		t.Fatalf("got %d %q, want 204", rec.Code, rec.Body.String())
+	if rec := invite(h, "  Friend@Example.COM "); rec.Code != http.StatusOK {
+		t.Fatalf("got %d %q, want 200", rec.Code, rec.Body.String())
 	}
 	if checked != "friend@example.com" {
 		t.Errorf("checked %q, want friend@example.com", checked)

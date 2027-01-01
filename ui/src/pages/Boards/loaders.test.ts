@@ -90,6 +90,7 @@ const { GUEST } = await import("@/offline/guest");
 const { make, pending } = await import("@/offline/pending");
 const { boardListLoader, boardsLoader, boardViewLoader, forgetMe } =
   await import("./loaders");
+const { arriveAt } = await import("../boardAfterSignIn");
 const { fetchBoard } = await import("@/board/fetch");
 const { refreshFailure } = await import("@/utils/apiFetch");
 
@@ -127,6 +128,27 @@ describe("opening a board", () => {
     expect(board.cards).toEqual(onServer.cards);
     expect(boardReads()).toEqual(["/api/boards/b1"]);
     expect((await loadBoard(me.id, "b1"))?.cards).toEqual(onServer.cards);
+  });
+
+  it("left by someone else, opens the boards of who signed in there", async () => {
+    answer = () => new Response(null, { status: 403 });
+    const status = () =>
+      load().then(
+        () => 200,
+        (error) => error.headers?.get("Location") ?? error.init.status,
+      );
+    arriveAt("b1", "someone-else");
+    expect(await status()).toBe("/boards");
+    // Only then: a board they ask for themselves says why it doesn't open.
+    expect(await status()).toBe(403);
+    arriveAt("b1", me.id);
+    expect(await status()).toBe(403);
+    arriveAt("b1", null);
+    expect(await status()).toBe(403);
+    // And one they were invited to opens.
+    answer = () => Response.json(onServer);
+    arriveAt("b1", "someone-else");
+    expect(await status()).toBe(200);
   });
 
   it("with an Offline copy, shows it without asking the server", async () => {
@@ -333,6 +355,24 @@ describe("a board list the server answers with an error", () => {
     expect((await boardListLoader(loaderArguments())).failed).toBe("session");
   });
 
+  it("leads to sign-in for a 401, and back to the board asked for", async () => {
+    answer = () => new Response(null, { status: 401 });
+    const boardId = "0b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69";
+    for (const [id, location] of [
+      [boardId, `/login?board=${boardId}`],
+      ["//evil.example", "/login"],
+    ]) {
+      const args = {
+        ...loaderArguments(`/boards/${id}`),
+        params: { boardId: id },
+      };
+      for (const loader of [boardsLoader, boardViewLoader]) {
+        const thrown = await loader(args).catch((error: unknown) => error);
+        expect((thrown as Response).headers.get("Location")).toBe(location);
+      }
+    }
+  });
+
   it("leads to sign-in for a 401, with or without a list", async () => {
     const signIn = async () => {
       for (const loader of [boardsLoader, boardListLoader]) {
@@ -503,6 +543,16 @@ describe("a guest", () => {
   it("is told a board that isn't theirs isn't found", async () => {
     await makeGuestBoard();
     await expect(load()).rejects.toMatchObject({ init: { status: 404 } });
+
+    // One that someone invited them to, by the link in the mail.
+    const boardId = "0b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69";
+    const invited = await boardViewLoader({
+      ...loaderArguments(),
+      params: { boardId },
+    }).catch((error: unknown) => error);
+    expect((invited as Response).headers.get("Location")).toBe(
+      `/login?board=${boardId}`,
+    );
     expect(requests).toEqual([]);
   });
 

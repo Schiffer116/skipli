@@ -3,7 +3,7 @@ import { locks } from "node:worker_threads";
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requestSessionCookies } from "@/utils/sessionCookies";
@@ -14,6 +14,7 @@ import Verify from "./Verify";
 Object.defineProperty(navigator, "locks", { value: locks });
 
 vi.mock("@/offline/session", () => ({
+  activeUser: () => null,
   guestState: () => null,
   setActiveUser: vi.fn(),
   setSignOutPending: vi.fn(),
@@ -35,10 +36,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const Where = () => <p data-testid="where">{useLocation().pathname}</p>;
+
 const open = () =>
   render(
     <MemoryRouter>
       <Verify />
+      <Where />
     </MemoryRouter>,
   );
 
@@ -124,5 +128,45 @@ describe("Verify", () => {
         expect.anything(),
       ),
     );
+  });
+
+  describe("with a board to open", () => {
+    const board = "0b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69";
+    const where = () => screen.getByTestId("where").textContent;
+    const enterCode = async () => {
+      const input = screen.getByLabelText("Verification code");
+      await userEvent.clear(input);
+      await userEvent.type(input, "12345678");
+      await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    };
+
+    it("opens it after a wrong code and a resend, once", async () => {
+      sessionStorage.setItem("board", board);
+      open();
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      await enterCode();
+      await screen.findByText("Incorrect verification code");
+      const change = screen.getByRole("link", { name: "Change" });
+      expect(change.getAttribute("href")).toBe(`/login?board=${board}`);
+
+      fetchMock.mockResolvedValueOnce(Response.json({ session: "new" }));
+      await userEvent.click(
+        screen.getByRole("button", { name: "Resend code" }),
+      );
+      await screen.findByText(/new code is on its way/);
+
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await enterCode();
+      await vi.waitFor(() => expect(where()).toBe(`/boards/${board}`));
+      expect(sessionStorage.getItem("board")).toBeNull();
+    });
+
+    it("opens the boards instead of anything that isn't a board's id", async () => {
+      sessionStorage.setItem("board", "../../evil");
+      fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+      open();
+      await enterCode();
+      await vi.waitFor(() => expect(where()).toBe("/boards"));
+    });
   });
 });

@@ -62,7 +62,7 @@ func newRemovalFixture(t *testing.T) *removalFixture {
 	})
 	tokens := auth.NewTokenVerifierWithKeyfunc(func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, testIssuer, testClientID)
 	canReceiveMail := func(context.Context, string) bool { return true }
-	f.router = newRouter(fake.DynamoDB(), fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, f.broadcasts, f.broadcasts, testDecoder)
+	f.router = newRouter(fake.DynamoDB(), fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, f.broadcasts, f.broadcasts, testDecoder, nil)
 	return f
 }
 
