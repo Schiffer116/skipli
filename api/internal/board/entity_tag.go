@@ -5,35 +5,54 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"log"
 	"net/http"
+	"strconv"
 	"strings"
+
+	"github.com/Schiffer116/skipli/api/internal/compression"
 )
 
-// writeIfChanged answers with value as JSON, or with 304 and no body when the
-// caller already holds exactly that. The entity tag is a hash of the finished
-// response, so it changes with anything the response shows and no write has to
-// announce itself. The caller's access must be checked before this.
-func writeIfChanged(w http.ResponseWriter, req *http.Request, value any) {
+// Answer is a value as JSON, ready to be sent.
+type Answer struct {
+	// Tag is made by EntityTag from the SHA-256 of the text, so it changes with
+	// anything the answer shows and no write has to announce itself.
+	Tag  string
+	Text func() []byte
+	// Compressed is the text as gzip. It is nil where the server has to see to that.
+	Compressed func() []byte
+}
+
+// EntityTag is weak, because the compressed and the plain body share it.
+func EntityTag(hash []byte) string { return `W/"` + hex.EncodeToString(hash) + `"` }
+
+func encode(value any) (Answer, error) {
 	var body bytes.Buffer
 	if err := json.NewEncoder(&body).Encode(value); err != nil {
-		log.Printf("failed to encode response: %v", err)
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
-		return
+		return Answer{}, err
 	}
 	sum := sha256.Sum256(body.Bytes())
-	// Weak, because the compressed and the plain body share it.
-	tag := `W/"` + hex.EncodeToString(sum[:]) + `"`
+	return Answer{Tag: EntityTag(sum[:]), Text: body.Bytes}, nil
+}
 
-	w.Header().Set("ETag", tag)
+// send answers with 304 and no body when the caller already holds exactly this.
+// The caller's access must be checked before.
+func (a Answer) send(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("ETag", a.Tag)
 	// The browser may keep the body, but must ask before each use.
 	w.Header().Set("Cache-Control", "private, no-cache")
-	if matches(req.Header.Values("If-None-Match"), tag) {
+	if matches(req.Header.Values("If-None-Match"), a.Tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(body.Bytes())
+	if a.Compressed == nil || !compression.Accepted(req.Header) {
+		w.Write(a.Text())
+		return
+	}
+	body := a.Compressed()
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Write(body)
 }
 
 // matches says whether If-None-Match names tag, by the weak comparison RFC

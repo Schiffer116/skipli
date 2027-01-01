@@ -16,7 +16,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/Schiffer116/skipli/api/internal/access"
@@ -26,31 +25,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
-
-// Copy is a board as the table has it, without its members' names, which belong
-// to the people. It is never changed: an edit makes another one.
-type Copy struct {
-	Board board.Whole
-}
-
-// Size is about how many bytes of memory a copy takes. The texts of a board that
-// was read are parts of DynamoDB's answer, all of which stays in memory for them.
-// Besides the texts shown, that answer has names of attributes, keys and ids.
-func (c *Copy) Size() int64 {
-	const perBoard, perMember, perCard, perTask = 450, 300, 300, 470
-	b := &c.Board
-	size := perBoard + len(b.Name) + len(b.Description)
-	for _, m := range b.Members {
-		size += perMember + len(m.Email)
-	}
-	for _, card := range b.Cards {
-		size += perCard + len(card.Name) + len(card.Description)
-		for _, task := range card.Tasks {
-			size += perTask + len(task.Name) + len(task.Description)
-		}
-	}
-	return int64(size)
-}
 
 const (
 	// defaultWaitLimit is no shorter than what board.Saving gives one save.
@@ -85,34 +59,51 @@ func New(db *dynamodb.Client, table string, reader *board.Reader, store copystor
 	}
 }
 
-// Open gives back the board as board.Reader.Read does, from a copy if there is
-// one. It waits for a write of Exclusive, but never for an edit being saved.
-func (m *Memory) Open(ctx context.Context, boardID, userID string) (board.Whole, int, error) {
+// Open answers as board.Boards describes, from a copy if there is one.
+func (m *Memory) Open(ctx context.Context, boardID, userID string, names board.Names) (board.Answer, int, error) {
 	if m.check {
-		return m.openChecked(ctx, boardID, userID)
+		whole, status, err := m.openChecked(ctx, boardID, userID)
+		if err != nil || status != http.StatusOK {
+			return board.Answer{}, status, err
+		}
+		return whole.Answer(ctx, names)
 	}
+	c, status, err := m.open(ctx, boardID, userID)
+	if err != nil || status != http.StatusOK {
+		return board.Answer{}, status, err
+	}
+	of, err := names(ctx, c.Board.Members)
+	if err != nil {
+		return board.Answer{}, 0, err
+	}
+	return c.answer(of), http.StatusOK, nil
+}
+
+// open gives back the board with the status of board.Reader.Read. It waits for a
+// write of Exclusive, but never for an edit being saved.
+func (m *Memory) open(ctx context.Context, boardID, userID string) (*Copy, int, error) {
 	c, usable := m.look(ctx, boardID)
 	if c.Present {
 		return shown(c.Value, userID)
 	}
 	if usable {
-		if whole, status, err, done := m.load(ctx, boardID, userID); done {
-			return whole, status, err
+		if c, status, err, done := m.load(ctx, boardID, userID); done {
+			return c, status, err
 		}
 	}
 	// Nothing can be kept now, so nobody has to wait for anybody.
-	return m.reader.Read(ctx, boardID, userID, true)
-}
-
-func shown(c *Copy, userID string) (board.Whole, int, error) {
-	if !isMember(c, userID) {
-		return board.Whole{}, http.StatusForbidden, nil
+	whole, status, err := m.reader.Read(ctx, boardID, userID, true)
+	if err != nil || status != http.StatusOK {
+		return nil, status, err
 	}
-	return c.Board, http.StatusOK, nil
+	return newCopy(whole), status, nil
 }
 
-func isMember(c *Copy, userID string) bool {
-	return slices.ContainsFunc(c.Board.Members, func(m board.Member) bool { return m.ID == userID })
+func shown(c *Copy, userID string) (*Copy, int, error) {
+	if !c.isMember(userID) {
+		return nil, http.StatusForbidden, nil
+	}
+	return c, http.StatusOK, nil
 }
 
 // look gives back the copy held of a board. Without one, usable says whether it
@@ -132,10 +123,10 @@ func (m *Memory) look(ctx context.Context, boardID string) (held copystore.Held[
 // load reads a board and keeps it. Of many who open a board at once, one reads
 // it, and the others wait and share what it found. done is false if the table has
 // to be read without keeping the board.
-func (m *Memory) load(ctx context.Context, boardID, userID string) (whole board.Whole, status int, err error, done bool) {
+func (m *Memory) load(ctx context.Context, boardID, userID string) (c *Copy, status int, err error, done bool) {
 	turn := m.lock(ctx, boardID)
 	if turn == nil {
-		return board.Whole{}, 0, nil, false
+		return nil, 0, nil, false
 	}
 	defer turn.unlock()
 
@@ -143,24 +134,24 @@ func (m *Memory) load(ctx context.Context, boardID, userID string) (whole board.
 		held, usable := m.look(ctx, boardID)
 		if !held.Present {
 			if !usable {
-				return board.Whole{}, 0, nil, false
+				return nil, 0, nil, false
 			}
 			from, err := m.store.Drop(ctx, boardID, 0)
 			if err != nil {
-				return board.Whole{}, 0, nil, false
+				return nil, 0, nil, false
 			}
 			whole, status, err := m.reader.Read(ctx, boardID, userID, true)
 			if err != nil || status != http.StatusOK {
-				return board.Whole{}, status, err, true
+				return nil, status, err, true
 			}
-			held.Value = &Copy{Board: whole}
+			held.Value = newCopy(whole)
 			// Kept or not, what was read is right.
 			m.store.Replace(ctx, boardID, from, held.Value)
 		}
 		turn.loaded = held.Value
 	}
-	whole, status, err = shown(turn.loaded, userID)
-	return whole, status, err, true
+	c, status, err = shown(turn.loaded, userID)
+	return c, status, err, true
 }
 
 // Access answers whether someone may open a board, as access.Check does.
@@ -168,7 +159,7 @@ func (m *Memory) Access(ctx context.Context, boardID, userID string) (int, error
 	if m.check {
 		return access.Check(ctx, m.db, m.table, boardID, userID)
 	}
-	_, status, err := m.Open(ctx, boardID, userID)
+	_, status, err := m.open(ctx, boardID, userID)
 	return status, err
 }
 
@@ -193,7 +184,7 @@ func (m *Memory) Change(ctx context.Context, userID string, c boardchange.Change
 
 	held, _ := m.look(saving, c.BoardID)
 	if held.Present && !m.check {
-		if !isMember(held.Value, userID) {
+		if !held.Value.isMember(userID) {
 			return errNotMember
 		}
 	} else {
@@ -234,8 +225,7 @@ func (m *Memory) follow(ctx context.Context, held copystore.Held[*Copy], c board
 		m.drop(ctx, c.BoardID, 0)
 		return
 	}
-	next := *held.Value
-	expected := boardchange.Reduce(&next.Board, c)
+	cards, changed, expected := held.Value.reduce(c)
 	if (saved == nil) != (expected == nil) || boardchange.Status(saved) != boardchange.Status(expected) {
 		log.Printf("dropped a board from memory: the table answered %v to %s, memory %v", saved, c.Type, expected)
 		m.drop(ctx, c.BoardID, 0)
@@ -249,7 +239,7 @@ func (m *Memory) follow(ctx context.Context, held copystore.Held[*Copy], c board
 		m.drop(ctx, c.BoardID, 0)
 		return
 	}
-	kept, err := m.store.Replace(context.WithoutCancel(ctx), c.BoardID, held.Version, &next)
+	kept, err := m.store.Replace(context.WithoutCancel(ctx), c.BoardID, held.Version, held.Value.with(cards, changed))
 	if err != nil || !kept {
 		m.drop(ctx, c.BoardID, 0)
 	}

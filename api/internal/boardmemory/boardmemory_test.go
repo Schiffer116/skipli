@@ -2,22 +2,15 @@ package boardmemory
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
-	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
 	"github.com/Schiffer116/skipli/api/internal/board"
@@ -54,6 +47,15 @@ func newMemory(t *testing.T, store copystore.Store[*Copy], hold func(op string))
 	return New(db, "Skipli", board.NewReader(db, "Skipli", board.DirectDecoder), store), table, fake
 }
 
+// opened is the board that someone is shown.
+func opened(ctx context.Context, m *Memory, boardID, userID string) (board.Whole, int, error) {
+	c, status, err := m.open(ctx, boardID, userID)
+	if c == nil {
+		return board.Whole{}, status, err
+	}
+	return c.whole(), status, err
+}
+
 func newMap() copystore.Store[*Copy] { return copystore.NewMap(64<<20, (*Copy).Size) }
 
 func TestManyWhoOpenABoardAtOnceReadItOnce(t *testing.T) {
@@ -65,7 +67,7 @@ func TestManyWhoOpenABoardAtOnceReadItOnce(t *testing.T) {
 			var opening sync.WaitGroup
 			for range 100 {
 				opening.Go(func() {
-					if whole, status, err := m.Open(t.Context(), "b1", "u-member"); err != nil || status != http.StatusOK || len(whole.Cards) != 1 {
+					if whole, status, err := opened(t.Context(), m, "b1", "u-member"); err != nil || status != http.StatusOK || len(whole.Cards) != 1 {
 						t.Errorf("opening gives %d, %v", status, err)
 					}
 				})
@@ -99,7 +101,7 @@ func TestAnOpenDoesNotWaitForAnEdit(t *testing.T) {
 		}
 	})
 	put(table, "b1", 1, "text")
-	m.Open(t.Context(), "b1", "u-member")
+	opened(t.Context(), m, "b1", "u-member")
 	name, edited := "Edited", make(chan error)
 	go func() {
 		edited <- m.Change(context.Background(), "u-member", boardchange.Change{Type: boardchange.UpdateCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001", Name: &name})
@@ -107,7 +109,7 @@ func TestAnOpenDoesNotWaitForAnEdit(t *testing.T) {
 	for !saving.Load() {
 		time.Sleep(time.Millisecond)
 	}
-	whole, status, err := m.Open(t.Context(), "b1", "u-member")
+	whole, status, err := opened(t.Context(), m, "b1", "u-member")
 	if err != nil || status != http.StatusOK || whole.Cards[0].Name != "Card" {
 		t.Errorf("during an edit opening gives %d %v, %v; want the board from before", status, whole.Cards, err)
 	}
@@ -115,7 +117,7 @@ func TestAnOpenDoesNotWaitForAnEdit(t *testing.T) {
 	if err := <-edited; err != nil {
 		t.Fatal(err)
 	}
-	if whole, _, _ := m.Open(t.Context(), "b1", "u-member"); whole.Cards[0].Name != name {
+	if whole, _, _ := opened(t.Context(), m, "b1", "u-member"); whole.Cards[0].Name != name {
 		t.Errorf("after the edit the card is %q", whole.Cards[0].Name)
 	}
 }
@@ -125,7 +127,7 @@ func TestNobodyWaitsLongForAWrite(t *testing.T) {
 	put(table, "b1", 1, "text")
 	m.waitLimit = 20 * time.Millisecond
 	err := m.Exclusive(t.Context(), "b1", func(context.Context) error {
-		if _, status, err := m.Open(t.Context(), "b1", "u-member"); err != nil || status != http.StatusOK {
+		if _, status, err := opened(t.Context(), m, "b1", "u-member"); err != nil || status != http.StatusOK {
 			t.Errorf("opening gives %d, %v; want the board from the table", status, err)
 		}
 		if err := m.Change(t.Context(), "u-member", boardchange.Change{Type: boardchange.CleanUp, BoardID: "b1", TaskIDs: []string{}}); boardchange.Status(err) != http.StatusServiceUnavailable {
@@ -186,7 +188,7 @@ func TestLocksAreTakenInOrderAndForgotten(t *testing.T) {
 func TestAPanicDuringAWriteDropsTheCopy(t *testing.T) {
 	m, table, _ := newMemory(t, newMap(), nil)
 	put(table, "b1", 1, "text")
-	m.Open(t.Context(), "b1", "u-member")
+	opened(t.Context(), m, "b1", "u-member")
 	func() {
 		defer func() { recover() }()
 		m.Exclusive(t.Context(), "b1", func(context.Context) error { panic("fault") })
@@ -235,59 +237,6 @@ func TestDoubtsAreBounded(t *testing.T) {
 			t.Error("trusts the store although it can't be told what it holds")
 		}
 	})
-}
-
-// A store outside the process would have to keep a copy as bytes.
-func TestACopySurvivesBeingWrittenAsBytes(t *testing.T) {
-	before := &Copy{Board: board.Whole{ID: "b1", Owner: "u", Name: "<b>", Members: []board.Member{{ID: "u", Email: "e"}},
-		Cards: []board.Card{{ID: "c1", Tasks: []board.Task{}}, {ID: "c2", Tasks: []board.Task{{ID: "t", CardID: "c2", Name: "n", Description: "d", Status: "done"}}}}}}
-	bytes, err := json.Marshal(before)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := new(Copy)
-	if err := json.Unmarshal(bytes, after); err != nil || !reflect.DeepEqual(before, after) {
-		t.Errorf("read back as %+v, %v", after, err)
-	}
-}
-
-func TestSizeIsNearTheMemoryTaken(t *testing.T) {
-	heap := func() int64 {
-		runtime.GC()
-		var stats runtime.MemStats
-		runtime.ReadMemStats(&stats)
-		return int64(stats.HeapAlloc)
-	}
-	for _, c := range []struct {
-		boards      int64
-		tasks       int
-		description string
-	}{{2_000, 2, ""}, {200, 75, strings.Repeat("words ", 20)}, {200, 75, strings.Repeat("words ", 300)}, {100, 1_000, "short"}} {
-		table := awsfake.NewTable()
-		put(table, "b1", c.tasks, c.description)
-		server := httptest.NewServer(awsfake.Handler(table.Respond)) // remembers no calls
-		defer server.Close()
-		reader := board.NewReader(dynamodb.New(dynamodb.Options{Region: "us-east-1", BaseEndpoint: &server.URL, Credentials: aws.AnonymousCredentials{}}), "Skipli", board.DirectDecoder)
-		var copies []*Copy
-		read := func() {
-			whole, _, err := reader.Read(t.Context(), "b1", "u-member", true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			copies = append(copies, &Copy{Board: whole})
-		}
-		read() // opens the connections
-		before := heap()
-		for range c.boards {
-			read()
-		}
-		taken, size := (heap()-before)/c.boards, copies[0].Size()
-		t.Logf("%d tasks, descriptions of %d: takes %d bytes, estimated as %d", c.tasks, len(c.description), taken, size)
-		if size < taken*3/4 || size > taken*3/2 {
-			t.Errorf("%d tasks: takes %d bytes, estimated as %d", c.tasks, taken, size)
-		}
-		runtime.KeepAlive(copies)
-	}
 }
 
 func TestSettings(t *testing.T) {

@@ -10,19 +10,27 @@ import (
 // Boards is where the handlers open boards, and what keeps their writes apart:
 // the table alone, or boardmemory.Memory in front of it.
 type Boards interface {
-	// Open is Reader.Read. What it gives back must not be changed.
-	Open(ctx context.Context, boardID, userID string) (Whole, int, error)
+	// Open answers a member with the whole board, or gives back the status that
+	// Reader.Read has for anyone else.
+	Open(ctx context.Context, boardID, userID string, names Names) (Answer, int, error)
 	// Exclusive runs a write of anything that Open shows. It fails with ErrBusy
 	// without running it, or with the error of write, which then may have taken
 	// effect or not. A condition that was not met is no error in this sense.
 	Exclusive(ctx context.Context, boardID string, write func(context.Context) error) error
 }
 
+// Names gives back the names of members, in their order. It must not change them.
+type Names func(ctx context.Context, members []Member) ([]string, error)
+
 // tableOnly is Boards where nothing is kept in memory, such as on a Lambda.
 type tableOnly struct{ *Reader }
 
-func (t tableOnly) Open(ctx context.Context, boardID, userID string) (Whole, int, error) {
-	return t.Read(ctx, boardID, userID, false)
+func (t tableOnly) Open(ctx context.Context, boardID, userID string, names Names) (Answer, int, error) {
+	whole, status, err := t.Read(ctx, boardID, userID, false)
+	if err != nil || status != http.StatusOK {
+		return Answer{}, status, err
+	}
+	return whole.Answer(ctx, names)
 }
 
 func (tableOnly) Exclusive(ctx context.Context, _ string, write func(context.Context) error) error {

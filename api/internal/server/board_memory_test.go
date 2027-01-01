@@ -1,11 +1,13 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"io"
 	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -132,6 +134,32 @@ func (f *memoryFixture) do(a action) int {
 
 func open(user, board string) action { return action{"open", user, "GET", "/boards/" + board, ""} }
 
+// compressed is what someone who takes gzip is answered, and whether it came so.
+func (f *memoryFixture) compressed(router http.Handler, user, board string) string {
+	req := httptest.NewRequest("GET", "/api/boards/"+board, nil)
+	req.AddCookie(&http.Cookie{Name: "id_token", Value: f.tokens[user]})
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	encoding := rec.Header().Get("Content-Encoding")
+	if length := rec.Header().Get("Content-Length"); length != "" && length != fmt.Sprint(rec.Body.Len()) {
+		f.t.Errorf("announces %s bytes and sends %d", length, rec.Body.Len())
+	}
+	var body io.Reader = rec.Body
+	if encoding == "gzip" {
+		var err error
+		if body, err = gzip.NewReader(rec.Body); err != nil {
+			f.t.Error(err)
+			return ""
+		}
+	}
+	text, err := io.ReadAll(body)
+	if err != nil {
+		f.t.Error(err)
+	}
+	return fmt.Sprintln(encoding, rec.Header().Get("Content-Type"), rec.Header().Get("Vary"), string(text))
+}
+
 // shown is all that opening a board answers, for each user.
 func (f *memoryFixture) shown(router http.Handler, board string) string {
 	var all strings.Builder
@@ -139,6 +167,7 @@ func (f *memoryFixture) shown(router http.Handler, board string) string {
 		rec := f.request(context.Background(), router, open(user, board))
 		fmt.Fprintln(&all, user, rec.Code, rec.Header().Get("ETag"), rec.Body)
 	}
+	all.WriteString(f.compressed(router, "u-member", board))
 	return all.String()
 }
 

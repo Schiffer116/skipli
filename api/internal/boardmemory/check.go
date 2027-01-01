@@ -45,8 +45,8 @@ func (m *Memory) openChecked(ctx context.Context, boardID, userID string) (board
 		expected, expectedStatus, _ := shown(held.Value, userID)
 		if expectedStatus != status {
 			what = "access of " + userID
-		} else {
-			what = difference(expected, whole)
+		} else if status == http.StatusOK {
+			what = difference(expected.whole(), whole)
 		}
 		if what == "" {
 			return whole, status, nil
@@ -54,7 +54,7 @@ func (m *Memory) openChecked(ctx context.Context, boardID, userID string) (board
 		log.Printf("the memory of board %s differs from the table: %s", boardID, what)
 	}
 	if status == http.StatusOK {
-		m.store.Replace(ctx, boardID, from, &Copy{Board: whole})
+		m.store.Replace(ctx, boardID, from, newCopy(whole))
 	} else if what != "" {
 		m.drop(ctx, boardID, 0)
 	}

@@ -125,26 +125,40 @@ func (r *Reader) Read(ctx context.Context, boardID, userID string, consistent bo
 	return whole, http.StatusOK, nil
 }
 
-// read opens a board for userID, with its members' names.
-func (h *Handler) read(ctx context.Context, boardID, userID string) (Whole, int, error) {
-	whole, status, err := h.boards.Open(ctx, boardID, userID)
-	if err != nil || status != http.StatusOK {
-		return Whole{}, status, err
-	}
-	var users []auth.User
-	for _, m := range whole.Members {
-		users = append(users, auth.User{ID: m.ID, Email: m.Email})
-	}
-	names, err := h.profiles.Names(ctx, users)
+// Answer is a board as its members are shown it, with their names.
+func (whole Whole) Answer(ctx context.Context, names Names) (Answer, int, error) {
+	of, err := names(ctx, whole.Members)
 	if err != nil {
-		return Whole{}, 0, err
+		return Answer{}, 0, err
 	}
-	// The members may belong to a board that others read too.
+	answer, err := encode(whole.Named(of))
+	return answer, http.StatusOK, err
+}
+
+// Named is the board with these names of its members, in their order.
+func (whole Whole) Named(names []string) Whole {
 	whole.Members = slices.Clone(whole.Members)
 	for i := range whole.Members {
-		whole.Members[i].Name = names[whole.Members[i].ID]
+		whole.Members[i].Name = names[i]
 	}
-	return whole, http.StatusOK, nil
+	return whole
+}
+
+// names reads the names of members from their profiles.
+func (h *Handler) names(ctx context.Context, members []Member) ([]string, error) {
+	users := make([]auth.User, len(members))
+	for i, m := range members {
+		users[i] = auth.User{ID: m.ID, Email: m.Email}
+	}
+	byID, err := h.profiles.Names(ctx, users)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(members))
+	for i, m := range members {
+		names[i] = byID[m.ID]
+	}
+	return names, nil
 }
 
 func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
@@ -153,7 +167,7 @@ func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "missing user in context", http.StatusInternalServerError)
 		return
 	}
-	whole, status, err := h.read(req.Context(), req.PathValue("id"), user.ID)
+	answer, status, err := h.boards.Open(req.Context(), req.PathValue("id"), user.ID, h.names)
 	if err != nil {
 		// The caller may not be a member, so the detail is only logged.
 		log.Printf("failed to read board: %v", err)
@@ -165,5 +179,5 @@ func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	writeIfChanged(w, req, whole)
+	answer.send(w, req)
 }
