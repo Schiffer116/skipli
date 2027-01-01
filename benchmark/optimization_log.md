@@ -522,3 +522,23 @@ by count, an open board sends the 12 pings an hour it sent before, and each now 
 more message back. On the public site that is one call to API Gateway per ping, and no
 read or write of DynamoDB. A connection that doesn't answer costs two reads of who is
 present, one WebSocket and one load of the board.
+
+## A dead HTTP connection no longer holds up the new WebSocket
+
+When the whole network died without closing, Chromium keeps using its HTTP/2 connection.
+It checks it only when a request is made after 10 quiet seconds, and replaces it 10 seconds
+after that. Giving a request up and sending it again changes nothing, as the next one uses
+the same connection. A WebSocket has its own, so it is now opened when the question who is
+present has no answer after 3 seconds. Seconds from the return to the board, in Chromium
+through a tunnel that stops passing bytes, on local stand-ins behind HTTP/2:
+
+| | Before | After |
+|---|---|---|
+| Live again | 13.2 | 6.2 to 6.4 |
+| The missed change shows | 13.2 | 13.2 |
+| Live again, if an HTTP answer came just before | not within 40 | 6.2 |
+| The missed change shows, in that case | not within 40 | 23 to 28 |
+
+The missed change needs the whole board over HTTP, so it still waits for the browser. That
+request, and the question, are now given up after 15 seconds without an answer and sent
+again. On Development, before the change, the missed change showed after 14.3.

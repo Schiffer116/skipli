@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 vi.stubGlobal("navigator", {});
+const session = new AbortController();
 vi.mock("@/offline/session", () => ({
-  sessionSignal: () => new AbortController().signal,
+  sessionSignal: () => session.signal,
 }));
 
 const { apiFetch, isRefreshFailure, isSomeoneElsesSession } =
@@ -108,4 +109,44 @@ it("is told whom every request is for, but for two", () => {
     /^(?![^]*owner: null[^]*owner: null)[^]*"\/api\/me", { owner: null }/,
   );
   expect(withText(/\bfetch\(\s*["`]\/api\/(?!auth\/)/)).toEqual([]);
+});
+
+it("waits for an answer to begin only as long as told, and then lets it finish", async () => {
+  vi.useFakeTimers();
+  try {
+    const signals: AbortSignal[] = [];
+    const unanswered = async (_: string, init?: RequestInit) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      return new Promise<Response>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    };
+    const limited = { owner: "alice", answerWithin: 15_000 };
+
+    request.mockImplementationOnce(unanswered);
+    const failed = vi.fn();
+    apiFetch("/api/boards", limited).catch(failed);
+    await vi.advanceTimersByTimeAsync(14_900);
+    expect(failed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(failed).toHaveBeenCalledOnce();
+
+    request.mockImplementationOnce(async (_, init) => {
+      signals.push(init!.signal!);
+      return new Response(null);
+    });
+    await apiFetch("/api/boards", limited);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(signals[1].aborted).toBe(false);
+
+    // Signing out ends one that is waited for, and one that has begun.
+    request.mockImplementationOnce(unanswered);
+    const ended = apiFetch("/api/boards", limited);
+    session.abort();
+    await expect(ended).rejects.toBe(session.signal.reason);
+    expect(signals[1].aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

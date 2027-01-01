@@ -26,9 +26,11 @@ export const isGone = (error: unknown) => {
 export async function fetchBoard(
   userId: string,
   boardId: string,
+  { answerWithin }: { answerWithin?: number } = {},
 ): Promise<FetchedBoard> {
   const res = await apiFetch(`/api/boards/${encodeURIComponent(boardId)}`, {
     owner: userId,
+    answerWithin,
   });
   if (res.status === 403 || res.status === 404) {
     await forgetBoard(userId, boardId);

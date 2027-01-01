@@ -1,7 +1,7 @@
 import type { BoardChange } from "@/offline/changes";
 import { isOwnChange } from "@/offline/pending";
 
-import { apiFetch } from "./apiFetch";
+import { ANSWER_LIMIT, apiFetch } from "./apiFetch";
 import { createHeartbeat } from "./heartbeat";
 import { createRetry, LAST_RETRY, onReturn } from "./retry";
 
@@ -12,6 +12,9 @@ export type Person = { id: string; name: string; email: string };
 // replaced socket brought is skipped when the next one brings it too.
 const REMEMBERED = 100;
 const OVERLAP = 10_000;
+// How long a new socket waits for the answer whether it can be opened. A Lambda
+// that has to start first takes about 1.3 seconds.
+const QUESTION_TIME = 3_000;
 // How long a socket opened ahead of its board (joinEarly) stays open for the
 // board to take it over.
 const EARLY_HOLD = 10_000;
@@ -26,6 +29,8 @@ type Room = {
   // one is open, as it may still work.
   replacing: boolean;
   next: WebSocket | null;
+  // The question whether another can be opened, while its answer matters.
+  question?: symbol;
   heartbeat?: ReturnType<typeof createHeartbeat>;
   stopListening: () => void;
   // Which socket brought the latest messages, by id, and when: for a moment
@@ -62,8 +67,14 @@ function setPeople(room: Room, people: Person[]) {
   presenceHandlers.forEach((handler) => handler(room.boardId, people));
 }
 
-const fetchPresence = ({ boardId, owner }: Room) =>
-  apiFetch(`/api/boards/${encodeURIComponent(boardId)}/presence`, { owner });
+const fetchPresence = (
+  { boardId, owner }: Room,
+  options: { answerWithin?: number } = {},
+) =>
+  apiFetch(`/api/boards/${encodeURIComponent(boardId)}/presence`, {
+    owner,
+    ...options,
+  });
 
 // Everyone with the board open, now (yourself included) and after each
 // change to it. The socket only pushes changes, so the first list is read
@@ -96,6 +107,7 @@ function open(room: Room) {
       room.ws = ws;
     }
     room.openedAt = performance.now();
+    room.question = undefined;
     room.retry.settled();
     room.heartbeat = createHeartbeat(ws, () => replace(room));
     openHandlers.forEach((handler) => handler(room.boardId));
@@ -109,7 +121,10 @@ function open(room: Room) {
     if (room.replacing) {
       // It was only slow. One that is opening already takes over all the same.
       room.replacing = false;
-      if (!room.next) room.retry.settled();
+      if (!room.next) {
+        room.question = undefined;
+        room.retry.settled();
+      }
     }
     // The server broadcasts every write it accepts to everyone on the
     // board, the sender included, and what this app already shows mustn't
@@ -150,8 +165,10 @@ function open(room: Room) {
     if (room.next === ws) {
       room.next = null;
       // Refused. The silent one may have been heard, or closed, meanwhile.
-      if (room.ws && !room.replacing) room.retry.settled();
-      else room.retry.later();
+      if (room.ws && !room.replacing) {
+        room.question = undefined;
+        room.retry.settled();
+      } else if (!room.question) room.retry.later();
       return;
     }
     if (room.ws !== ws) return;
@@ -168,8 +185,8 @@ function open(room: Room) {
     room.openedAt = undefined;
     // Nobody can be seen on a board while its socket is down.
     setPeople(room, []);
-    // Otherwise another is on its way.
-    if (!room.replacing && !room.next) room.retry.later();
+    // Otherwise another is on its way, or the answer decides.
+    if (!room.replacing && !room.next && !room.question) room.retry.later();
   };
 }
 
@@ -188,6 +205,7 @@ function release(room: Room, { except }: { except?: WebSocket } = {}) {
   room.heartbeat = undefined;
   room.ws = null;
   room.next = null;
+  room.question = undefined;
   room.replacing = false;
   room.openedAt = undefined;
   if (ws !== except) ws?.close();
@@ -201,17 +219,27 @@ async function reconnect(room: Room) {
   // says whether the board can still be opened. Who is present is the cheapest
   // to ask: with the whole board, a busy server would spend its time on answers
   // that are thrown away when it then refuses the socket.
+  const question = Symbol();
+  room.question = question;
+  // The question may wait on a connection that died without closing. A socket
+  // has one of its own, so it is opened all the same after a while. If it is
+  // refused, the answer says why.
+  const late = setTimeout(() => {
+    if (room.question === question) open(room);
+  }, QUESTION_TIME);
   let status = 0;
   try {
-    ({ status } = await fetchPresence(room));
+    ({ status } = await fetchPresence(room, { answerWithin: ANSWER_LIMIT }));
   } catch {
     // Still unreachable.
   }
-  if (rooms.get(room.boardId) !== room) return;
-  // The silent one was heard meanwhile.
-  if (room.ws && !room.replacing) return;
+  clearTimeout(late);
+  // A socket opened, or was heard, meanwhile, or the board was closed.
+  if (room.question !== question) return;
+  room.question = undefined;
+  const opening = room.next ?? (room.openedAt === undefined ? room.ws : null);
   if (status === 200) {
-    open(room);
+    if (!opening) open(room);
   } else if (status === 404) {
     room.retry.settled();
     release(room);
@@ -227,7 +255,7 @@ async function reconnect(room: Room) {
     setPeople(room, []);
     // Removed while this socket was down.
     removedHandlers.forEach((handler) => handler(room.boardId, room.owner));
-  } else {
+  } else if (!opening) {
     room.retry.later();
   }
 }
