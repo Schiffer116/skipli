@@ -119,8 +119,8 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type recordedBroadcasts struct {
 	mu   sync.Mutex
 	sent []string
-	// disconnectFails makes Disconnect fail.
-	disconnectFails bool
+	// disconnectFailures is how often Disconnect fails from now on.
+	disconnectFailures int
 }
 
 func (r *recordedBroadcasts) Broadcast(_ context.Context, boardID string, m broadcast.Message) {
@@ -133,7 +133,8 @@ func (r *recordedBroadcasts) Disconnect(_ context.Context, boardID, userID strin
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sent = append(r.sent, boardID+" disconnect "+userID)
-	if r.disconnectFails {
+	if r.disconnectFailures > 0 {
+		r.disconnectFailures--
 		return errors.New("unreachable")
 	}
 	return nil

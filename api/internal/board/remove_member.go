@@ -54,6 +54,10 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	disconnectUntil := time.Now().Add(disconnectLimit)
+	if end, ok := ctx.Deadline(); ok && end.Add(-answerReserve).Before(disconnectUntil) {
+		disconnectUntil = end.Add(-answerReserve)
+	}
 	// From here on it is finished even if the caller is gone.
 	ctx = context.WithoutCancel(ctx)
 	isMember, err := access.IsMember(ctx, h.db, h.table, boardID, memberID)
@@ -70,7 +74,7 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// Without a membership too, for what a failed attempt left connected.
-	disconnectErr := h.broadcaster.Disconnect(ctx, boardID, memberID)
+	disconnectErr := h.disconnect(ctx, boardID, memberID, disconnectUntil)
 	// Even if that failed: the next attempt finds no membership and tells nobody.
 	if isMember {
 		h.broadcaster.Broadcast(ctx, boardID, broadcast.Message{Type: broadcast.MemberRemoved, Member: memberID})
@@ -82,6 +86,36 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// disconnectLimit bounds how long closing the WebSockets of someone removed is
+// tried. On a Lambda, which is stopped at its deadline, that ends answerReserve
+// before it, to still tell the board and answer.
+const (
+	disconnectLimit = 5 * time.Second
+	answerReserve   = 500 * time.Millisecond
+)
+
+// disconnect closes someone's WebSockets on the board, and tries again until the
+// given time if that fails: they have vanished from the owner's list of members
+// by then, so nobody would repeat the removal.
+func (h *Handler) disconnect(ctx context.Context, boardID, userID string, until time.Time) error {
+	if !time.Now().Before(until) {
+		return h.broadcaster.Disconnect(ctx, boardID, userID)
+	}
+	ctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
+	for pause := 100 * time.Millisecond; ; pause *= 2 {
+		err := h.broadcaster.Disconnect(ctx, boardID, userID)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
 }
 
 // deleteMembership deletes a membership that isn't the owner's, provided the
