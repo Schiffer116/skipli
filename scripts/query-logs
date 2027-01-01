@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Reads the API's log: Development's in CloudWatch, or a local one.
+#
+# Usage: scripts/query-logs <question> [option...]
+#   errors       errors and warnings, grouped, the most frequent first
+#   slow         the slowest requests, with the share that AWS took
+#   id <id>      every line with this id, in order: of a request, change, person,
+#                connection, or a run of the Lambda
+#   board <id>   every line of a board, in order
+#   recent       every line, in order
+# Options:
+#   --since <time>   how far back: 30s, 15m, 2h or 7d (default 1h; 10m for recent)
+#   --env dev|prod   the environment (default dev)
+#   --file <path>    a local log instead, or - for standard input. It is read whole
+#                    unless --since is given
+#   --limit <n>      at most so many lines or groups (default 50)
+#   --json           the lines as they are, one JSON object each, not grouped
+#
+# A local log is JSON only if it doesn't go to a terminal:
+#   make -C api run 2> api.log
+#   journalctl --unit skipli --output cat | scripts/query-logs errors --file -
+# CloudWatch uses AWS_PROFILE (for Development iamadmin-general by default). A new
+# line can be found there after some seconds.
+set -euo pipefail
+
+usage() { sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p}' "$0" >&2; exit 2; }
+fail() { echo "$*" >&2; exit 2; }
+
+question=${1:-}
+[ $# -gt 0 ] && shift
+id=''
+case $question in
+  errors | slow | recent) ;;
+  id | board)
+    id=${1:-}
+    # Only what an id consists of, as it becomes part of a query.
+    [[ $id =~ ^[A-Za-z0-9_=-]{8,}$ ]] || fail "usage: query-logs $question <id>, which has at least 8 letters, digits, - or _"
+    shift
+    ;;
+  *) usage ;;
+esac
+
+since='' environment=dev file='' limit=50 json=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    --json) json=1; shift; continue ;;
+    --since | --env | --file | --limit) [ $# -gt 1 ] || fail "$1 needs a value" ;;
+    *) fail "unknown option $1" ;;
+  esac
+  case $1 in
+    --since) since=$2 ;;
+    --env) environment=$2 ;;
+    --file) file=$2 ;;
+    --limit) limit=$2 ;;
+  esac
+  shift 2
+done
+[[ $limit =~ ^[1-9][0-9]{0,3}$ ]] || fail "--limit is a number from 1 to 9999"
+[[ $environment =~ ^(dev|prod)$ ]] || fail "--env is dev or prod"
+if [ -z "$since" ] && [ -z "$file" ]; then
+  since=1h
+  [ "$question" != recent ] || since=10m
+fi
+start=0
+if [ -n "$since" ]; then
+  [[ $since =~ ^([1-9][0-9]{0,5})([smhd])$ ]] || fail "--since is a time such as 15m, 2h or 7d"
+  declare -A seconds=([s]=1 [m]=60 [h]=3600 [d]=86400)
+  start=$(($(date +%s) - BASH_REMATCH[1] * seconds[${BASH_REMATCH[2]}]))
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# cloudwatch <filter> answers {"text", "time"} for each line that matches, the
+# latest 10,000, which is all that CloudWatch Logs Insights returns.
+cloudwatch() {
+  local query status answer
+  query=$(aws logs start-query --log-group-name /aws/lambda/SkipliAPI \
+    --start-time "$start" --end-time "$(($(date +%s) + 60))" --query queryId --output text \
+    --query-string "fields @timestamp, @message | filter $1 | sort @timestamp desc | limit 10000")
+  while :; do
+    answer=$(aws logs get-query-results --query-id "$query" --output json)
+    status=$(jq -r .status <<<"$answer")
+    case $status in
+      Complete) break ;;
+      Scheduled | Running) sleep 1 ;;
+      *) fail "the query ended as $status" ;;
+    esac
+  done
+  if [ "$(jq '.results | length' <<<"$answer")" -ge 10000 ]; then
+    echo "Only the latest 10,000 lines are read: choose a shorter --since." >&2
+  fi
+  jq -c '.results[] | map({(.field): .value}) | add | {text: ."@message", time: (."@timestamp" | sub(" "; "T") + "Z")}' <<<"$answer"
+}
+
+# What Lambda writes itself when our program can't: its time limit, or a crash.
+crash='Task timed out|Status: (timeout|error)|Runtime exited|^fatal error:|^panic:'
+if [ -n "$file" ]; then
+  if [ "$file" = - ]; then cat; else cat -- "$file"; fi | jq -cR '{text: .}' >"$work/lines"
+else
+  export AWS_REGION
+  AWS_REGION=$(sed -n 's/^region *= *"\(.*\)"/\1/p' "$(dirname "$0")/../infra/env/$environment.tfvars")
+  if [ "$environment" = dev ]; then export AWS_PROFILE=${AWS_PROFILE:-iamadmin-general}; fi
+  case $question in
+    errors) cloudwatch "@message like /\"level\":\"(ERROR|WARN)\"/ or @message like /$crash/" ;;
+    slow) cloudwatch '@message like /"ms":/ and @message like /"status":/' ;;
+    id | board) cloudwatch "@message like \"$id\" and @message not like /^(START|END) /" ;;
+    recent) cloudwatch '@message not like /^(START|END) /' ;;
+  esac >"$work/lines"
+  # Lambda's own lines tell how long a start took, and whether the run was ended.
+  if [ "$question" = id ]; then
+    runs=$(jq -rn '[inputs.text | fromjson? | .lambda_request_id? // empty] | unique[:50] | join("|")' "$work/lines")
+    if [[ $runs =~ ^[0-9a-f|-]+$ ]]; then
+      cloudwatch "@message like /$runs/ and (@message like /^REPORT / or @message like /$crash/)" >>"$work/lines"
+    fi
+  fi
+fi
+
+jq -rn --arg question "$question" --arg id "$id" --argjson start "$start" --argjson limit "$limit" \
+  --arg json "$json" --arg crash "$crash" '
+  # Seconds since 1970 of a time such as 2027-01-01T15:39:29.3+07:00.
+  def epoch:
+    (.[0:19] + "Z" | fromdate) - (capture("(?<sign>[+-])(?<h>\\d\\d):(?<m>\\d\\d)$")? // {sign: "+", h: "0", m: "0"}
+      | (if .sign == "-" then -1 else 1 end) * ((.h | tonumber) * 3600 + (.m | tonumber) * 60));
+  def fraction: capture("(?<f>\\.\\d{1,3})")? // {f: ".000"} | .f;
+  def instant: if . == null then infinite else epoch + (fraction | "0" + . | tonumber) end;
+  def clock: if . == null then "-" else (epoch | strflocaltime("%m-%d %H:%M:%S")) + fraction end;
+  def cell($width): tostring | . + " " * ([$width - length, 0] | max);
+  def shown: if type == "string" and test("[ \"]") then tojson else tostring end;
+  def line:
+    "\(.time | clock | cell(18)) \(.level | cell(5)) \(.msg)"
+    + (to_entries | map(select(.key | IN("time", "level", "msg", "stack") | not) | " \(.key)=\(.value | shown)") | add // "")
+    + (if .stack then "\n" + (.stack | rtrimstr("\n") | gsub("(?m)^"; "    ")) else "" end);
+
+  def run: capture("(?<id>[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})")? // {} | {lambda_request_id: .id};
+
+  # A line of ours, or one that Lambda or Go wrote when our program could not.
+  def parsed:
+    (.text | fromjson? | select(type == "object" and has("msg") and has("level")))
+    // (.time as $time | .text | gsub("\\s+"; " ") | rtrimstr(" ")
+        | if startswith("REPORT ") then
+            {time: $time, level: (if test("Status: (timeout|error)") then "ERROR" else "INFO" end), msg: "lambda_report"} + run + {text: sub("^REPORT RequestId: \\S+ "; "")}
+          elif test($crash) then {time: $time, level: "ERROR", msg: "lambda_failure"} + run + {text: .}
+          else null end);
+
+  [inputs] as $read
+  | [$read[] | parsed | select(. != null)] as $known
+  | [$known[]
+      | select(.time == null or $start == 0 or (.time | instant) >= $start)
+      | select(if $question == "errors" then .level == "ERROR" or .level == "WARN"
+          elif $question == "slow" then (.ms? | type) == "number" and has("status")
+          elif $question == "board" then .board_id == $id
+          elif $question == "id" then any(.[]; . == $id) or (.msg | startswith("lambda_"))
+          else true end)]
+  | (if $question == "slow" then sort_by(-.ms) else sort_by(.time | instant) end) as $lines
+  | (if ($read | length) > ($known | length)
+      then "\(($read | length) - ($known | length)) lines in another form are left out.\n" | stderr | empty else empty end),
+    if ($lines | length) == 0 then "Nothing found.\n" | stderr | empty
+    elif $json != "" then (if $question == "slow" then $lines[:$limit] else $lines[-$limit:] end)[] | tojson
+    elif $question == "errors" then
+      "COUNT  LEVEL  LAST               WHAT",
+      ($lines | group_by([.level, .msg, .error, .aws_operation, .aws_retry_error, .route, .status, (.text | tostring | gsub("[0-9a-f-]{36}|[0-9.]+"; ""))])
+        | sort_by(-length)[:$limit][]
+        | length as $count | max_by(.time | if . then instant else 0 end)
+        | "\($count | cell(6)) \(.level | cell(6)) \(.time | clock | cell(18)) \(.msg)"
+          + ([.route, .status, .error, .aws_operation, .aws_retry_error, .text] | map(select(. != null) | "  \(.)") | add // "")
+          + "  \(.request_id // "")")
+    elif $question == "slow" then
+      "MS       AWS   CALLS  RETRIES  COLD   STATUS  TIME               ROUTE",
+      ($lines[:$limit][]
+        | "\(.ms | round | cell(8)) \((if .ms > 0 then (.aws_ms // 0) / .ms * 100 | round else 0 end | tostring + "%") | cell(5)) \(.aws_calls // "-" | cell(6)) \(.aws_retries // "-" | cell(8)) \(.cold // false | cell(6)) \(.status | cell(7)) \(.time | clock | cell(18)) \(.route // .msg)  \(.request_id // "")")
+    else
+      (if ($lines | length) > $limit then "The last \($limit) of \($lines | length) lines:\n" | stderr | empty else empty end),
+      ($lines[-$limit:][] | line)
+    end
+' "$work/lines"

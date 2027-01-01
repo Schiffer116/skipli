@@ -21,7 +21,7 @@ see each other's changes as they happen.
 | `api/`       | API and `skipli-cli`: Go                                   |
 | `infra/`     | AWS infrastructure: Terraform                              |
 | `benchmark/` | Benchmark of the API on servers: scripts, results, report  |
-| `scripts/`   | Helpers for end-to-end testing against Development         |
+| `scripts/`   | Helpers for end-to-end testing, and for reading the log    |
 
 ## Architecture
 
@@ -136,7 +136,32 @@ make -C api test vet
 cd ui && pnpm lint && pnpm test && pnpm build
 terraform -chdir=infra test
 cd infra && node --test tests/cloudfront_functions.test.mjs
+node --test scripts/query-logs.test.mjs
 ```
+
+## Reading the log
+
+`scripts/query-logs` reads the API's log from CloudWatch, which keeps it for 30
+days. It needs `aws`, `jq` and credentials that may read it:
+
+```bash
+scripts/query-logs errors --since 1d      # errors and warnings, grouped
+scripts/query-logs slow                   # the slowest requests, and AWS's share
+scripts/query-logs id <id>                # one request, change, person or connection
+scripts/query-logs board <id> --since 2h
+scripts/query-logs recent                 # the last 10 minutes
+```
+
+It reads Development's last hour unless `--env prod` or `--since` say otherwise.
+Each answer of the API has its request's id in the header `X-Request-Id`. A local
+log is read with `--file`, if it was written to a file, as it is text on a terminal:
+
+```bash
+make -C api run 2> api.log
+scripts/query-logs errors --file api.log
+```
+
+Without arguments it describes all its options.
 
 ## Benchmark
 

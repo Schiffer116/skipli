@@ -43,6 +43,13 @@ chrome-devtools-axi quirks:
 `--url http://localhost:3417`; sign in without a terminal with `login <address>`,
 `scripts/e2e-code`, `login --code <code>`).
 
+# Reading the log
+
+To find out why something failed or was slow, ask `scripts/query-logs`: `errors`,
+`slow`, `id <id>` (such as the `X-Request-Id` of an answer), `board <id>` or
+`recent`, each with `--since 2h` and the like. It reads Development, or a local
+API's log with `--file api.log` after `make -C api run 2> api.log`.
+
 # The deployed Development site
 
 It is private (see "Private link" in `README.md`): without the link's key the site,
