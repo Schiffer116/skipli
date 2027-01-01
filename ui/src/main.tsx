@@ -89,9 +89,6 @@ const router = createBrowserRouter([
     ],
   },
 ]);
-// A teammate renamed the open board: load its data again.
-socket.onUpdated(() => void router.revalidate());
-
 // A teammate deleted the open board: leave it, and forget the device's copy.
 socket.onDeleted((boardId, userId) => {
   void forgetBoard(userId, boardId);

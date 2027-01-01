@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Outlet, useLoaderData } from "react-router";
 
 import { GUEST } from "@/offline/guest";
 import { make } from "@/offline/pending";
 import { revisionOf } from "@/utils/revision";
+import { socket } from "@/utils/socket";
 
 import Header from "./Header";
 import OfflineBanner from "./OfflineBanner";
@@ -23,6 +24,18 @@ function Boards({
 }) {
   const [favorites, setFavorites] = useState(loaderData.favorites);
   const [me, setMe] = useState(loaderData.me);
+
+  // A teammate renamed the open board.
+  useEffect(
+    () =>
+      socket.onUpdated((boardId, { name }) => {
+        if (name === undefined) return;
+        setFavorites((favorites) =>
+          favorites.map((f) => (f.id === boardId ? { ...f, name } : f)),
+        );
+      }),
+    [],
+  );
 
   const toggleFavorite = async (board: Favorite) => {
     const old = favorites;

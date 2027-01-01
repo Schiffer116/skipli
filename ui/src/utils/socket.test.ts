@@ -163,7 +163,9 @@ describe("a board's socket", () => {
       type: "board",
       board: { name: "Plans", description: "Q4" },
     });
-    expect(updated).toHaveBeenCalledOnce();
+    expect(updated.mock.calls).toEqual([
+      ["b1", { name: "Plans", description: "Q4" }],
+    ]);
     last().reply({ type: "deleted" });
     expect(deleted).toHaveBeenCalledWith("b1", "alice");
   });

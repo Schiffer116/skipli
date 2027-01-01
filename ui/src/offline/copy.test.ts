@@ -17,6 +17,7 @@ import {
   pendingStore,
   saveBoard,
   saveList,
+  updateBoard,
 } from "./copy";
 
 const me = { id: "u1", email: "me@example.com", name: "Me" };
@@ -49,6 +50,22 @@ beforeEach(async () => {
 afterEach(async () => {
   await deleteCopy(me.id);
   await deleteCopy(other.id);
+});
+
+describe("updateBoard", () => {
+  it("renames the board in the list too", async () => {
+    await saveBoard(me.id, saved("b1"));
+    await saveList(me.id, {
+      boards: [listed("b1")],
+      teamBoards: [listed("b2")],
+    });
+    await updateBoard(me.id, "b1", { name: "Renamed" });
+    expect((await loadBoard(me.id, "b1"))?.name).toBe("Renamed");
+    expect(await loadList(me.id)).toMatchObject({
+      boards: [{ ...listed("b1"), name: "Renamed" }],
+      teamBoards: [listed("b2")],
+    });
+  });
 });
 
 describe("saveList", () => {
