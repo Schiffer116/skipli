@@ -261,7 +261,8 @@ aws lambda get-function-configuration --function-name SkipliAPI \
   --query Environment --output json > environment.json
 jq '.Variables.BOARD_DECODER = "sdk"' environment.json > environment_sdk.json
 aws lambda update-function-configuration --function-name SkipliAPI \
-  --environment file://environment_sdk.json
+  --environment file://environment_sdk.json \
+  --query LastUpdateStatus --output text   # without it, every variable is printed
 aws lambda wait function-updated-v2 --function-name SkipliAPI
 ```
 
