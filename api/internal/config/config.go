@@ -4,7 +4,7 @@ package config
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/board"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 type Config struct {
@@ -31,8 +32,11 @@ type Config struct {
 	Tokens     *auth.TokenVerifier
 	// BoardDecoder decodes a board when it is opened.
 	BoardDecoder board.Decoder
+	// Started is what the log says of this part of the start.
+	Started []slog.Attr
 }
 
+// Load ends the program if a setting is missing or wrong.
 func Load() Config {
 	ctx := context.Background()
 
@@ -40,7 +44,7 @@ func Load() Config {
 	clientID := os.Getenv("USER_POOL_CLIENT_ID")
 	table := os.Getenv("TABLE_NAME")
 	if poolID == "" || clientID == "" {
-		log.Fatal("USER_POOL_ID and USER_POOL_CLIENT_ID must be set")
+		stop("USER_POOL_ID and USER_POOL_CLIENT_ID must be set")
 	}
 	if table == "" {
 		table = "Skipli"
@@ -48,19 +52,26 @@ func Load() Config {
 
 	decoder, err := board.ParseDecoder(os.Getenv("BOARD_DECODER"))
 	if err != nil {
-		log.Fatalf("BOARD_DECODER: %v", err)
+		stop("BOARD_DECODER: " + err.Error())
 	}
-	log.Printf("board decoder: %s", decoder)
 
+	begun := time.Now()
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(newHTTPClient()))
 	if err != nil {
-		log.Fatalf("unable to load SDK config: %v", err)
+		stop("unable to load SDK config: " + err.Error())
 	}
+	cfg.APIOptions = append(cfg.APIOptions, requestlog.MeasureCalls)
+	configured := time.Now()
 
 	poolRegion, _, _ := strings.Cut(poolID, "_")
 	tokens, err := auth.NewTokenVerifier(ctx, poolRegion, poolID, clientID)
 	if err != nil {
-		log.Fatalf("unable to load user pool keys: %v", err)
+		stop("unable to load user pool keys: " + err.Error())
+	}
+	started := []slog.Attr{
+		slog.String("board_decoder", string(decoder)),
+		slog.Float64("aws_configuration_ms", requestlog.Milliseconds(configured.Sub(begun))),
+		slog.Float64("signing_keys_ms", requestlog.Milliseconds(time.Since(configured))),
 	}
 
 	return Config{
@@ -72,7 +83,13 @@ func Load() Config {
 		PoolRegion:   poolRegion,
 		Tokens:       tokens,
 		BoardDecoder: decoder,
+		Started:      started,
 	}
+}
+
+func stop(reason string) {
+	slog.Error("not started", "error", reason)
+	os.Exit(1)
 }
 
 // maxIdleConnections is how many connections to one AWS service stay open for

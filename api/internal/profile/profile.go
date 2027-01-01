@@ -3,7 +3,6 @@ package profile
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const maxNameLength = 50
@@ -104,7 +104,7 @@ func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
 
 	names, err := h.store.Names(ctx, []auth.User{user})
 	if err != nil {
-		log.Printf("failed to get profile: %v", err)
+		requestlog.Error(ctx, "failed to get profile", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -142,7 +142,7 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 	item := Key(user.ID)
 	item["Name"] = &types.AttributeValueMemberS{Value: name}
 	if _, err := h.store.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(h.store.table), Item: item}); err != nil {
-		log.Printf("failed to save profile: %v", err)
+		requestlog.Error(ctx, "failed to save profile", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

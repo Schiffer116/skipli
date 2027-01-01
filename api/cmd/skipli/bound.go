@@ -6,11 +6,14 @@ import (
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const (
@@ -39,8 +42,11 @@ const (
 
 // newServer has no limit for an idle connection or an open WebSocket, nor for
 // how long the API works on an answer.
-func newServer(address string, handler http.Handler) *http.Server {
-	return &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: longestPause, MaxHeaderBytes: maximumHeaders}
+func newServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler: handler, ReadHeaderTimeout: longestPause, MaxHeaderBytes: maximumHeaders,
+		ErrorLog: log.New(requestlog.ServerErrors{}, "", 0),
+	}
 }
 
 // boundRequests answers 503 at once to what comes while maximum requests are in
@@ -54,7 +60,8 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 	refuse := func(w http.ResponseWriter) {
 		if refusals.Add(1) == 1 {
 			time.AfterFunc(refusalInterval, func() {
-				log.Printf("refused %d requests in %v, as too many were in progress", refusals.Swap(0), refusalInterval)
+				slog.Error("requests refused, as too many were in progress",
+					"count", refusals.Swap(0), "seconds", refusalInterval.Seconds(), "maximum", maximum)
 			})
 		}
 		w.Header().Set("Retry-After", "1")
@@ -65,6 +72,7 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 			// An open WebSocket would hold its body's memory for hours. No app
 			// sends one.
 			if len(req.Header.Values("Upgrade")) > 0 {
+				logUnreceived(http.StatusBadRequest)
 				w.Header().Set("Connection", "close")
 				http.Error(w, "a WebSocket request has no body", http.StatusBadRequest)
 				return
@@ -77,6 +85,7 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 				if status == http.StatusServiceUnavailable {
 					refuse(w)
 				} else {
+					logUnreceived(status)
 					http.Error(w, http.StatusText(status), status)
 				}
 				return
@@ -94,6 +103,9 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 		next.ServeHTTP(&boundedWriter{ResponseWriter: w, leave: leave}, req)
 	})
 }
+
+// logUnreceived stands in for the line of a request that never reached the router.
+func logUnreceived(status int) { slog.Info("request not received whole", "status", status) }
 
 // bodyMemory is how many bytes the bodies of requests take, without the first
 // smallBody of each: a small one, such as a sign-in, always fits.

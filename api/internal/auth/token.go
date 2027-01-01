@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const (
@@ -48,10 +51,24 @@ type TokenVerifier struct {
 
 func NewTokenVerifier(ctx context.Context, region, poolID, clientID string) (*TokenVerifier, error) {
 	issuer := fmt.Sprintf("https://cognito-idp.%s.amazonaws.com/%s", region, poolID)
-	keys, err := keyfunc.NewDefaultCtx(ctx, []string{issuer + "/.well-known/jwks.json"})
+	var fetched atomic.Bool
+	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{issuer + "/.well-known/jwks.json"}, keyfunc.Override{
+		RefreshErrorHandlerFunc: func(string) func(context.Context, error) {
+			return func(ctx context.Context, err error) {
+				if !fetched.Load() {
+					requestlog.Error(ctx, "no signing keys, so nobody counts as signed in", err)
+					return
+				}
+				// A Lambda is frozen between requests, so a refresh often times out
+				// on waking. The keys from before stay in use.
+				requestlog.Warn(ctx, "failed to refresh the signing keys", err)
+			}
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
+	fetched.Store(true)
 	return NewTokenVerifierWithKeyfunc(keys.Keyfunc, issuer, clientID), nil
 }
 
@@ -136,6 +153,7 @@ func (t *TokenVerifier) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}
+		requestlog.SetUser(req.Context(), user.ID)
 
 		if owner := req.Header.Get(SessionOwnerHeader); owner != "" {
 			if !user.Is(owner) {

@@ -3,16 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 func get(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
@@ -119,8 +120,9 @@ func TestAWebSocketCountsOnlyWhileItConnects(t *testing.T) {
 func TestRefusalsAreCountedInOneLineForEachInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var lines bytes.Buffer
-		log.SetOutput(&lines)
-		defer log.SetOutput(os.Stderr)
+		before := slog.Default()
+		slog.SetDefault(requestlog.New(&lines, false, slog.LevelInfo))
+		defer slog.SetDefault(before)
 		answer := make(chan struct{})
 		server := boundRequests(1, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-answer }))
 		go get(t, server, "/")
@@ -134,7 +136,7 @@ func TestRefusalsAreCountedInOneLineForEachInterval(t *testing.T) {
 		}
 		close(answer)
 		synctest.Wait()
-		for _, want := range []string{"refused 3 requests in 10s, as too many were in progress", "refused 2 requests"} {
+		for _, want := range []string{`"level":"ERROR","msg":"requests refused, as too many were in progress","count":3,"seconds":10`, `"count":2`} {
 			if strings.Count(lines.String(), want) != 1 {
 				t.Errorf("logged %q, want %q once", lines.String(), want)
 			}

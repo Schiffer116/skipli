@@ -1,17 +1,20 @@
 package realtime
 
 import (
+	"cmp"
 	"context"
-	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 
 	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // Limits are API Gateway's WebSocket limits, which the local relay enforces
@@ -35,33 +38,42 @@ func (h *Handler) ServeLocal(limits Limits) http.HandlerFunc {
 }
 
 func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Limits) {
-	ctx := req.Context()
+	ctx, record := requestlog.Begin(req.Context(), req.Header.Get(requestlog.Header))
+	connection := slog.String("connection_id", uuid.NewString())
+	refuse := func(text string, status int) {
+		record.Finish(ctx, "socket_refused", status, connection)
+		http.Error(w, text, status)
+	}
 
 	user, err := h.tokens.VerifyCookies(req.Header.Get("Cookie"))
 	if err != nil {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
+		refuse("invalid token", http.StatusUnauthorized)
 		return
 	}
+	requestlog.SetUser(ctx, user.ID)
 
 	if !user.Is(req.URL.Query().Get(ownerParameter)) {
-		http.Error(w, "someone else is signed in", http.StatusPreconditionFailed)
+		refuse("someone else is signed in", http.StatusPreconditionFailed)
 		return
 	}
 
 	boardID := req.URL.Query().Get("boardId")
+	requestlog.SetBoard(ctx, boardID)
 	person, allowed, err := h.admit(ctx, boardID, user)
 	if err != nil {
-		log.Printf("failed to check membership: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		requestlog.Error(ctx, "failed to check membership", err)
+		refuse(err.Error(), http.StatusInternalServerError)
 		return
 	}
 	if allowed != http.StatusOK {
-		http.Error(w, http.StatusText(allowed), allowed)
+		refuse(http.StatusText(allowed), allowed)
 		return
 	}
 
 	conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{OriginPatterns: []string{"localhost:*"}})
 	if err != nil {
+		// Accept has answered already, with a status that it doesn't tell.
+		record.Finish(ctx, "socket_refused", http.StatusBadRequest, connection)
 		return
 	}
 	defer conn.CloseNow()
@@ -84,28 +96,44 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	}()
 	// As in connect: someone removed meanwhile is found by disconnectLocal or here.
 	if member, err := access.IsMember(ctx, h.db, h.table, boardID, user.ID); err != nil || !member {
-		log.Printf("closed a board socket: still a member: %t, %v", member, err)
+		status := http.StatusForbidden
+		if err != nil {
+			requestlog.Error(ctx, "failed to check membership again", err)
+			status = http.StatusInternalServerError
+		}
+		record.Finish(ctx, "socket_refused", status, connection)
 		conn.Close(websocket.StatusPolicyViolation, "Not a member")
 		return
 	}
 	h.sendPresence(ctx, boardID, "")
+	record.Finish(ctx, "socket_connected", http.StatusOK, connection)
+	opened := time.Now()
+	var closedFor atomic.Value // the limit for which this side closed it, if it did
+	code := websocket.StatusCode(-1)
+	defer func() {
+		limit, _ := closedFor.Load().(string)
+		slog.LogAttrs(ctx, slog.LevelInfo, "socket_closed", connection,
+			slog.Float64("open_s", time.Since(opened).Round(time.Second).Seconds()),
+			slog.Int("close_code", int(code)), slog.String("limit", cmp.Or(limit, "none")))
+	}()
 
 	// API Gateway closes a connection that's idle or at the end of its
 	// lifetime with 1001 Going Away. A read that times out would drop the
 	// line without a close frame instead (1006), so timers close it.
-	goAway := func(why string) func() {
+	goAway := func(limit string) func() {
 		return func() {
-			log.Print(why)
+			closedFor.Store(limit)
 			conn.Close(websocket.StatusGoingAway, "Going away")
 		}
 	}
-	lifetime := time.AfterFunc(limits.Lifetime, goAway(fmt.Sprintf("closed a board socket at the end of its %v lifetime", limits.Lifetime)))
+	lifetime := time.AfterFunc(limits.Lifetime, goAway("lifetime"))
 	defer lifetime.Stop()
-	idle := time.AfterFunc(limits.Idle, goAway(fmt.Sprintf("closed a board socket idle for %v", limits.Idle)))
+	idle := time.AfterFunc(limits.Idle, goAway("idle"))
 	defer idle.Stop()
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
+			code = websocket.CloseStatus(err)
 			return
 		}
 		idle.Reset(limits.Idle)
@@ -117,7 +145,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	}
 }
 
-func (h *Handler) broadcastLocal(ctx context.Context, boardID string, data []byte) {
+func (h *Handler) broadcastLocal(ctx context.Context, boardID string, data []byte, reached *deliveries) {
 	h.mu.Lock()
 	peers := make([]*websocket.Conn, 0, len(h.rooms[boardID]))
 	for peer := range h.rooms[boardID] {
@@ -127,7 +155,17 @@ func (h *Handler) broadcastLocal(ctx context.Context, boardID string, data []byt
 
 	var wg sync.WaitGroup
 	for _, peer := range peers {
-		wg.Go(func() { peer.Write(ctx, websocket.MessageText, data) })
+		wg.Go(func() {
+			err := peer.Write(ctx, websocket.MessageText, data)
+			switch {
+			case err == nil:
+				reached.delivered.Add(1)
+			case ctx.Err() != nil:
+				reached.failed.Add(1)
+			default:
+				reached.gone.Add(1)
+			}
+		})
 	}
 	wg.Wait()
 }

@@ -2,7 +2,7 @@ package boardchange
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -10,6 +10,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/board"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // maxBody is far more than any Board change needs.
@@ -50,7 +51,7 @@ func (h *Handler) post(w http.ResponseWriter, req *http.Request) {
 	if err := h.store.Apply(req.Context(), change); err != nil {
 		status := Status(err)
 		if status == http.StatusInternalServerError {
-			log.Printf("failed to apply %s: %v", change.Type, err)
+			requestlog.Error(req.Context(), "failed to apply change", err, slog.String("type", change.Type))
 			http.Error(w, "failed to apply change", status)
 			return
 		}
