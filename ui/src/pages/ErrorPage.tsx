@@ -2,10 +2,11 @@ import { useEffect } from "react";
 import { isRouteErrorResponse, Link, useRouteError } from "react-router";
 import { CircleAlert, CloudOff, SearchX, ShieldAlert } from "lucide-react";
 
-import { NOT_OFFLINE } from "./Boards/loaders";
+import type { NotOffline } from "./Boards/loaders";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import type { FailedRequest } from "@/utils/throwIfNotOk";
 import { isUnreachable } from "@/utils/unreachable";
 
 type ErrorCopy = {
@@ -14,11 +15,35 @@ type ErrorCopy = {
   message: string;
   Icon: typeof CircleAlert;
   retryable: boolean;
+  // Whether signing in again may help.
+  signIn?: boolean;
 };
+
+const notOffline: Record<NotOffline, ErrorCopy> = {
+  "board offline": {
+    title: "Not available offline",
+    message:
+      "This board hasn't been opened on this device, so it isn't saved here. Boards you open while online stay available offline.",
+    Icon: CloudOff,
+    retryable: true,
+  },
+  "signed-out offline": {
+    title: "You're offline",
+    message: "Sign in once while online to use Skipli offline on this device.",
+    Icon: CloudOff,
+    retryable: true,
+  },
+};
+
+const isNotOffline = (about: unknown): about is NotOffline =>
+  typeof about === "string" && Object.hasOwn(notOffline, about);
 
 function describe(error: unknown): ErrorCopy {
   if (isRouteErrorResponse(error)) {
-    switch (error.status) {
+    const about: FailedRequest | NotOffline | null = error.data;
+    if (isNotOffline(about)) return notOffline[about];
+    // Only a page or a board can be missing or someone else's.
+    switch (about === "other" || about === "session" ? null : error.status) {
       case 404:
         return {
           status: 404,
@@ -37,22 +62,6 @@ function describe(error: unknown): ErrorCopy {
           Icon: ShieldAlert,
           retryable: false,
         };
-      case NOT_OFFLINE:
-        return error.data === "board"
-          ? {
-              title: "Not available offline",
-              message:
-                "This board hasn't been opened on this device, so it isn't saved here. Boards you open while online stay available offline.",
-              Icon: CloudOff,
-              retryable: true,
-            }
-          : {
-              title: "You're offline",
-              message:
-                "Sign in once while online to use Skipli offline on this device.",
-              Icon: CloudOff,
-              retryable: true,
-            };
       default:
         return {
           status: error.status,
@@ -63,6 +72,7 @@ function describe(error: unknown): ErrorCopy {
               : "This request couldn't be completed.",
           Icon: CircleAlert,
           retryable: true,
+          signIn: about === "session",
         };
     }
   }
@@ -104,7 +114,7 @@ export default function ErrorPage({
   fullPage?: boolean;
 }) {
   const error = useRouteError();
-  const { status, title, message, Icon, retryable } = describe(error);
+  const { status, title, message, Icon, retryable, signIn } = describe(error);
 
   useEffect(() => {
     document.title = `${title} · Skipli`;
@@ -117,7 +127,7 @@ export default function ErrorPage({
     // Expected HTTP errors (404, 403, not available offline) and a lost
     // connection aren't bugs; anything else is.
     if (isRouteErrorResponse(error)) {
-      if (error.status >= 500 && error.status !== NOT_OFFLINE) {
+      if (error.status >= 500 && !isNotOffline(error.data)) {
         console.error(error);
       }
     } else if (!isUnreachable(error)) {
@@ -148,13 +158,18 @@ export default function ErrorPage({
           </div>
         </div>
 
-        <div className="flex gap-2 pl-12">
+        <div className="flex flex-wrap gap-2 pl-12">
           <Button asChild>
             <Link to="/boards">Go to your boards</Link>
           </Button>
           {retryable && (
             <Button variant="outline" onClick={() => window.location.reload()}>
               Try again
+            </Button>
+          )}
+          {signIn && (
+            <Button asChild variant="outline">
+              <Link to="/login">Sign in again</Link>
             </Button>
           )}
         </div>

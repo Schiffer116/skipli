@@ -10,7 +10,8 @@ import type { CardType } from "@/pages/Boards/Board/Card";
 const fetches: { url: string; init: RequestInit }[] = [];
 let answer: () => number | "unreachable" = () => 200;
 
-vi.mock("@/utils/apiFetch", () => ({
+vi.mock("@/utils/apiFetch", async (original) => ({
+  ...(await original()),
   apiFetch: async (url: string, init: RequestInit) => {
     fetches.push({ url, init });
     const status = answer();

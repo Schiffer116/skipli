@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { Me } from "@/pages/Boards/loaders";
-import { apiFetch } from "@/utils/apiFetch";
+import { apiFetch, isRefreshFailure } from "@/utils/apiFetch";
 
 import { alreadySaved, toRequest, touchedIds, type Change } from "./changes";
 import { pendingStore, type PendingChange } from "./copy";
@@ -36,8 +36,8 @@ export type PendingState = {
   // Boards, cards and tasks with waiting changes.
   waitingIds: Set<string>;
   sending: boolean;
-  // The server said this person's session is over: nothing is sent until
-  // they sign in again.
+  // This person's session is over, or couldn't be refreshed: nothing is sent
+  // until the app finds them signed in again.
   paused: boolean;
   // Changes dropped since the person was last told.
   dropped: number;
@@ -90,6 +90,9 @@ type Answer = "accepted" | "retry" | "paused" | "dropped";
 
 // The one reading of what the server answered to a change.
 function classify(change: Change, res: Response | null): Answer {
+  // Someone else may sign in before the next attempt, which would then go out
+  // as theirs. So it waits until it is known again who is signed in.
+  if (res && isRefreshFailure(res)) return "paused";
   if (!res || res.status >= 500 || res.status === 429) return "retry";
   if (res.ok || alreadySaved(change, res.status)) return "accepted";
   // apiFetch has already tried to refresh the session.

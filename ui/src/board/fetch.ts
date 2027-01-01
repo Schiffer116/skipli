@@ -24,7 +24,7 @@ export async function fetchBoard(
   if (res.status === 403 || res.status === 404) {
     await forgetBoard(userId, boardId);
   }
-  throwIfNotOk(res);
+  throwIfNotOk(res, "board");
   const fetched: FetchedBoard = await res.json();
 
   const pending = await loadPending(userId);
