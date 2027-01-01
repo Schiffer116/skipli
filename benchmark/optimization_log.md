@@ -377,3 +377,35 @@ a few percent, as their WebSockets leave less room for garbage.
 Fewer requests at once do not lower the memory: 128 instead of 2,400, with the limit
 of 1,500 MiB, peaked at 1,530 MB. But 491 instead of some 345 requests/s were
 answered, with a p95 of 0.2 instead of 4 seconds.
+
+## Kept: the app tries a lost WebSocket again at growing, random intervals
+
+After a refused or lost WebSocket the app read the whole board, waited 3 seconds,
+connected, and began again, for as long as it took. After a short crowd those tries kept
+a server with the bound of 128 requests full, so it did not recover. Now the app waits
+first, 1 to 2 seconds and twice as long each time up to 15 to 30, asks only who is
+present, and connects if that is answered. Returning to the tab, or the connection coming
+back, ends the wait.
+
+350 requests/s, with 1,200/s for 4 seconds, from 5,000 people whose WebSockets try again
+as the app's do; the server with the bound, in 1,528 MiB; 3 runs each, in turns:
+
+| | Every 3 s | Growing waits |
+|---|---|---|
+| Normal requests refused, 0 to 9 s after the crowd | 21% | 17% |
+| 9 to 18 s | 24% | 16% |
+| 18 to 27 s | 24% | 10% |
+| 27 to 36 s | 23% | 2% |
+| People without live updates when the crowd ends | about 2,700 | about 2,400 |
+| 34 s later | 3,600 to 4,000, still growing | 240 to 460 |
+| Requests per second from trying again, 27 to 36 s after | 2,063 | 190 |
+
+**Growing waits alone made it worse** (one run: 42% of the normal requests refused in the
+36 s after the crowd, against 23%): each try still read the whole board, and the server
+then often refused the WebSocket, so its work was thrown away. Asking who is present makes
+the same checks for a small part of the work. Connecting first and asking only once refused
+was no clearer (one run: 11.9% against 13.8%), and would leave an expired session to be
+found by a failed try.
+
+The laptop ran on battery, at half the speed of the earlier tables, so the rates are about
+half of those of the crowd described for the bound, and the two are not comparable.

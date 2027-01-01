@@ -8,7 +8,12 @@ export type Person = { id: string; name: string; email: string };
 
 // API Gateway closes a connection that's been quiet for 10 minutes.
 const KEEPALIVE = 5 * 60_000;
-const RETRY = 3_000;
+// The longest wait before a lost or refused socket is opened again: the first
+// time, and doubled for each further one in a row, up to the last. Up to half
+// of it is taken off at random, so that the people a busy server lost or
+// refused together don't all come back together.
+const FIRST_RETRY = 2_000;
+const LAST_RETRY = 30_000;
 // How long a socket opened ahead of its board (joinEarly) stays open for the
 // board to take it over.
 const EARLY_HOLD = 10_000;
@@ -25,9 +30,11 @@ type Room = {
   // Teammates' changes received while opened ahead of its board, for the
   // board to take once it opens.
   early: BoardChange[] | null;
+  // Whether it waits to open the socket again, and how often in a row it has.
+  waiting: boolean;
+  retries: number;
   retry?: ReturnType<typeof setTimeout>;
   keepalive?: ReturnType<typeof setInterval>;
-  waitForOnline?: () => void;
   // Counts the Presence updates pushed, so a list read over HTTP that was
   // overtaken by a push is dropped.
   presenceSeen: number;
@@ -47,16 +54,16 @@ function setPeople(room: Room, people: Person[]) {
   presenceHandlers.forEach((handler) => handler(room.boardId, people));
 }
 
+const fetchPresence = ({ boardId, owner }: Room) =>
+  apiFetch(`/api/boards/${encodeURIComponent(boardId)}/presence`, { owner });
+
 // Everyone with the board open, now (yourself included) and after each
 // change to it. The socket only pushes changes, so the first list is read
 // over HTTP each time the socket opens.
 async function readPresence(room: Room, ws: WebSocket) {
   const seen = room.presenceSeen;
   try {
-    const res = await apiFetch(
-      `/api/boards/${encodeURIComponent(room.boardId)}/presence`,
-      { owner: room.owner },
-    );
+    const res = await fetchPresence(room);
     if (!res.ok) return;
     const people: Person[] = await res.json();
     if (room.ws === ws && room.presenceSeen === seen) {
@@ -107,49 +114,76 @@ function open(room: Room) {
     clearInterval(room.keepalive);
     if (room.ws !== ws) return;
     room.ws = null;
+    // One lost again soon after it opened counts as another in a row.
+    if (
+      room.openedAt !== undefined &&
+      performance.now() - room.openedAt >= LAST_RETRY
+    ) {
+      room.retries = 0;
+    }
     room.openedAt = undefined;
     // Nobody can be seen on a board while its socket is down.
     setPeople(room, []);
-    void reconnect(room);
+    retryLater(room);
   };
+}
+
+function retryLater(room: Room) {
+  room.waiting = true;
+  // Offline there's nothing to reach until the browser says the connection is
+  // back.
+  if (!navigator.onLine) return;
+  const longest = Math.min(FIRST_RETRY * 2 ** room.retries++, LAST_RETRY);
+  room.retry = setTimeout(
+    () => void reconnect(room),
+    longest * (1 - Math.random() / 2),
+  );
+}
+
+// The connection is back, or the person is back at this tab: they shouldn't
+// have to wait.
+function retryNow() {
+  rooms.forEach((room) => {
+    if (room.waiting) void reconnect(room);
+  });
+}
+const retryWhenVisible = () => {
+  if (document.visibilityState === "visible") retryNow();
+};
+
+function listenForReturn(change: "addEventListener" | "removeEventListener") {
+  window[change]("online", retryNow);
+  // Another window beside this one doesn't hide it.
+  window[change]("focus", retryNow);
+  document[change]("visibilitychange", retryWhenVisible);
 }
 
 // Opens a closed socket again, unless the board itself is the problem.
 async function reconnect(room: Room) {
-  // Asking for the board refreshes the session if it expired while
-  // disconnected, and says whether the board can still be opened.
+  room.waiting = false;
+  clearTimeout(room.retry);
+  // Asking first refreshes the session if it expired while disconnected, and
+  // says whether the board can still be opened. Who is present is the cheapest
+  // to ask: with the whole board, a busy server would spend its time on answers
+  // that are thrown away when it then refuses the socket.
   let status = 0;
   try {
-    status = (
-      await apiFetch(`/api/boards/${encodeURIComponent(room.boardId)}`, {
-        owner: room.owner,
-      })
-    ).status;
+    ({ status } = await fetchPresence(room));
   } catch {
-    // Still unreachable: try again below.
+    // Still unreachable.
   }
   if (rooms.get(room.boardId) !== room) return;
-  if (status === 404) {
+  if (status === 200) {
+    open(room);
+  } else if (status === 404) {
     // Deleted while this socket was down, so nobody could say so.
     deletedHandlers.forEach((handler) => handler(room.boardId, room.owner));
-    return;
-  }
-  // Not a member any more, or someone else is signed in.
-  if (status === 403 || status === 412) return;
-
-  // Offline there's nothing to reach, so wait for the browser to say the
-  // connection is back instead of retrying every few seconds.
-  const again = () => {
-    if (rooms.get(room.boardId) === room) open(room);
-  };
-  if (navigator.onLine) {
-    room.retry = setTimeout(again, RETRY);
-  } else {
-    room.waitForOnline = () => {
-      room.waitForOnline = undefined;
-      again();
-    };
-    window.addEventListener("online", room.waitForOnline, { once: true });
+  } else if (status === 412) {
+    // Someone else is signed in. This person signs in again in another tab, so
+    // there's nothing to try until they come back to this one.
+    room.waiting = true;
+  } else if (status !== 403) {
+    retryLater(room);
   }
 }
 
@@ -162,9 +196,12 @@ function join(boardId: string, owner: string) {
       ws: null,
       holders: 0,
       early: null,
+      waiting: false,
+      retries: 0,
       presenceSeen: 0,
       people: [],
     };
+    if (rooms.size === 0) listenForReturn("addEventListener");
     rooms.set(boardId, room);
     open(room);
   }
@@ -177,11 +214,9 @@ function join(boardId: string, owner: string) {
     left = true;
     if (--joined.holders > 0) return;
     rooms.delete(boardId);
+    if (rooms.size === 0) listenForReturn("removeEventListener");
     clearTimeout(joined.retry);
     clearInterval(joined.keepalive);
-    if (joined.waitForOnline) {
-      window.removeEventListener("online", joined.waitForOnline);
-    }
     const ws = joined.ws;
     joined.ws = null;
     ws?.close();
