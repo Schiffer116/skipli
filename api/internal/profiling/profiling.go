@@ -7,7 +7,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/pprof"
 	"net/url"
@@ -80,7 +80,7 @@ func NewHandler(directory string) http.Handler {
 		go func() {
 			defer capturing.Store(false)
 			if err := capture(filepath.Join(directory, step), server, duration); err != nil {
-				log.Printf("profiles of %s: %v", step, err)
+				slog.Error("profiles not written", "step", step, "error", err.Error())
 			}
 		}()
 		w.WriteHeader(http.StatusAccepted)

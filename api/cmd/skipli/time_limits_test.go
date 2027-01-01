@@ -38,7 +38,7 @@ func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
 func startTestServer(t *testing.T, router http.HandlerFunc, socket http.HandlerFunc) (connect func() net.Conn) {
 	open, stop := context.WithCancel(context.Background())
 	listener := pipeListener{make(chan net.Conn), open, stop}
-	server := newServer("", serverHandler(router, socket))
+	server := newServer(serverHandler(router, socket))
 	go server.Serve(listener)
 	t.Cleanup(func() {
 		server.Close()

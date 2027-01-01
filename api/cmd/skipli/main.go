@@ -3,8 +3,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"log"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
@@ -15,24 +17,32 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/config"
 	"github.com/Schiffer116/skipli/api/internal/profiling"
 	"github.com/Schiffer116/skipli/api/internal/realtime"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 	"github.com/Schiffer116/skipli/api/internal/server"
 )
 
 func main() {
+	begun := time.Now()
+	if err := requestlog.SetUp(os.Getenv); err != nil {
+		stop(err)
+	}
 	c := config.Load()
 	// REALTIME_ENDPOINT is the WebSocket stage's https management URL; when
 	// it's not set (locally) the server holds the connections itself.
 	rt := realtime.NewHandler(c.AWS, c.DB, c.Table, os.Getenv("REALTIME_ENDPOINT"), c.Tokens)
 	router := server.NewRouter(c, rt)
 
+	started := append(c.Started, slog.String("commit", commit()), slog.Float64("ms", requestlog.Milliseconds(time.Since(begun))))
+
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
+		slog.LogAttrs(context.Background(), slog.LevelInfo, "started", started...)
 		lambda.Start(requireOrigin(os.Getenv("ORIGIN_SECRET"), dispatch(router, rt.Handle)))
 		return
 	}
 
 	reduceCollections()
 	if address := profiling.Address(os.Getenv); address != "" {
-		go func() { log.Fatal(profiling.Serve(address, os.Getenv("PROFILE_DIRECTORY"))) }()
+		go func() { stop(profiling.Serve(address, os.Getenv("PROFILE_DIRECTORY"))) }()
 	}
 
 	port := os.Getenv("PORT")
@@ -40,8 +50,36 @@ func main() {
 		port = "3000"
 	}
 
-	fmt.Println("Server is running on port", port)
-	log.Fatal(newServer(":"+port, serverHandler(router, rt.ServeLocal(socketLimits()))).ListenAndServe())
+	listener, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		stop(err)
+	}
+	slog.LogAttrs(context.Background(), slog.LevelInfo, "started", append(started, slog.String("port", port))...)
+	stop(newServer(serverHandler(router, rt.ServeLocal(socketLimits()))).Serve(listener))
+}
+
+// stop ends the program because of an error, which comes from a setting or the
+// system and holds nothing of a person's.
+func stop(err error) {
+	slog.Error("stopped", "error", err.Error())
+	os.Exit(1)
+}
+
+// commit is the one this program was built from, or "unknown", as with go run.
+func commit() string {
+	build, _ := debug.ReadBuildInfo()
+	revision, modified := "unknown", ""
+	if build != nil {
+		for _, setting := range build.Settings {
+			switch {
+			case setting.Key == "vcs.revision":
+				revision = setting.Value[:min(7, len(setting.Value))]
+			case setting.Key == "vcs.modified" && setting.Value == "true":
+				modified = "-dirty"
+			}
+		}
+	}
+	return revision + modified
 }
 
 // serverHandler is all that a server's API port serves. Health checks are never
@@ -87,7 +125,7 @@ func socketLimits() realtime.Limits {
 		if value := os.Getenv(name); value != "" {
 			d, err := time.ParseDuration(value)
 			if err != nil {
-				log.Fatalf("%s: %v", name, err)
+				stop(fmt.Errorf("%s: %w", name, err))
 			}
 			*limit = d
 		}

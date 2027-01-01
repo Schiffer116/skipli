@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"net/mail"
@@ -16,6 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	cip "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider/types"
+
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 type Handler struct {
@@ -71,7 +72,7 @@ func (h *Handler) sendVerificationEmail(w http.ResponseWriter, req *http.Request
 
 	started, remaining, err := h.cooldown.Start(ctx, email)
 	if err != nil {
-		log.Printf("failed to start send cooldown: %v", err)
+		requestlog.Error(ctx, "failed to start send cooldown", err)
 		http.Error(w, "failed to send verification email", http.StatusInternalServerError)
 		return
 	}
@@ -83,9 +84,9 @@ func (h *Handler) sendVerificationEmail(w http.ResponseWriter, req *http.Request
 
 	session, err := h.startSignIn(ctx, email)
 	if err != nil {
-		log.Printf("failed to send verification email: %v", err)
+		requestlog.Error(ctx, "failed to send verification email", err)
 		if err := h.cooldown.Cancel(ctx, email); err != nil {
-			log.Printf("failed to cancel send cooldown: %v", err)
+			requestlog.Warn(ctx, "failed to cancel send cooldown", err)
 		}
 		http.Error(w, "failed to send verification email", http.StatusInternalServerError)
 		return
@@ -112,7 +113,7 @@ func (h *Handler) startSignIn(ctx context.Context, email string) (string, error)
 		return "", fmt.Errorf("start sign-in: %w", err)
 	}
 	if out.Session == nil {
-		return "", errors.New("start sign-in: no session returned")
+		return "", requestlog.Reason("no session returned")
 	}
 	return *out.Session, nil
 }
@@ -175,7 +176,7 @@ func (h *Handler) verify(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("failed to verify code: %v", err)
+		requestlog.Error(ctx, "failed to verify code", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -214,7 +215,7 @@ func (h *Handler) refresh(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("failed to refresh token: %v", err)
+		requestlog.Error(ctx, "failed to refresh token", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -248,7 +249,7 @@ func (h *Handler) signOut(w http.ResponseWriter, req *http.Request) {
 			Token:    aws.String(refreshToken),
 		})
 		if err != nil {
-			log.Printf("failed to revoke refresh token: %v", err)
+			requestlog.Warn(ctx, "failed to revoke refresh token", err)
 		}
 	}
 

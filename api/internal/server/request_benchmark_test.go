@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,11 +16,13 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 	"github.com/Schiffer116/skipli/api/internal/workload"
 )
 
@@ -121,6 +124,7 @@ func newWorkloadAPI(tb testing.TB) workloadAPI {
 	db := dynamodb.New(dynamodb.Options{
 		Region:     "us-east-1",
 		HTTPClient: &http.Client{Transport: table},
+		APIOptions: []func(*middleware.Stack) error{requestlog.MeasureCalls},
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			// A role's credentials carry a long session token.
 			return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret", SessionToken: strings.Repeat("t", 800)}, nil
@@ -162,8 +166,11 @@ func TestRequestUnits(t *testing.T) {
 }
 
 // BenchmarkRequest measures each request of the Benchmark's workload, from
-// the router to the encoded answer.
+// the router to the encoded answer and the line in the log.
 func BenchmarkRequest(b *testing.B) {
+	before := slog.Default()
+	defer slog.SetDefault(before)
+	slog.SetDefault(requestlog.New(io.Discard, false, slog.LevelInfo))
 	for i, kind := range workload.Kinds {
 		b.Run(kind, func(b *testing.B) {
 			api := newWorkloadAPI(b)

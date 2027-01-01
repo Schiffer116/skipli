@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -46,6 +47,7 @@ func requireOrigin(secret string, next handler) handler {
 				return next(ctx, raw)
 			}
 		}
+		slog.InfoContext(ctx, "refused, as it did not come through CloudFront", "socket", socket, "status", http.StatusServiceUnavailable)
 		if socket {
 			return events.APIGatewayProxyResponse{StatusCode: http.StatusServiceUnavailable}, nil
 		}

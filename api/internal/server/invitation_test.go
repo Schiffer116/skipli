@@ -217,8 +217,8 @@ func TestCreatingABoardLogsNothingOfIt(t *testing.T) {
 	if rec := s.send("u-member", "POST", "/api/boards", `{"name":"Secret"}`, nil); rec.Code != http.StatusCreated {
 		t.Fatalf("answered %d", rec.Code)
 	}
-	if logged.Len() > 0 {
-		t.Errorf("logged %q", logged.String())
+	if got := logged.String(); !strings.Contains(got, "request") || strings.Contains(got, "Secret") || strings.Contains(got, "@") {
+		t.Errorf("logged %q, want the request and nothing of the board or its owner", got)
 	}
 }
 

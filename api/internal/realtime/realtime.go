@@ -7,12 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -29,6 +30,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
 	"github.com/Schiffer116/skipli/api/internal/profile"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // API Gateway closes a WebSocket after two hours whatever happens, so a
@@ -99,17 +101,41 @@ func connKey(connectionID string) string { return "CONN#" + connectionID }
 // app pings to keep an idle connection open and to learn whether it still
 // works. Nothing else is accepted.
 func (h *Handler) Handle(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
+	ctx, record := requestlog.Begin(ctx, "")
+	connection := slog.String("connection_id", req.RequestContext.ConnectionID)
+	defer func() {
+		if failure := recover(); failure != nil {
+			requestlog.Panic(ctx, failure, connection)
+			if req.RequestContext.RouteKey == "$connect" {
+				record.Finish(ctx, "socket_refused", http.StatusInternalServerError, connection)
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}()
 	switch req.RequestContext.RouteKey {
 	case "$connect":
-		return status(h.connect(ctx, req)), nil
+		record.SetEdgeID(header(req.Headers, requestlog.EdgeIDHeader))
+		code := h.connect(ctx, req)
+		record.Finish(ctx, connectMessage(code), code, connection)
+		return status(code), nil
 	case "$disconnect":
 		h.disconnect(ctx, req.RequestContext.ConnectionID)
+		record.Finish(ctx, "socket_closed", http.StatusOK, connection,
+			slog.Float64("open_s", time.Since(time.UnixMilli(req.RequestContext.ConnectedAt)).Round(time.Second).Seconds()),
+			slog.Int64("close_code", req.RequestContext.DisconnectStatusCode))
 	case "$default":
 		if isPing([]byte(req.Body)) {
 			h.answerPing(ctx, req.RequestContext.ConnectionID)
 		}
 	}
 	return status(http.StatusOK), nil
+}
+
+func connectMessage(status int) string {
+	if status == http.StatusOK {
+		return "socket_connected"
+	}
+	return "socket_refused"
 }
 
 func isPing(data []byte) bool {
@@ -131,7 +157,7 @@ func (h *Handler) answerPing(ctx context.Context, connectionID string) {
 		ConnectionId: aws.String(connectionID),
 		Data:         pong,
 	}); err != nil {
-		log.Printf("failed to answer a ping of %s: %v", connectionID, err)
+		requestlog.Warn(ctx, "failed to answer a ping", err, slog.String("connection_id", connectionID))
 	}
 }
 
@@ -139,9 +165,9 @@ func status(code int) events.APIGatewayProxyResponse {
 	return events.APIGatewayProxyResponse{StatusCode: code}
 }
 
-func cookieHeader(headers map[string]string) string {
+func header(headers map[string]string, wanted string) string {
 	for name, value := range headers {
-		if strings.EqualFold(name, "Cookie") {
+		if strings.EqualFold(name, wanted) {
 			return value
 		}
 	}
@@ -155,19 +181,21 @@ const ownerParameter = "owner"
 // connect lets a board's members open its socket, and records the
 // connection under the board so what's saved there reaches it.
 func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) int {
-	user, err := h.tokens.VerifyCookies(cookieHeader(req.Headers))
+	user, err := h.tokens.VerifyCookies(header(req.Headers, "Cookie"))
 	if err != nil {
 		return http.StatusUnauthorized
 	}
+	requestlog.SetUser(ctx, user.ID)
 
 	if !user.Is(req.QueryStringParameters[ownerParameter]) {
 		return http.StatusPreconditionFailed
 	}
 
 	boardID := req.QueryStringParameters["boardId"]
+	requestlog.SetBoard(ctx, boardID)
 	person, allowed, err := h.admit(ctx, boardID, user)
 	if err != nil {
-		log.Printf("failed to check membership: %v", err)
+		requestlog.Error(ctx, "failed to check membership", err)
 		return http.StatusInternalServerError
 	}
 	if allowed != http.StatusOK {
@@ -186,7 +214,7 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 	pointer["ExpiresAt"] = expires
 	for _, item := range []map[string]types.AttributeValue{record, pointer} {
 		if _, err := h.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(h.table), Item: item}); err != nil {
-			log.Printf("failed to store connection: %v", err)
+			requestlog.Error(ctx, "failed to store connection", err)
 			return http.StatusInternalServerError
 		}
 	}
@@ -197,7 +225,7 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 		h.forget(ctx, boardID, id)
 		h.forgetBoardOf(ctx, id)
 		if err != nil {
-			log.Printf("failed to check membership again: %v", err)
+			requestlog.Error(ctx, "failed to check membership again", err)
 			return http.StatusInternalServerError
 		}
 		return http.StatusForbidden
@@ -246,7 +274,7 @@ func (h *Handler) admit(ctx context.Context, boardID string, user auth.User) (br
 func (h *Handler) person(ctx context.Context, user auth.User) broadcast.Person {
 	name := profile.DefaultName(user.Email)
 	if names, err := h.profiles.Names(ctx, []auth.User{user}); err != nil {
-		log.Printf("failed to read profile: %v", err)
+		requestlog.Warn(ctx, "failed to read profile", err)
 	} else {
 		name = names[user.ID]
 	}
@@ -266,13 +294,14 @@ func (h *Handler) disconnect(ctx context.Context, connectionID string) {
 		Key:       access.Key(connKey(connectionID), "BOARD"),
 	})
 	if err != nil {
-		log.Printf("failed to find connection: %v", err)
+		requestlog.Warn(ctx, "failed to find connection", err)
 		return
 	}
 	board, _ := out.Item["Board"].(*types.AttributeValueMemberS)
 	if board == nil {
 		return
 	}
+	requestlog.SetBoard(ctx, board.Value)
 	h.forget(ctx, board.Value, connectionID)
 	h.forgetBoardOf(ctx, connectionID)
 	h.sendPresence(ctx, board.Value, connectionID)
@@ -283,7 +312,7 @@ func (h *Handler) disconnect(ctx context.Context, connectionID string) {
 func (h *Handler) forget(ctx context.Context, boardID, connectionID string) error {
 	_, err := h.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(h.table), Key: access.Key(boardKey(boardID), connectionID)})
 	if err != nil {
-		log.Printf("failed to forget connection: %v", err)
+		requestlog.Warn(ctx, "failed to forget connection", err)
 	}
 	return err
 }
@@ -360,7 +389,7 @@ func (h *Handler) closeGateway(ctx context.Context, connectionID string, data []
 		for _, err := range []error{sent, closed} {
 			var gone *gwtypes.GoneException
 			if err != nil && !errors.As(err, &gone) {
-				log.Printf("failed to close %s: %v", connectionID, err)
+				requestlog.Warn(ctx, "failed to close a connection", err, slog.String("connection_id", connectionID))
 			}
 		}
 		return
@@ -383,14 +412,40 @@ func (h *Handler) send(ctx context.Context, boardID string, message broadcast.Me
 
 	data, err := json.Marshal(message)
 	if err != nil {
-		log.Printf("failed to encode message: %v", err)
+		requestlog.Warn(ctx, "failed to encode message", err)
 		return
 	}
 
-	h.broadcastLocal(ctx, boardID, data)
+	started := time.Now()
+	var reached deliveries
+	h.broadcastLocal(ctx, boardID, data, &reached)
 	if h.gateway != nil {
-		h.broadcastGateway(ctx, boardID, data, except)
+		h.broadcastGateway(ctx, boardID, data, except, &reached)
 	}
+	reached.log(ctx, boardID, message.Type, time.Since(started))
+}
+
+// deliveries counts what became of a broadcast.
+type deliveries struct{ delivered, gone, failed atomic.Int64 }
+
+// log tells how many connections a broadcast reached. Who is present changes with
+// every connection, so that is only logged when somebody missed it.
+func (d *deliveries) log(ctx context.Context, boardID, kind string, took time.Duration) {
+	level := slog.LevelInfo
+	switch {
+	case d.failed.Load() > 0:
+		level = slog.LevelWarn
+	case kind == broadcast.PresenceChanged:
+		level = slog.LevelDebug
+	}
+	if !slog.Default().Enabled(ctx, level) {
+		return
+	}
+	requestlog.SetBoard(ctx, boardID)
+	delivered, gone, failed := d.delivered.Load(), d.gone.Load(), d.failed.Load()
+	slog.LogAttrs(ctx, level, "broadcast", slog.String("type", kind),
+		slog.Int64("connections", delivered+gone+failed), slog.Int64("delivered", delivered),
+		slog.Int64("gone", gone), slog.Int64("failed", failed), slog.Float64("ms", requestlog.Milliseconds(took)))
 }
 
 // Present lists the people with the board open, each once.
@@ -438,7 +493,7 @@ func (c connection) mayBeOpening() bool {
 func (h *Handler) connections(ctx context.Context, boardID string) []connection {
 	conns, err := h.listConnections(ctx, boardID, false)
 	if err != nil {
-		log.Printf("failed to list connections: %v", err)
+		requestlog.Warn(ctx, "failed to list connections", err)
 	}
 	return conns
 }
@@ -476,7 +531,7 @@ func (h *Handler) listConnections(ctx context.Context, boardID string, consisten
 	return conns, nil
 }
 
-func (h *Handler) broadcastGateway(ctx context.Context, boardID string, data []byte, except string) {
+func (h *Handler) broadcastGateway(ctx context.Context, boardID string, data []byte, except string, reached *deliveries) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, fanOut)
 	for _, conn := range h.connections(ctx, boardID) {
@@ -491,12 +546,17 @@ func (h *Handler) broadcastGateway(ctx context.Context, boardID string, data []b
 				Data:         data,
 			})
 			var gone *gwtypes.GoneException
-			if errors.As(err, &gone) {
+			switch {
+			case err == nil:
+				reached.delivered.Add(1)
+			case errors.As(err, &gone):
+				reached.gone.Add(1)
 				if !conn.mayBeOpening() {
 					h.forget(ctx, boardID, conn.ID)
 				}
-			} else if err != nil {
-				log.Printf("failed to send to %s: %v", conn.ID, err)
+			default:
+				reached.failed.Add(1)
+				requestlog.Warn(ctx, "failed to send to a connection", err, slog.String("connection_id", conn.ID))
 			}
 		})
 	}
