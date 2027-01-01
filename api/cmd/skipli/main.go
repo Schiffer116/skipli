@@ -41,14 +41,19 @@ func main() {
 	}
 
 	fmt.Println("Server is running on port", port)
-	log.Fatal(http.ListenAndServe(":"+port, serverHandler(router, rt.ServeLocal(socketLimits()))))
+	log.Fatal(newServer(":"+port, serverHandler(router, rt.ServeLocal(socketLimits()))).ListenAndServe())
 }
 
-// serverHandler is all that a server's API port serves.
+// serverHandler is all that a server's API port serves. Health checks are never
+// refused: a busy server must not be taken for a broken one.
 func serverHandler(router http.Handler, socket http.HandlerFunc) http.Handler {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/ws", socket)
+	api.Handle("/", router)
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/ws", socket)
-	mux.Handle("/", router)
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.Handle("/", boundRequests(maximumRequests, api))
 	return mux
 }
 

@@ -377,3 +377,85 @@ a few percent, as their WebSockets leave less room for garbage.
 Fewer requests at once do not lower the memory: 128 instead of 2,400, with the limit
 of 1,500 MiB, peaked at 1,530 MB. But 491 instead of some 345 requests/s were
 answered, with a p95 of 0.2 instead of 4 seconds.
+
+## Kept: at most 128 requests at once on a server
+
+An overloaded server took on everything, so everyone waited for seconds and it
+answered fewer requests than it can. Above 128 in progress it now answers 503 with
+`Retry-After: 1` at once. An open WebSocket counts only until it is connected, and
+`GET /api/health` never. A request counts only once all of it has arrived.
+
+12 seconds at each rate, from up to 2,400 people at once, each waiting for their
+answer; one run each. An open whose WebSocket or `/presence` was refused still counts
+as answered, and is less work than a whole one, so at 2,000 and above the bound gains
+less than the table shows:
+
+| Offered | Bound | Answered per second | p95 | Refused requests | Opens without live updates |
+|---|---|---|---|---|---|
+| 800/s | none | 793 | 79 ms | 0 | 0 |
+| | 128 | 795 | 68 ms | 0 | 0 |
+| 1,000/s | none | 983 | 400 ms | 0 | 0 |
+| | 128, two runs | 954, 962 | 148, 123 ms | 4%, 2% | 792, 422 |
+| | 256 | 977 | 183 ms | 0.5% | 74 |
+| | 512 | 953 | 416 ms | 1% | 119 |
+| 2,000/s | none | 816 | 1,995 ms | none, 13,042 not sent | 0 |
+| | 128 | 1,216 | 178 ms | 9,233 | 8,425 |
+| | 256 | 1,216 | 340 ms | 9,097 | 9,118 |
+| | 512 | 1,191 | 727 ms | 8,975 | 9,143 |
+| 4,000/s | none | 748 | 2,414 ms | none, 37,613 not sent | 0 |
+| | 128 | 1,303 | 186 ms | 32,163 | 11,873 |
+| | 256 | 1,237 | 396 ms | 32,806 | 11,441 |
+| | 512 | 1,221 | 799 ms | 32,732 | 11,495 |
+| 8,000/s | 128 | 1,190 | 209 ms | 81,519 | 11,182 |
+
+A 503 costs 25 us of processor time, about 3% of an answer: 1,000 refusals a second
+take 2.5% of the core.
+
+**The price:** refusals start at about 800/s, not only near 1,000/s. A review
+measured the same rates again, one run each but for two at 1,000/s:
+
+| Offered | No bound: answered per second, p95 | 128: answered per second, p95 | Refused |
+|---|---|---|---|
+| 800/s | 786, 128 ms | 775, 157 ms | 2.3% |
+| 1,000/s | 808 and 727, 1.9 and 2.0 s | 952 and 939, 156 and 172 ms | 3.9% and 5.3% |
+| 2,000/s | 728, 2.3 s | 1,207, 184 ms | 39% |
+
+With under 1% of errors allowed, 800/s passes without the bound and fails with it, so
+the Capacity that a Benchmark finds will be lower. 256 refuses fewer, but the real
+server is slower than this laptop, so 256 at once would probably take it beyond 500
+ms. The next Benchmark on AWS settles which of the two it is to be.
+
+**A short crowd**, by the same review: 750/s, with 2,500/s for 4 seconds, and refused
+people trying again as the app does; one run each. Without the bound up to 11,140
+requests piled up and Linux killed the server for lack of memory, even with Go's limit
+of 1,200 MiB. With it the server survived, p95 about 200 ms, but refused 7 to 22% of
+the normal requests for some 22 seconds more. Without the app's retries, every 3
+seconds after a refused WebSocket, that took 2 seconds.
+
+**Time limits** came with the bound, as 128 requests that never end would keep everyone
+out: 30 seconds for the headers, for each further part of a body and for each further
+16 KB of an answer, and 2 minutes for a whole body and a whole answer. An open WebSocket has
+none. Against #88, with both: 1,067 -> 1,065 requests/s, 827 -> 845 us (p=1.0), p95 58
+-> 60 ms, 6 measurements each.
+
+**A bound of memory** came with them: 64 MiB for all arriving bodies together, without
+the first 4 KiB of each, so that a small one such as a sign-in always fits, and 16 KB of
+headers for each request. With the 1,528 MiB an instance leaves, one run each:
+
+| Unfinished requests, without an account | Before | After |
+|---|---|---|
+| 1,600 bodies of 1 MiB | killed | peak 906 MB, all others answered |
+| 5,000 bodies of 1 MiB | not tried | peak 1,129 MB, all others answered |
+| 1,600 times 1 MB of headers, one long or many short | killed | peak 379 and 426 MB, all others answered |
+| 8,000 times 15 KB of headers, one long | not tried | peak 410 MB, all others answered |
+| 4,000 times 15 KB of headers, many short | not tried | peak 1,290 MB, others time out at first |
+| 8,000 times 15 KB of headers, many short | not tried | **killed** |
+
+Short headers take some ten times the memory of their bytes. Only a limit of connections,
+or something in front that passes on complete requests, stops the last one. The cost at
+normal traffic, all of this against #88: 513 -> 511 requests/s, 1,758 -> 1,754 us, p95
+116 -> 119 ms, 6 measurements each, none beyond the noise. The laptop was half as fast
+as in the other tables.
+
+At normal traffic the bound alone changes nothing: 1,151 -> 1,163 requests/s, 761 ->
+771 us, p95 55 -> 54 ms, 6 measurements each, none of it beyond the noise.
