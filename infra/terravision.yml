@@ -34,13 +34,14 @@ disconnect:
     - aws_lambda_function.skipli
   aws_sesv2_email_identity.domain:
     - aws_cognito_user_pool.cognito
+    - aws_lambda_function.skipli
 
 connect:
   tv_aws_users.users:
     - aws_route53_zone.dns: DNS
     - aws_cloudfront_distribution.skipli: HTTPS
   aws_cloudfront_distribution.skipli:
-    - aws_s3_bucket.skipli: "/* UI"
+    - aws_s3_bucket.state: "/* UI"
     - aws_apigatewayv2_api.skipli: "/api/*"
     - aws_apigatewayv2_api.realtime: "/api/ws"
   aws_apigatewayv2_api.skipli:
@@ -51,6 +52,7 @@ connect:
     - aws_dynamodb_table.skipli
     - aws_cognito_user_pool.cognito
     - aws_apigatewayv2_api.realtime: Broadcast changes
+    - aws_sesv2_email_identity.domain: Invitation emails
   aws_cognito_user_pool.cognito:
     - aws_sesv2_email_identity.domain: Sign-in emails
 
@@ -59,7 +61,7 @@ update:
     label: Route 53
   aws_cloudfront_distribution.skipli:
     label: CloudFront
-  aws_s3_bucket.skipli:
+  aws_s3_bucket.state:
     label: S3 (UI)
   aws_apigatewayv2_api.skipli:
     label: HTTP API

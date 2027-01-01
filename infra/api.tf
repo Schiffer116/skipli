@@ -132,6 +132,26 @@ resource "aws_iam_role_policy" "cognito_access" {
   policy = data.aws_iam_policy_document.cognito_access.json
 }
 
+data "aws_iam_policy_document" "email_access" {
+  statement {
+    effect    = "Allow"
+    actions   = ["ses:SendEmail"]
+    resources = [aws_sesv2_email_identity.domain.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ses:FromAddress"
+      values   = [local.email_address]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "email_access" {
+  name   = "SkipliEmailAccess"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.email_access.json
+}
+
 data "aws_iam_policy_document" "realtime_access" {
   statement {
     effect    = "Allow"
@@ -178,6 +198,9 @@ resource "aws_lambda_function" "skipli" {
       USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.skipli.id
       TABLE_NAME          = aws_dynamodb_table.skipli.name
       BOARD_DECODER       = var.board_decoder
+      # Invitation emails: whom they are from, and the app they link to.
+      EMAIL_FROM = local.email_sender
+      APP_URL    = "https://${var.ui_domain}"
       # Where the HTTP handlers push what they save to a board's WebSockets.
       REALTIME_ENDPOINT = replace(aws_apigatewayv2_stage.realtime.invoke_url, "wss://", "https://")
     }
