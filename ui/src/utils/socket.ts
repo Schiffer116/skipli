@@ -156,12 +156,11 @@ function open(room: Room) {
     const message = JSON.parse(e.data);
     room.heartbeat?.heard(message.type);
     if (room.replacing) {
-      // It was only slow. One that is opening already takes over all the same.
+      // It was only slow. One that is opening already takes over all the same,
+      // but no other is opened.
       room.replacing = false;
-      if (!room.next) {
-        room.question = undefined;
-        room.retry.settled();
-      }
+      room.question = undefined;
+      room.retry.settled();
     }
     // The server broadcasts every write it accepts to everyone on the
     // board, the sender included, and what this app already shows mustn't
@@ -281,12 +280,12 @@ async function reconnect(room: Room) {
   if (room.question !== question) return;
   room.question = undefined;
   const opening = openingOf(room);
+  const age = performance.now() - room.openingSince;
   if (status === 200) {
     const openNext = () => {
       // Unless the silent one was heard meanwhile.
       if (!room.ws || room.ws === opening || room.replacing) open(room);
     };
-    const age = performance.now() - room.openingSince;
     if (!opening || age >= SLOW_OPENING) openNext();
     else {
       setTimeout(() => {
@@ -310,6 +309,10 @@ async function reconnect(room: Room) {
     // Removed while this socket was down.
     removedHandlers.forEach((handler) => handler(room.boardId, room.owner));
   } else if (!opening) {
+    room.retry.later();
+  } else if (status === 0 && age >= SLOW_OPENING) {
+    // Neither was answered, but the network may be back since they began.
+    open(room);
     room.retry.later();
   }
 }

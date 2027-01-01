@@ -873,7 +873,8 @@ describe("a question without an answer", () => {
 
   it("gives up one that doesn't open beside an open one just the same", async () => {
     const silent = await fallSilent();
-    await seconds(3);
+    await answerNow();
+    holdAnswers();
     await seconds(15);
     expect(FakeWebSocket.all[1].readyState).toBe(3);
     expect(silent.readyState).toBe(1);
@@ -898,6 +899,58 @@ describe("a question without an answer", () => {
       await seconds(60);
       expect(left()).toEqual([last()]);
       expect(FakeWebSocket.all).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    ["lost", loseIt],
+    ["silent", fallSilent],
+  ])(
+    "opens another instead of one opening for long once the question about a %s one is given up",
+    async (_, lose) => {
+      await lose();
+      await seconds(3);
+      const stuck = last();
+      await seconds(11.9);
+      expect(FakeWebSocket.all).toHaveLength(2);
+      await seconds(0.1);
+      expect(stuck.readyState).toBe(3);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      last().accept();
+      await seconds(60);
+      expect(left()).toEqual([last()]);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      expect(requested.filter((url) => url.endsWith("/presence"))).toHaveLength(
+        2,
+      );
+    },
+  );
+
+  it("asks again after the usual wait when that one doesn't open either", async () => {
+    await loseIt();
+    await seconds(15);
+    expect(requested).toHaveLength(1);
+    await seconds(4);
+    expect(requested).toHaveLength(2);
+    await seconds(3);
+    expect(FakeWebSocket.all).toHaveLength(4);
+    expect(left()).toEqual([last()]);
+  });
+
+  it.each([0.5, 5])(
+    "keeps the one heard %s s after that, and leaves none behind",
+    async (after) => {
+      const slow = await fallSilent();
+      await seconds(15);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      await seconds(after);
+      const opened = FakeWebSocket.all.length;
+      slow.reply({ type: "pong" });
+      await seconds(60);
+      expect(FakeWebSocket.all).toHaveLength(opened);
+      expect(left()).toEqual([slow]);
+      leaves.splice(0).forEach((leave) => leave());
+      expect(left()).toHaveLength(0);
     },
   );
 
