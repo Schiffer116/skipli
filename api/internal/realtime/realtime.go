@@ -35,6 +35,9 @@ import (
 // connection's record never needs to outlive that.
 const connectionLifetime = 2 * time.Hour
 
+// $connect has answered, or its Lambda was stopped, well before this.
+const connectTimeout = 5 * time.Second
+
 // A broadcast that takes longer than this is abandoned: it's best-effort,
 // and the save it follows is already done.
 const broadcastTimeout = 5 * time.Second
@@ -365,8 +368,9 @@ func (h *Handler) closeGateway(ctx context.Context, connectionID string, data []
 }
 
 // Broadcast pushes a message to every connection open on the board,
-// forgetting the ones API Gateway says are gone. Connections that can't be
-// reached are skipped: the app refetches the board whenever it reconnects.
+// forgetting the ones API Gateway says are gone, unless they may still be opening.
+// Connections that can't be reached are skipped: the app refetches the board
+// whenever it reconnects.
 func (h *Handler) Broadcast(ctx context.Context, boardID string, message broadcast.Message) {
 	h.send(ctx, boardID, message, "")
 }
@@ -418,6 +422,15 @@ type connection struct {
 	UserID   string
 	UserName string
 	Email    string
+	// ExpiresAt is connectionLifetime after it connected, in Unix seconds.
+	ExpiresAt int64
+}
+
+// mayBeOpening says whether $connect may not have finished yet. API Gateway then
+// calls the connection "gone", as it does a closed one.
+func (c connection) mayBeOpening() bool {
+	connected := time.Unix(c.ExpiresAt, 0).Add(-connectionLifetime)
+	return time.Since(connected) < connectTimeout
 }
 
 // connections lists the board's connections in the table, or those found
@@ -434,7 +447,7 @@ func (h *Handler) listConnections(ctx context.Context, boardID string, consisten
 	expr, err := expression.NewBuilder().WithKeyCondition(
 		expression.Key("PK").Equal(expression.Value(boardKey(boardID))),
 	).WithProjection(expression.NamesList(
-		expression.Name("SK"), expression.Name("UserID"), expression.Name("UserName"), expression.Name("Email"),
+		expression.Name("SK"), expression.Name("UserID"), expression.Name("UserName"), expression.Name("Email"), expression.Name("ExpiresAt"),
 	)).Build()
 	if err != nil {
 		return nil, err
@@ -479,7 +492,9 @@ func (h *Handler) broadcastGateway(ctx context.Context, boardID string, data []b
 			})
 			var gone *gwtypes.GoneException
 			if errors.As(err, &gone) {
-				h.forget(ctx, boardID, conn.ID)
+				if !conn.mayBeOpening() {
+					h.forget(ctx, boardID, conn.ID)
+				}
 			} else if err != nil {
 				log.Printf("failed to send to %s: %v", conn.ID, err)
 			}
