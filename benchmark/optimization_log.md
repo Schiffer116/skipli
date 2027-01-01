@@ -434,9 +434,28 @@ seconds after a refused WebSocket, that took 2 seconds.
 
 **Time limits** came with the bound, as 128 requests that never end would keep everyone
 out: 30 seconds for the headers, for each further part of a body and for each further
-16 KB of an answer, and 2 minutes for sending a whole answer. An open WebSocket has
+16 KB of an answer, and 2 minutes for a whole body and a whole answer. An open WebSocket has
 none. Against #88, with both: 1,067 -> 1,065 requests/s, 827 -> 845 us (p=1.0), p95 58
 -> 60 ms, 6 measurements each.
+
+**A bound of memory** came with them: 64 MiB for all arriving bodies together, without
+the first 4 KiB of each, so that a small one such as a sign-in always fits, and 16 KB of
+headers for each request. With the 1,528 MiB an instance leaves, one run each:
+
+| Unfinished requests, without an account | Before | After |
+|---|---|---|
+| 1,600 bodies of 1 MiB | killed | peak 906 MB, all others answered |
+| 5,000 bodies of 1 MiB | not tried | peak 1,129 MB, all others answered |
+| 1,600 times 1 MB of headers, one long or many short | killed | peak 379 and 426 MB, all others answered |
+| 8,000 times 15 KB of headers, one long | not tried | peak 410 MB, all others answered |
+| 4,000 times 15 KB of headers, many short | not tried | peak 1,290 MB, others time out at first |
+| 8,000 times 15 KB of headers, many short | not tried | **killed** |
+
+Short headers take some ten times the memory of their bytes. Only a limit of connections,
+or something in front that passes on complete requests, stops the last one. The cost at
+normal traffic, all of this against #88: 513 -> 511 requests/s, 1,758 -> 1,754 us, p95
+116 -> 119 ms, 6 measurements each, none beyond the noise. The laptop was half as fast
+as in the other tables.
 
 At normal traffic the bound alone changes nothing: 1,151 -> 1,163 requests/s, 761 ->
 771 us, p95 55 -> 54 ms, 6 measurements each, none of it beyond the noise.
