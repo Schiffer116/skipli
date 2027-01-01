@@ -15,6 +15,14 @@ const OVERLAP = 10_000;
 // How long a new socket waits for the answer whether it can be opened. A Lambda
 // that has to start first takes about 1.3 seconds.
 const QUESTION_TIME = 3_000;
+// How long a socket may take to open: its connection may have begun while the
+// network was dead, and never get an answer.
+const OPENING_LIMIT = 15_000;
+// Once the answer is that it can be opened, the network works. A socket opening
+// for this long then gives way to another at once, and a younger one only after
+// a while, as on a slow server it takes about as long as the answer did.
+const SLOW_OPENING = 3_000;
+const OPENING_GRACE = 4_000;
 // How long a socket opened ahead of its board (joinEarly) stays open for the
 // board to take it over.
 const EARLY_HOLD = 10_000;
@@ -31,6 +39,8 @@ type Room = {
   next: WebSocket | null;
   // The question whether another can be opened, while its answer matters.
   question?: symbol;
+  // When the latest socket began to open (performance.now()).
+  openingSince: number;
   heartbeat?: ReturnType<typeof createHeartbeat>;
   stopListening: () => void;
   // Which socket brought the latest messages, by id, and when: for a moment
@@ -93,15 +103,37 @@ async function readPresence(room: Room, ws: WebSocket) {
   }
 }
 
+// The socket that is still opening, if any.
+const openingOf = (room: Room) =>
+  room.next ?? (room.openedAt === undefined ? room.ws : null);
+
+// Lets go of the socket that is still opening, if any.
+function stopOpening(room: Room) {
+  const ws = openingOf(room);
+  if (!ws) return;
+  if (room.next === ws) room.next = null;
+  else room.ws = null;
+  ws.close();
+}
+
+// Opens a socket, instead of one still opening.
 function open(room: Room) {
+  stopOpening(room);
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(
     `${protocol}://${location.host}/api/ws?boardId=${encodeURIComponent(room.boardId)}&owner=${encodeURIComponent(room.owner)}`,
   );
   if (room.replacing) room.next = ws;
   else room.ws = ws;
+  room.openingSince = performance.now();
+  const limit = setTimeout(() => {
+    ws.close();
+    // The browser may take its time to say so.
+    closed();
+  }, OPENING_LIMIT);
 
   ws.onopen = () => {
+    clearTimeout(limit);
     if (room.next === ws) {
       release(room, { except: ws });
       room.ws = ws;
@@ -161,7 +193,8 @@ function open(room: Room) {
     }
   };
 
-  ws.onclose = () => {
+  const closed = () => {
+    clearTimeout(limit);
     if (room.next === ws) {
       room.next = null;
       // Refused. The silent one may have been heard, or closed, meanwhile.
@@ -188,6 +221,7 @@ function open(room: Room) {
     // Otherwise another is on its way, or the answer decides.
     if (!room.replacing && !room.next && !room.question) room.retry.later();
   };
+  ws.onclose = closed;
 }
 
 // The server didn't answer: open another socket, if it can be.
@@ -237,9 +271,19 @@ async function reconnect(room: Room) {
   // A socket opened, or was heard, meanwhile, or the board was closed.
   if (room.question !== question) return;
   room.question = undefined;
-  const opening = room.next ?? (room.openedAt === undefined ? room.ws : null);
+  const opening = openingOf(room);
   if (status === 200) {
-    if (!opening) open(room);
+    const openNext = () => {
+      // Unless the silent one was heard meanwhile.
+      if (!room.ws || room.ws === opening || room.replacing) open(room);
+    };
+    const age = performance.now() - room.openingSince;
+    if (!opening || age >= SLOW_OPENING) openNext();
+    else {
+      setTimeout(() => {
+        if (openingOf(room) === opening) openNext();
+      }, OPENING_GRACE);
+    }
   } else if (status === 404) {
     room.retry.settled();
     release(room);
@@ -248,6 +292,7 @@ async function reconnect(room: Room) {
   } else if (status === 412) {
     // Someone else is signed in. This person signs in again in another tab, so
     // there's nothing to try until they come back to this one.
+    stopOpening(room);
     room.retry.onceBack();
   } else if (status === 403) {
     room.retry.settled();
@@ -269,6 +314,7 @@ function join(boardId: string, owner: string) {
       ws: null,
       replacing: false,
       next: null,
+      openingSince: 0,
       stopListening: onReturn(() => opened.heartbeat?.check()),
       received: new Map(),
       holders: 0,

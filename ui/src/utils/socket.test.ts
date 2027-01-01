@@ -664,7 +664,7 @@ describe("the heartbeat", () => {
   it("goes on with one replacement when the silent socket closes meanwhile", async () => {
     const silent = await findSilent();
     silent.close();
-    await minutes(1);
+    await vi.advanceTimersByTimeAsync(14_000);
     expect(FakeWebSocket.all).toHaveLength(2);
     last().close();
     await vi.advanceTimersByTimeAsync(2_000);
@@ -807,12 +807,12 @@ describe("a question without an answer", () => {
     await loseIt();
     await seconds(3);
     await answerNow();
-    await seconds(10);
+    await seconds(3);
     expect(FakeWebSocket.all).toHaveLength(2);
     // Refused after all: the usual wait, then asked again.
     requested.length = 0;
     last().close();
-    await seconds(30);
+    await seconds(5);
     expect(requested).toHaveLength(1);
   });
 
@@ -849,6 +849,104 @@ describe("a question without an answer", () => {
     expect(last().readyState).toBe(3);
     await seconds(60);
     expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  // Counts the sockets neither closed nor refused.
+  const left = () => FakeWebSocket.all.filter((ws) => ws.readyState !== 3);
+
+  it("gives up a socket that doesn't open, and tries again after the usual wait", async () => {
+    join("b1");
+    await seconds(14.9);
+    expect(last().readyState).toBe(0);
+    await seconds(0.1);
+    expect(last().readyState).toBe(3);
+    expect(requested).toHaveLength(0);
+    await seconds(2);
+    expect(requested).toHaveLength(1);
+    expect(left()).toHaveLength(1);
+    last().accept();
+    await seconds(60);
+    expect(last().readyState).toBe(1);
+  });
+
+  it("gives up one that doesn't open beside an open one just the same", async () => {
+    const silent = await fallSilent();
+    await seconds(3);
+    await seconds(15);
+    expect(FakeWebSocket.all[1].readyState).toBe(3);
+    expect(silent.readyState).toBe(1);
+    await seconds(5);
+    expect(FakeWebSocket.all).toHaveLength(3);
+  });
+
+  it.each([
+    ["lost", loseIt],
+    ["silent", fallSilent],
+  ])(
+    "opens another instead of one opening for long once a %s one may be replaced",
+    async (_, lose) => {
+      await lose();
+      await seconds(3);
+      const stuck = last();
+      await seconds(5);
+      await answerNow();
+      expect(stuck.readyState).toBe(3);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      last().accept();
+      await seconds(60);
+      expect(left()).toEqual([last()]);
+      expect(FakeWebSocket.all).toHaveLength(3);
+    },
+  );
+
+  it("leaves one that began opening just before a few seconds more", async () => {
+    await loseIt();
+    await seconds(3);
+    const opening = last();
+    await seconds(1);
+    await answerNow();
+    await seconds(3.9);
+    expect(opening.readyState).toBe(0);
+    await seconds(0.1);
+    expect(opening.readyState).toBe(3);
+    expect(FakeWebSocket.all).toHaveLength(3);
+    last().accept();
+    await seconds(60);
+    expect(left()).toEqual([last()]);
+  });
+
+  it.each([1, 5])(
+    "keeps the one heard meanwhile when the answer comes %i s after another began opening",
+    async (age) => {
+      const slow = await fallSilent();
+      await seconds(3);
+      slow.reply({ type: "pong" });
+      await seconds(age);
+      await answerNow();
+      await seconds(60);
+      expect(FakeWebSocket.all).toHaveLength(2);
+      expect(left()).toEqual([slow]);
+      slow.reply({ type: "pong" });
+      leaves.splice(0).forEach((leave) => leave());
+      expect(left()).toHaveLength(0);
+    },
+  );
+
+  it("leaves no socket behind when someone else is signed in", async () => {
+    await loseIt();
+    await seconds(3);
+    boardStatus = 412;
+    await answerNow();
+    expect(left()).toHaveLength(0);
+    boardStatus = 200;
+    holdAnswers();
+    show("visible");
+    await seconds(3);
+    last().accept();
+    await answerNow();
+    expect(left()).toHaveLength(1);
+    leaves.splice(0).forEach((leave) => leave());
+    expect(left()).toHaveLength(0);
   });
 
   it("is given up, and asked again", async () => {

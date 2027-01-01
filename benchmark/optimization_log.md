@@ -542,3 +542,14 @@ through a tunnel that stops passing bytes, on local stand-ins behind HTTP/2:
 The missed change needs the whole board over HTTP, so it still waits for the browser. That
 request, and the question, are now given up after 15 seconds without an answer and sent
 again. On Development, before the change, the missed change showed after 14.3.
+
+The WebSocket may itself begin while the network is still dead, and then never get an
+answer. It is given up after 15 seconds, or once the question is answered. Seconds until
+live again, with the network dead for a while after the return:
+
+| | Before | After |
+|---|---|---|
+| Dead for 8 s, connections begun meanwhile are never answered | 13.1, and once not within 25 | 13.4, 13.5, 13.5 |
+| The same, they are answered once the network is back | 13.2 | 8.3 |
+| Dead for 20 s, never answered | 44.5 | 22.7 |
+| The same, answered once it is back | 20.1 | 20.1 |
