@@ -1,4 +1,4 @@
-import type { BoardChange } from "@/offline/changes";
+import { isBoardChange, type BoardChange } from "@/offline/changes";
 import { loadPending, updateBoard } from "@/offline/copy";
 import { GUEST } from "@/offline/guest";
 import { onDropped, pending } from "@/offline/pending";
@@ -105,15 +105,14 @@ export function openBoard(
         }
         return;
       }
-      const waiting = (await loadPending(userId)).filter(
-        ({ change }) => "boardId" in change && change.boardId === boardId,
-      );
+      // Only those to its cards: a rename of the board can wait too.
+      const waiting = (await loadPending(userId))
+        .map(({ change }) => change)
+        .filter(isBoardChange)
+        .filter((change) => change.boardId === boardId);
       if (held) await new Promise<void>((resolve) => (letGo = resolve));
       if (!live || shown !== before) continue;
-      const next = waiting.reduce(
-        (cards, { change }) => apply(cards, change as BoardChange),
-        fresh,
-      );
+      const next = waiting.reduce(apply, fresh);
       // Most often the board on screen was already up to date.
       if (JSON.stringify(next) !== JSON.stringify(cards)) set(next);
       if (number === catchUps) {

@@ -66,6 +66,27 @@ const store = pendingStore(me);
 let ids = 0;
 const queue = (change: Change) => store.queue(change, `change${++ids}`);
 
+// An earlier version could save a board without its cards.
+describe("a saved board without its cards", () => {
+  const incomplete = (id: string) =>
+    saveBoard(me.id, { ...saved(id), cards: undefined as never });
+
+  it("counts as not on this device", async () => {
+    await incomplete("b1");
+    await saveBoard(me.id, saved("b2"));
+    expect(await loadBoard(me.id, "b1")).toBeUndefined();
+    expect((await loadBoards(me.id)).map(({ id }) => id)).toEqual(["b2"]);
+  });
+
+  it("doesn't keep a change to it from being queued", async () => {
+    await incomplete("b1");
+    const change: Change = { type: "deleteCard", boardId: "b1", cardId: "c1" };
+    await queue(change);
+    expect(await loadPending(me.id)).toMatchObject([{ change }]);
+    expect(await loadBoard(me.id, "b1")).toBeUndefined();
+  });
+});
+
 describe("queueing a change", () => {
   it("keeps it under its change id", async () => {
     await queue({ type: "deleteBoard", boardId: "b1" });
