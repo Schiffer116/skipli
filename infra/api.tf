@@ -102,9 +102,17 @@ data "aws_iam_policy_document" "dynamodb_access" {
   }
 }
 
+# infra/bootstrap creates it. The deploy may create and change only roles that
+# have it, so every role here needs it. Reading it makes the plan fail, before
+# anything changes, in an account where infra/bootstrap was not applied.
+data "aws_iam_policy" "role_boundary" {
+  arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/SkipliRoleBoundary"
+}
+
 resource "aws_iam_role" "lambda" {
-  name               = "SkipliLambdaExecutionRole"
-  assume_role_policy = data.aws_iam_policy_document.api_assume_role.json
+  name                 = "SkipliLambdaExecutionRole"
+  assume_role_policy   = data.aws_iam_policy_document.api_assume_role.json
+  permissions_boundary = data.aws_iam_policy.role_boundary.arn
 }
 
 resource "aws_iam_role_policy_attachment" "logs" {

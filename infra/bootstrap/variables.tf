@@ -33,7 +33,49 @@ variable "hosted_zone" {
 }
 
 variable "production_account_id" {
-  description = "Production account that may assume the DNS role. Development only."
+  description = "Production account, whose deploy roles may assume the DNS roles. Development only."
   type        = string
   default     = ""
+}
+
+variable "development_account_id" {
+  description = "Development account, which has the DNS roles. Production only."
+  type        = string
+  default     = ""
+}
+
+variable "local_administrator_arns" {
+  description = "IAM principals that plan and apply infra/ of Development by hand, and so need its DNS roles. Development only."
+  type        = list(string)
+  default     = []
+}
+
+variable "development_domain_key_tokens" {
+  description = "DKIM tokens of Development's SES identity, as in its DNS records. Development only."
+  type        = list(string)
+  default     = []
+}
+
+variable "production_domain_key_tokens" {
+  description = "DKIM tokens of Production's SES identity, as in its DNS records. Development only."
+  type        = list(string)
+  default     = []
+}
+
+variable "administrator_role_retained" {
+  description = "Keep GithubDeployRole, the administrator that deployed before. Set it to false once the new roles have made a deploy."
+  type        = bool
+  default     = true
+}
+
+variable "shared_dns_role_retained" {
+  description = "Keep SkipliDns, which GithubDeployRole of both accounts uses. Set it to false once neither account has that role. Development only."
+  type        = bool
+  default     = true
+}
+
+variable "state_bucket_policy_exists" {
+  description = "Import the state bucket's policy instead of creating it. Set it to false for a new account."
+  type        = bool
+  default     = true
 }

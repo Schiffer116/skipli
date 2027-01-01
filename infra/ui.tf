@@ -1,33 +1,3 @@
-data "aws_iam_policy_document" "ui_origin" {
-  statement {
-    sid    = "AllowCloudFrontRead"
-    effect = "Allow"
-
-    principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
-    }
-
-    actions = ["s3:GetObject"]
-
-    resources = [
-      "${data.aws_s3_bucket.state.arn}/ui/*",
-    ]
-
-    condition {
-      test     = "StringEquals"
-      variable = "AWS:SourceArn"
-      values   = [aws_cloudfront_distribution.skipli.arn]
-    }
-  }
-}
-
-resource "aws_s3_bucket_policy" "ui_origin" {
-  region = var.state_region
-  bucket = data.aws_s3_bucket.state.id
-  policy = data.aws_iam_policy_document.ui_origin.json
-}
-
 locals {
   s3_origin_id       = "S3Origin"
   apigw_origin_id    = "APIGatewayOrigin"
