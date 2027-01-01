@@ -149,7 +149,9 @@ func (m *Memory) load(ctx context.Context, boardID, userID string) (whole board.
 			if err != nil {
 				return board.Whole{}, 0, nil, false
 			}
-			whole, status, err := m.reader.Read(ctx, boardID, userID, true)
+			// Also for someone who is refused: the next one finds it, and needn't
+			// read it while others wait.
+			whole, status, err := m.reader.ReadForAll(ctx, boardID, true)
 			if err != nil || status != http.StatusOK {
 				return board.Whole{}, status, err, true
 			}
@@ -222,8 +224,8 @@ func (m *Memory) Change(ctx context.Context, userID string, c boardchange.Change
 		log.Printf("failed to apply %s: %v", c.Type, err)
 		return errUnavailable
 	}
-	followed = true
 	m.follow(ctx, held, c, err)
+	followed = true
 	return err
 }
 
