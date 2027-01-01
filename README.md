@@ -126,6 +126,7 @@ profile `lambda-role` unless `AWS_PROFILE` is set.
 make -C api test vet
 cd ui && pnpm lint && pnpm test && pnpm build
 terraform -chdir=infra test
+cd infra && node --test tests/cloudfront_functions.test.mjs
 ```
 
 ## Benchmark

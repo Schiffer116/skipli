@@ -123,7 +123,7 @@ run "private" {
   }
 
   assert {
-    condition     = alltrue([for function in [aws_cloudfront_function.redirect_to_index, aws_cloudfront_function.realtime_path, aws_cloudfront_function.private_access[0]] : strcontains(function.code, "req.cookies['__Host-private-access'];\nif (!key")])
+    condition     = alltrue([for function in [aws_cloudfront_function.redirect_to_index, aws_cloudfront_function.realtime_path, aws_cloudfront_function.private_access[0]] : strcontains(function.code, "(req.cookies || {})['__Host-private-access'];\nif (!key")])
     error_message = "Every viewer request function must check the cookie."
   }
   assert {

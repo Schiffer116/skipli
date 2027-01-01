@@ -39,3 +39,21 @@ func TestAccessKeyGoesToDevelopmentOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	requests := 0
+	status := Run(context.Background(), Options{
+		Args:      []string{"--env", "dev", "login", "a@example.com"},
+		Stdout:    io.Discard,
+		Stderr:    io.Discard,
+		ConfigDir: t.TempDir(),
+		HTTPClient: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			requests++
+			header := http.Header{"Location": {"http://" + r.URL.Host + "/"}}
+			return &http.Response{StatusCode: 302, Header: header, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		})},
+	})
+	if requests != 1 || status == 0 {
+		t.Errorf("%d requests, exit status %d; want 1 request and a failure", requests, status)
+	}
+}

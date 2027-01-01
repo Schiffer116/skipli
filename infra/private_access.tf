@@ -28,7 +28,7 @@ locals {
   # Inserted into each viewer request function. Empty for a public environment,
   # so that the code of its functions stays as it is.
   refuse_without_cookie = var.public_access ? "" : <<-EOF
-    var key = req.cookies['${local.access_cookie}'];
+    var key = (req.cookies || {})['${local.access_cookie}'];
     if (!key || require('crypto').createHash('sha256').update(key.value).digest('hex') !== '${local.access_key_hash}') return ${local.refusal};
   EOF
 }
@@ -69,7 +69,7 @@ resource "aws_cloudfront_function" "private_access" {
         };
       }
       ${local.refuse_without_cookie}
-      delete req.cookies['${local.access_cookie}'];
+      if (req.cookies) delete req.cookies['${local.access_cookie}'];
       return req;
     }
   EOF
@@ -81,7 +81,7 @@ resource "aws_cloudfront_function" "private_access" {
 }
 
 # Browsers keep a cookie for at most 400 days, and some for less, so each load of
-# the app starts that time again.
+# the app starts that time again. A replaced key is left to expire.
 resource "aws_cloudfront_function" "renew_access" {
   count   = local.private_link_count
   name    = "RenewAccess"
@@ -90,8 +90,10 @@ resource "aws_cloudfront_function" "renew_access" {
   code    = <<-EOF
     function handler(event) {
       var res = event.response;
-      var key = event.request.cookies['${local.access_cookie}'];
-      if (key) res.cookies['${local.access_cookie}'] = { value: key.value, attributes: '${local.access_cookie_attributes}' };
+      var key = (event.request.cookies || {})['${local.access_cookie}'];
+      if (!key || require('crypto').createHash('sha256').update(key.value).digest('hex') !== '${local.access_key_hash}') return res;
+      res.cookies = res.cookies || {};
+      res.cookies['${local.access_cookie}'] = { value: key.value, attributes: '${local.access_cookie_attributes}' };
       return res;
     }
   EOF
