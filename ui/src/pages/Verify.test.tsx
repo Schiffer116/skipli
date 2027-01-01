@@ -15,6 +15,7 @@ Object.defineProperty(navigator, "locks", { value: locks });
 
 vi.mock("@/offline/session", () => ({
   guestState: () => null,
+  setActiveUser: vi.fn(),
   setSignOutPending: vi.fn(),
 }));
 vi.mock("./Boards/loaders", () => ({ forgetMe: vi.fn() }));

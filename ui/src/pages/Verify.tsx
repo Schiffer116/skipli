@@ -9,6 +9,7 @@ import AuthShell from "@/components/AuthShell";
 import { stopPending } from "@/offline/pending";
 import {
   guestState,
+  setActiveUser,
   setGuestState,
   setSignOutPending,
 } from "@/offline/session";
@@ -88,7 +89,11 @@ export default function Verify() {
           signal,
         });
         // A new session replaces any left over from signing out offline.
-        if (res.ok) setSignOutPending(false);
+        if (res.ok) {
+          setSignOutPending(false);
+          // Until it is known whose it is, signing out in any tab ends it.
+          setActiveUser(null);
+        }
         return res;
       });
 
