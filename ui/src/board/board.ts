@@ -3,9 +3,11 @@ import { loadPending, updateBoard } from "@/offline/copy";
 import { GUEST } from "@/offline/guest";
 import { onDropped, pending } from "@/offline/pending";
 import type { CardType } from "@/pages/Boards/Board/Card";
+import { createRetry } from "@/utils/retry";
 import { socket } from "@/utils/socket";
 
 import { apply } from "./apply";
+import { isGone } from "./fetch";
 
 export type OpenBoard = {
   cards: () => CardType[];
@@ -18,8 +20,8 @@ export type OpenBoard = {
   hold: (held: boolean) => void;
 };
 
-// A refetch is started again when a change was made while it was loading,
-// up to this many times.
+// A refetch is started again at once when a change was made while it was
+// loading, up to this many times.
 const REFETCHES = 3;
 
 // The open board's cards, and the one way to change them. A Board change
@@ -78,16 +80,30 @@ export function openBoard(
 
   // Replaces the cards with the server's, with this device's Pending
   // changes laid on top. Waits for the changes made so far to reach the
-  // server first, and starts over if more are made while it loads.
+  // server first, and starts over if more are made while it loads. Until it
+  // has loaded, the board lacks what was missed but looks live, so a failure
+  // is tried again.
+  let catchUps = 0;
   const catchUp = async () => {
+    const number = ++catchUps;
+    retry.began();
     for (let attempt = 0; attempt < REFETCHES && live; attempt++) {
       await pending().settled();
       const before = shown;
       let fresh: CardType[];
       try {
         fresh = await reload();
-      } catch {
-        return; // The next time the socket opens will try again.
+      } catch (error) {
+        // A later one is under way, or the board was closed.
+        if (!live || number !== catchUps) return;
+        if (error instanceof Response) {
+          retry.onceBack(); // Signed out, or someone else is signed in.
+        } else if (isGone(error)) {
+          retry.settled();
+        } else {
+          retry.later();
+        }
+        return;
       }
       const waiting = (await loadPending(userId)).filter(
         ({ change }) => "boardId" in change && change.boardId === boardId,
@@ -100,9 +116,21 @@ export function openBoard(
       );
       // Most often the board on screen was already up to date.
       if (JSON.stringify(next) !== JSON.stringify(cards)) set(next);
+      if (number === catchUps) {
+        retry.settled();
+        retry.afresh();
+      }
       return;
     }
+    // Changes came faster than the board loaded.
+    if (live && number === catchUps) retry.later();
   };
+
+  const retry = createRetry(() => {
+    // While the socket is closed, its opening will load the board.
+    if (socket.openedAt(boardId) === undefined) retry.settled();
+    else void catchUp();
+  });
 
   return {
     cards: () => cards,
@@ -156,6 +184,7 @@ export function openBoard(
       if (openedAt !== undefined && !missedNothing) void catchUp();
       return () => {
         live = false;
+        retry.settled();
         letGo?.();
         stopDropped();
         stopCatchingUp();

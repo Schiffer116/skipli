@@ -371,6 +371,21 @@ describe("a lost or refused socket", () => {
     expect(requested).toHaveLength(1);
   });
 
+  it("remembers a return while the server was asked, if the socket is refused", async () => {
+    join("b1");
+    holdAnswers();
+    last().close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    show("visible");
+    answers = null;
+    answer!();
+    await flush();
+    expect(FakeWebSocket.all).toHaveLength(2);
+    last().close();
+    await flush();
+    expect(FakeWebSocket.all).toHaveLength(3);
+  });
+
   it("is tried again when the connection comes back right after the person", async () => {
     join("b1");
     boardStatus = 503;
@@ -395,8 +410,9 @@ describe("a lost or refused socket", () => {
     join("b1");
     show("visible");
     last().accept();
-    last().close();
+    await flush();
     requested.length = 0;
+    last().close();
     await vi.advanceTimersByTimeAsync(1_900);
     expect(requested).toHaveLength(0);
   });

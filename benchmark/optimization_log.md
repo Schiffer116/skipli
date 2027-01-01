@@ -491,3 +491,25 @@ found by a failed try.
 
 The laptop ran on battery, at half the speed of the earlier tables, so the rates are about
 half of those of the crowd described for the bound, and the two are not comparable.
+
+## Kept: an open board is loaded again until that succeeds
+
+Once its WebSocket is open again the app loads the board, for what was missed. If a full
+server refused that, the board stayed outdated while new changes kept arriving. Now it is
+tried again after the same growing waits, and at once when the person returns. The crowd
+of the entry before, 3 runs each, in turns:
+
+| | Not tried again | Tried again |
+|---|---|---|
+| Boards a refused reload left outdated | 491, 530, 753 | 0 once the run ended, in all three |
+| Normal requests refused, 0 to 9 s after the crowd | 17% | 18% |
+| 27 to 36 s after | 1.9% | 1.4% |
+
+The first row counts boards that were closed again meanwhile, too.
+
+The same holds when changes overtook three loads in a row. The crowd run does not cover
+that case; a test does.
+
+**Open, for servers of our own only:** everyone whose connection comes back at the same
+moment tries at the same moment, and the first wait spreads people over only one second;
+a random wait after "online" and a first wait of 1 to 5 seconds should soften both.
