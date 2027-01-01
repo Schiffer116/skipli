@@ -52,6 +52,46 @@ Each environment is its own AWS account. Settings per environment are in
 `infra/env/<env>.tfvars`, and the Terraform state is in the bucket named in
 `infra/env/<env>.s3.tfbackend`.
 
+### Private link
+
+An environment with `public_access = false` answers only devices that have
+opened its private link once. Anything else gets a 503, "This site is private",
+or "Something went wrong" in the installed app, which keeps its boards and
+waiting changes until the link is opened again. The link sets a cookie for 400
+days, which each load of the app renews. `infra/private_access.tf` describes how
+it works. Development has a link (`private_link_version`) but is still public;
+Production has none.
+
+The link is a password shared by all devices. Terraform generates it. Read it with
+Terraform initialised for Development (see [Running locally](#running-locally))
+and credentials for its account:
+
+```bash
+terraform -chdir=infra output -raw private_link                # to open on this computer
+terraform -chdir=infra output -raw private_link |
+  nix run nixpkgs#qrencode -- -t ANSIUTF8                      # to scan with a phone
+```
+
+On a phone, open it in the browser that the app was installed from. Don't send it
+through a messaging app: many fetch a link to preview it.
+
+`skipli-cli --env dev` and scripts send the link's key instead. `.envrc` is
+ignored by git:
+
+```bash
+link=$(terraform -chdir=infra output -raw private_link)
+export SKIPLI_ACCESS_KEY=${link#*key=}
+curl -H @- https://dev.skipli.schifferarchitecture.com/api/me \
+  <<< "Cookie: __Host-private-access=$SKIPLI_ACCESS_KEY"
+```
+
+To replace the link, raise `private_link_version` in `infra/env/dev.tfvars` and
+deploy. Every device then needs the new one.
+
+Don't make Production private as it is deployed now: the plan that
+`deploy.yaml` uploads would hold the secrets, and anyone signed in to GitHub can
+download it.
+
 ## Running locally
 
 The API runs as an ordinary server and uses Development's table and user pool.
@@ -85,6 +125,8 @@ profile `lambda-role` unless `AWS_PROFILE` is set.
 ```bash
 make -C api test vet
 cd ui && pnpm lint && pnpm test && pnpm build
+terraform -chdir=infra test
+cd infra && node --test tests/cloudfront_functions.test.mjs
 ```
 
 ## Benchmark
@@ -180,7 +222,7 @@ lock `<file>.lock`, which stays beside the file: gitignore it.
 
 `.github/workflows/ci.yaml` runs on every push to a feature branch and on every
 pull request into `dev` or `master`: UI lint, tests and build; API `gofmt`,
-`vet`, tests and build; and `terraform fmt` and `validate`. `make cicd` runs it
+`vet`, tests and build; and `terraform fmt`, `validate` and `test`. `make cicd` runs it
 locally with [act](https://github.com/nektos/act).
 
 `.github/workflows/deploy.yaml` deploys on push:
@@ -215,7 +257,8 @@ aws lambda wait function-updated-v2 --function-name SkipliAPI
 ```
 
 `environment.json` takes it back: pass that file to the same command. The next
-deploy undoes the change as well.
+deploy undoes the change as well. In an environment with `public_access = false`
+both files hold a secret, `ORIGIN_SECRET`: delete them afterwards.
 
 **To stay**, set it in `infra/env/dev.tfvars` or `infra/env/prod.tfvars`, and
 deploy (see [CI/CD](#cicd)):
