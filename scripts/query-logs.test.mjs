@@ -44,7 +44,7 @@ const messages = ({ lines }) => lines.map((text) => JSON.parse(text).msg);
 test("an id finds its lines in order, whatever their zone", () => {
   const found = query(["id", request, "--file", local, "--json"]);
   assert.deepEqual(messages(found), ["request", "broadcast"]);
-  assert.match(found.stderr, /^1 lines in another form/);
+  assert.match(found.stderr, /^Lines in another form, not shown: 1\. .*: 0\.$/m);
 });
 
 test("a board's lines are those since the given time", () => {
@@ -63,6 +63,24 @@ test("slow requests are sorted by their duration", () => {
   assert.match(lines[1], /^900 +50% +2 .*GET \/boards {2}another$/);
   assert.match(lines[2], /^20 .*GET \/boards\/\{id\}/);
   assert.equal(lines.length, 3);
+});
+
+test("what the limit leaves out is counted", () => {
+  const many = Array.from({ length: 120 }, (_, i) => line(i, "ERROR", `kind ${i}`, { ...answered(i + 1), request_id: "x" })).join("\n");
+  for (const [args, message] of [
+    [["recent"], "the last 50 of 120 lines"], [["recent", "--json"], "the last 50 of 120 lines"],
+    [["errors"], "50 of 120 groups"], [["errors", "--json"], "the last 50 of 120 lines"],
+    [["slow"], "50 of 120 requests"], [["slow", "--json"], "50 of 120 lines"],
+  ]) {
+    const { stderr, lines } = query([...args, "--file", "-"], { input: many });
+    assert.equal(stderr, `Showing ${message}: see --limit.\n`, args.join(" "));
+    assert.equal(lines.filter((text) => !/^(COUNT|MS) /.test(text)).length, 50);
+  }
+  assert.equal(query(["recent", "--file", "-", "--limit", "120"], { input: many }).stderr, "");
+});
+
+test("a UUID is found in capitals too", () => {
+  assert.equal(query(["id", request.toUpperCase(), "--file", local]).lines.length, 2);
 });
 
 // A substitute that answers the queries in turn and records how it was called.
@@ -95,11 +113,30 @@ fi
 }
 
 test("CloudWatch is asked about Development and the last hour by default", () => {
-  const { calls, lines } = queryCloudWatch(["errors"], [["Task timed out after 3.00 seconds"]]);
+  const { calls, lines } = queryCloudWatch(["errors"], [["Task timed out after 3.00 seconds"], []]);
   assert.match(calls[0], /^ap-southeast-7 iamadmin-general .*\/aws\/lambda\/SkipliAPI/);
   const start = Number(calls[0].match(/--start-time (\d+)/)[1]);
   assert.ok(Math.abs(now / 1000 - 3600 - start) < 60, `started at ${start}`);
   assert.match(lines[1], /^1 +ERROR .*lambda_failure/);
+});
+
+test("lines in an older form are counted, not taken for no errors", () => {
+  for (const question of ["errors", "slow"]) {
+    const older = ["2026/12/30 10:00:00 ERROR Failed to refresh", "2026/12/30 10:00:01 got it"];
+    const { lines, stderr } = queryCloudWatch([question], [[], older]);
+    assert.deepEqual(lines, []);
+    assert.match(stderr, /^Lines in another form, not shown: 2\. .*: 1\.\nNothing found in the present form\.\n$/);
+  }
+});
+
+test("lines of one millisecond keep their order, with Lambda's after ours", () => {
+  const time = at(1).slice(0, -1);
+  const ours = (digits, msg) => JSON.stringify({ time: `${time}${digits}Z`, level: "INFO", msg });
+  // CloudWatch has the latest first.
+  const { lines } = queryCloudWatch(["recent", "--json"], [
+    [`REPORT RequestId: ${run}\tDuration: 1 ms`, ours("2", "third"), ours("1", "second"), ours("1", "first"), `START RequestId: ${run}`],
+  ]);
+  assert.deepEqual(messages({ lines }), ["first", "second", "third", "lambda_report"]);
 });
 
 test("Production is asked only when named", () => {
@@ -119,7 +156,7 @@ test("an id also finds how Lambda ended its run", () => {
 test("what could change the query is refused", () => {
   for (const args of [
     ["id", 'x" or @message like "'], ["id", "short"], ["recent", "--since", "1 h"],
-    ["recent", "--since"], ["recent", "--env", "../x"], ["slow", "--limit", "0"], ["nothing"], [],
+    ["recent", "--since"], ["recent", "--file", ""], ["recent", "--since", ""], ["recent", "--env", "../x"], ["slow", "--limit", "0"], ["nothing"], [],
   ]) {
     const { status, calls } = queryCloudWatch(args, [[]]);
     assert.equal(status, 2, args.join(" "));

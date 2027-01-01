@@ -15,6 +15,8 @@
 #                    unless --since is given
 #   --limit <n>      at most so many lines or groups (default 50)
 #   --json           the lines as they are, one JSON object each, not grouped
+# What the limit leaves out, and lines that are not of the form described in
+# README.md, such as those of older releases, are counted on standard error.
 #
 # A local log is JSON only if it doesn't go to a terminal:
 #   make -C api run 2> api.log
@@ -35,6 +37,8 @@ case $question in
     id=${1:-}
     # Only what an id consists of, as it becomes part of a query.
     [[ $id =~ ^[A-Za-z0-9_=-]{8,}$ ]] || fail "usage: query-logs $question <id>, which has at least 8 letters, digits, - or _"
+    # The log has UUIDs in small letters. In other ids capitals matter.
+    if [[ $id =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then id=${id,,}; fi
     shift
     ;;
   *) usage ;;
@@ -44,7 +48,7 @@ since='' environment=dev file='' limit=50 json=''
 while [ $# -gt 0 ]; do
   case $1 in
     --json) json=1; shift; continue ;;
-    --since | --env | --file | --limit) [ $# -gt 1 ] || fail "$1 needs a value" ;;
+    --since | --env | --file | --limit) [ -n "${2:-}" ] || fail "$1 needs a value" ;;
     *) fail "unknown option $1" ;;
   esac
   case $1 in
@@ -90,9 +94,11 @@ cloudwatch() {
   if [ "$(jq '.results | length' <<<"$answer")" -ge 10000 ]; then
     echo "Only the latest 10,000 lines are read: choose a shorter --since." >&2
   fi
-  jq -c '.results[] | map({(.field): .value}) | add | {text: ."@message", time: (."@timestamp" | sub(" "; "T") + "Z")}' <<<"$answer"
+  jq -c '.results[] | map({(.field): .value}) | add | {text: ."@message", time: (."@timestamp" | sub(" "; "T") + "Z")}' <<<"$(jq '.results |= reverse' <<<"$answer")"
 }
 
+# What Lambda writes about every run, and says nothing here.
+routine='^(START|END|INIT_START|INIT_REPORT|INIT_RUNTIME_DONE|EXTENSION) '
 # What Lambda writes itself when our program can't: its time limit, or a crash.
 crash='Task timed out|Status: (timeout|error)|Runtime exited|^fatal error:|^panic:'
 if [ -n "$file" ]; then
@@ -104,9 +110,13 @@ else
   case $question in
     errors) cloudwatch "@message like /\"level\":\"(ERROR|WARN)\"/ or @message like /$crash/" ;;
     slow) cloudwatch '@message like /"ms":/ and @message like /"status":/' ;;
-    id | board) cloudwatch "@message like \"$id\" and @message not like /^(START|END) /" ;;
-    recent) cloudwatch '@message not like /^(START|END) /' ;;
+    id | board) cloudwatch "@message like \"$id\" and @message not like /$routine/" ;;
+    recent) cloudwatch "@message not like /$routine/" ;;
   esac >"$work/lines"
+  # These two find only lines in the present form: count the others as well.
+  if [ "$question" = errors ] || [ "$question" = slow ]; then
+    cloudwatch "@message not like /^[{]/ and @message not like /^REPORT / and @message not like /$routine/ and @message not like /$crash/" >>"$work/lines"
+  fi
   # Lambda's own lines tell how long a start took, and whether the run was ended.
   if [ "$question" = id ]; then
     runs=$(jq -rn '[inputs.text | fromjson? | .lambda_request_id? // empty] | unique[:50] | join("|")' "$work/lines")
@@ -117,13 +127,17 @@ else
 fi
 
 jq -rn --arg question "$question" --arg id "$id" --argjson start "$start" --argjson limit "$limit" \
-  --arg json "$json" --arg crash "$crash" '
+  --arg json "$json" --arg crash "$crash" --arg routine "$routine" '
   # Seconds since 1970 of a time such as 2027-01-01T15:39:29.3+07:00.
   def epoch:
     (.[0:19] + "Z" | fromdate) - (capture("(?<sign>[+-])(?<h>\\d\\d):(?<m>\\d\\d)$")? // {sign: "+", h: "0", m: "0"}
       | (if .sign == "-" then -1 else 1 end) * ((.h | tonumber) * 3600 + (.m | tonumber) * 60));
   def fraction: capture("(?<f>\\.\\d{1,3})")? // {f: ".000"} | .f;
   def instant: if . == null then infinite else epoch + (fraction | "0" + . | tonumber) end;
+  # Within a millisecond, Lambda writes its lines, whose times have no more digits,
+  # after ours.
+  def order: if . == null then [infinite] else
+    [epoch, ((capture("\\.(?<f>\\d+)")? // {f: ""}).f | if length <= 3 then (. + "000")[:3] + "999999" else (. + "000000")[:9] end)] end;
   def clock: if . == null then "-" else (epoch | strflocaltime("%m-%d %H:%M:%S")) + fraction end;
   def cell($width): tostring | . + " " * ([$width - length, 0] | max);
   def shown: if type == "string" and test("[ \"]") then tojson else tostring end;
@@ -131,6 +145,10 @@ jq -rn --arg question "$question" --arg id "$id" --argjson start "$start" --argj
     "\(.time | clock | cell(18)) \(.level | cell(5)) \(.msg)"
     + (to_entries | map(select(.key | IN("time", "level", "msg", "stack") | not) | " \(.key)=\(.value | shown)") | add // "")
     + (if .stack then "\n" + (.stack | rtrimstr("\n") | gsub("(?m)^"; "    ")) else "" end);
+
+  def warn: . + "\n" | stderr | empty;
+  def first_of($kind): (if length > $limit then "Showing \($limit) of \(length) \($kind): see --limit." | warn else empty end), .[:$limit][];
+  def last_of($kind): (if length > $limit then "Showing the last \($limit) of \(length) \($kind): see --limit." | warn else empty end), .[-$limit:][];
 
   def run: capture("(?<id>[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})")? // {} | {lambda_request_id: .id};
 
@@ -143,34 +161,32 @@ jq -rn --arg question "$question" --arg id "$id" --argjson start "$start" --argj
           elif test($crash) then {time: $time, level: "ERROR", msg: "lambda_failure"} + run + {text: .}
           else null end);
 
-  [inputs] as $read
-  | [$read[] | parsed | select(. != null)] as $known
-  | [$known[]
+  [inputs | select(.text | test($routine) | not)] as $read
+  | [$read[] | parsed | select(. != null)
       | select(.time == null or $start == 0 or (.time | instant) >= $start)
       | select(if $question == "errors" then .level == "ERROR" or .level == "WARN"
           elif $question == "slow" then (.ms? | type) == "number" and has("status")
           elif $question == "board" then .board_id == $id
           elif $question == "id" then any(.[]; . == $id) or (.msg | startswith("lambda_"))
           else true end)]
-  | (if $question == "slow" then sort_by(-.ms) else sort_by(.time | instant) end) as $lines
-  | (if ($read | length) > ($known | length)
-      then "\(($read | length) - ($known | length)) lines in another form are left out.\n" | stderr | empty else empty end),
-    if ($lines | length) == 0 then "Nothing found.\n" | stderr | empty
-    elif $json != "" then (if $question == "slow" then $lines[:$limit] else $lines[-$limit:] end)[] | tojson
+  | (if $question == "slow" then sort_by(-.ms) else sort_by(.time | order) end) as $lines
+  | [$read[] | select(parsed == null) | .text] as $other
+  | (if ($other | length) > 0 then
+      "Lines in another form, not shown: \($other | length). With the word error, fail or unable: \([$other[] | select(test("error|fail|unable"; "i"))] | length)." | warn else empty end),
+    if ($lines | length) == 0 then "Nothing found\(if ($other | length) > 0 then " in the present form" else "" end)." | warn
+    elif $json != "" then $lines | (if $question == "slow" then first_of("lines") else last_of("lines") end) | tojson
     elif $question == "errors" then
       "COUNT  LEVEL  LAST               WHAT",
       ($lines | group_by([.level, .msg, .error, .aws_operation, .aws_retry_error, .route, .status, (.text | tostring | gsub("[0-9a-f-]{36}|[0-9.]+"; ""))])
-        | sort_by(-length)[:$limit][]
-        | length as $count | max_by(.time | if . then instant else 0 end)
+        | sort_by(-length) | first_of("groups")
+        | length as $count | max_by(.time | order)
         | "\($count | cell(6)) \(.level | cell(6)) \(.time | clock | cell(18)) \(.msg)"
           + ([.route, .status, .error, .aws_operation, .aws_retry_error, .text] | map(select(. != null) | "  \(.)") | add // "")
           + "  \(.request_id // "")")
     elif $question == "slow" then
       "MS       AWS   CALLS  RETRIES  COLD   STATUS  TIME               ROUTE",
-      ($lines[:$limit][]
+      ($lines | first_of("requests")
         | "\(.ms | round | cell(8)) \((if .ms > 0 then (.aws_ms // 0) / .ms * 100 | round else 0 end | tostring + "%") | cell(5)) \(.aws_calls // "-" | cell(6)) \(.aws_retries // "-" | cell(8)) \(.cold // false | cell(6)) \(.status | cell(7)) \(.time | clock | cell(18)) \(.route // .msg)  \(.request_id // "")")
-    else
-      (if ($lines | length) > $limit then "The last \($limit) of \($lines | length) lines:\n" | stderr | empty else empty end),
-      ($lines[-$limit:][] | line)
+    else $lines | last_of("lines") | line
     end
 ' "$work/lines"
