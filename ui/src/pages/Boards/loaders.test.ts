@@ -36,7 +36,8 @@ const requests: { method: string; url: string; body?: unknown }[] = [];
 let reachable = true;
 let answer: (url: string) => Response = () => Response.json(onServer);
 
-vi.mock("@/utils/apiFetch", () => ({
+vi.mock("@/utils/apiFetch", async (original) => ({
+  ...(await original()),
   apiFetch: async (url: string, init?: RequestInit) => {
     fetched.push(url);
     requests.push({
@@ -181,7 +182,7 @@ describe("online with no answer from the server", () => {
   it("says a board not on this device isn't available offline", async () => {
     await expect(load()).rejects.toMatchObject({
       init: { status: 503 },
-      data: "board",
+      data: "board offline",
     });
   });
 
@@ -208,7 +209,10 @@ describe("a board list the server answers with an error", () => {
     async (status) => {
       answer = () => new Response(null, { status });
       for (const loader of [boardsLoader, boardListLoader]) {
-        await expect(loader()).rejects.toMatchObject({ init: { status } });
+        await expect(loader()).rejects.toMatchObject({
+          data: "other",
+          init: { status },
+        });
       }
     },
   );
@@ -221,15 +225,8 @@ describe("a board list the server answers with an error", () => {
     answer = () => new Response(null, { status: 500 });
     expect((await boardsLoader()).favorites).toMatchObject([{ id: "b1" }]);
     const list = await boardListLoader();
-    // The opened board as its own copy has it, and the other one too: online,
-    // it can still be opened.
-    expect(list).toMatchObject({
-      failed: true,
-      boards: [
-        { id: "b1", name: "Old name", taskCount: 0 },
-        { id: "b2", name: "Never opened", taskCount: 4 },
-      ],
-    });
+    // As the server last listed them: an opened board's own copy may be older.
+    expect(list).toEqual({ ...listed, failed: true });
     expect(list.offline).toBeUndefined();
 
     answer = () => Response.json(listed);
