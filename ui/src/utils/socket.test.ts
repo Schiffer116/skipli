@@ -371,6 +371,26 @@ describe("a lost or refused socket", () => {
     expect(requested).toHaveLength(1);
   });
 
+  it("is tried again when the connection comes back right after the person", async () => {
+    join("b1");
+    boardStatus = 503;
+    navigator.onLine = false;
+    last().close();
+    show("visible");
+    await flush();
+    expect(requested).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(300);
+    boardStatus = 200;
+    navigator.onLine = true;
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(1_699);
+    expect(requested).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requested).toHaveLength(2);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
   it("isn't tried for a return from before it opened", async () => {
     join("b1");
     show("visible");

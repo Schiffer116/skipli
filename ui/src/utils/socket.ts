@@ -16,7 +16,7 @@ const FIRST_RETRY = 2_000;
 const LAST_RETRY = 30_000;
 // The shortest time between two tries made because the person returned.
 const RETURN_GAP = 2_000;
-// One return is told by several events, this close together at most.
+// One return to the tab is told by two events, this close together at most.
 const SAME_RETURN = 500;
 // How long a socket opened ahead of its board (joinEarly) stays open for the
 // board to take it over.
@@ -152,14 +152,21 @@ function retryLater(room: Room) {
 
 // The connection is back, or the person is back at this tab: they shouldn't
 // have to wait. A return during a try counts once that try has failed.
-function retryNow() {
-  rooms.forEach((room) => {
-    if (room.openedAt !== undefined) return;
-    if (performance.now() - room.returnTriedAt < SAME_RETURN) return;
-    room.returned = true;
-    if (room.waiting) retryForReturn(room);
-  });
+function comeBack(room: Room) {
+  if (room.openedAt !== undefined) return;
+  room.returned = true;
+  if (room.waiting) retryForReturn(room);
 }
+const whenOnline = () => rooms.forEach(comeBack);
+// A try made for the other event of this return counts for both. Not so for the
+// connection: a try just made may have failed for want of it.
+const whenFocused = () =>
+  rooms.forEach((room) => {
+    if (performance.now() - room.returnTriedAt >= SAME_RETURN) comeBack(room);
+  });
+const whenVisible = () => {
+  if (document.visibilityState === "visible") whenFocused();
+};
 
 function retryForReturn(room: Room) {
   clearTimeout(room.retry);
@@ -172,15 +179,11 @@ function retryForReturn(room: Room) {
   void reconnect(room);
 }
 
-const retryWhenVisible = () => {
-  if (document.visibilityState === "visible") retryNow();
-};
-
 function listenForReturn(change: "addEventListener" | "removeEventListener") {
-  window[change]("online", retryNow);
+  window[change]("online", whenOnline);
   // Another window beside this one doesn't hide it.
-  window[change]("focus", retryNow);
-  document[change]("visibilitychange", retryWhenVisible);
+  window[change]("focus", whenFocused);
+  document[change]("visibilitychange", whenVisible);
 }
 
 // Opens a closed socket again, unless the board itself is the problem.
