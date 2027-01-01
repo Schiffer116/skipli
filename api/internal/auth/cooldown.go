@@ -29,10 +29,10 @@ func NewCooldown(db *dynamodb.Client, table, name string, window time.Duration) 
 	return &Cooldown{db: db, table: table, name: name, window: window}
 }
 
-// inbox maps a normalized address to the mailbox it delivers to, so aliases of
+// Inbox maps a normalized address to the mailbox it delivers to, so aliases of
 // one inbox share a cooldown: a "+tag" is dropped for every domain, and Gmail
 // also ignores dots and treats googlemail.com as gmail.com.
-func inbox(email string) string {
+func Inbox(email string) string {
 	at := strings.LastIndex(email, "@")
 	if at < 0 {
 		return email
@@ -48,7 +48,7 @@ func inbox(email string) string {
 
 func (c *Cooldown) key(email string) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{
-		"PK": &types.AttributeValueMemberS{Value: "EMAIL#" + inbox(email)},
+		"PK": &types.AttributeValueMemberS{Value: "EMAIL#" + Inbox(email)},
 		"SK": &types.AttributeValueMemberS{Value: c.name},
 	}
 }

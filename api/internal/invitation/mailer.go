@@ -28,15 +28,20 @@ import (
 const (
 	// Cooldown is how long an address gets no second invitation mail.
 	Cooldown = time.Hour
-	// DailyLimit is how many invitation mails one person causes in a day (UTC).
+	// DailyLimit is how many invitation mails one inbox causes in a day (UTC),
+	// whichever of its addresses invite.
 	DailyLimit = 20
+	// AppDailyLimit is how many the whole app sends in a day, as someone with a
+	// domain of their own has any number of inboxes. Complaints about them would
+	// hurt the sender that the sign-in codes come from.
+	AppDailyLimit = 500
 
 	// sendLimit bounds all that Send does. The Lambda is stopped after 3 s, which
 	// the request has used some of, and answerReserve is left to answer it.
 	sendLimit     = 1200 * time.Millisecond
 	answerReserve = 300 * time.Millisecond
-	// cancelLimit bounds giving back the cooldown of a mail that wasn't tried.
-	cancelLimit = 150 * time.Millisecond
+	// cancelLimit bounds giving back what a mail that wasn't tried was counted for.
+	cancelLimit = 100 * time.Millisecond
 )
 
 // Mailer sends the mails. A nil one sends none.
@@ -120,6 +125,7 @@ var (
 	errNoBoard  = errors.New("the board is gone")
 	errCooldown = errors.New("the address was mailed recently")
 	errDaily    = errors.New("the inviter reached the daily limit")
+	errAppDaily = errors.New("the app reached the daily limit")
 )
 
 func (m *Mailer) send(ctx context.Context, inviter auth.User, boardID, to string) error {
@@ -135,7 +141,7 @@ func (m *Mailer) send(ctx context.Context, inviter auth.User, boardID, to string
 	if !started {
 		return errCooldown
 	}
-	if err := m.count(ctx, inviter.ID); err != nil {
+	if err := m.countToday(ctx, inviter.Email); err != nil {
 		// Only a mail that is tried counts.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelLimit)
 		defer cancel()
@@ -156,6 +162,10 @@ func (m *Mailer) send(ctx context.Context, inviter auth.User, boardID, to string
 			Subject: text(subject),
 			Body:    &sestypes.Body{Text: text(body)},
 		}},
+	}, func(o *sesv2.Options) {
+		// SES may have taken a mail whose answer was lost: another attempt would
+		// send it twice.
+		o.RetryMaxAttempts = 1
 	})
 	return err
 }
@@ -189,25 +199,51 @@ func (m *Mailer) names(ctx context.Context, inviter auth.User, boardID string) (
 	return inviterName, boardName, nil
 }
 
-// count adds a mail to those the inviter caused today, unless that is as many
-// as a day allows.
-func (m *Mailer) count(ctx context.Context, inviterID string) error {
+// countToday adds a mail to those of today, the inviter's and the app's, unless
+// either are as many as a day allows.
+func (m *Mailer) countToday(ctx context.Context, inviterEmail string) error {
 	now := time.Now().UTC()
+	day := now.Format(time.DateOnly)
+	inviter := access.Key("EMAIL#"+auth.Inbox(inviterEmail), "INVITATION_MAILS#"+day)
+	if err := m.count(ctx, inviter, now, DailyLimit, errDaily); err != nil {
+		return err
+	}
+	// Last, so that someone past their own limit takes nothing of the app's.
+	err := m.count(ctx, access.Key("INVITATION_MAILS", day), now, AppDailyLimit, errAppDaily)
+	if err != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelLimit)
+		defer cancel()
+		if undoErr := m.add(ctx, inviter, now, -1, DailyLimit+1); undoErr != nil {
+			log.Printf("failed to give back an invitation mail: %s", reason(undoErr))
+		}
+	}
+	return err
+}
+
+// count adds a mail to the item at key, or answers reached when it has limit.
+func (m *Mailer) count(ctx context.Context, key map[string]types.AttributeValue, now time.Time, limit int, reached error) error {
+	err := m.add(ctx, key, now, 1, limit)
+	var refused *types.ConditionalCheckFailedException
+	if errors.As(err, &refused) {
+		return reached
+	}
+	return err
+}
+
+// add changes the mails counted at key, if they are fewer than limit. The check
+// and the change are one write, so mails at the same time can't pass it.
+func (m *Mailer) add(ctx context.Context, key map[string]types.AttributeValue, now time.Time, mails, limit int) error {
 	_, err := m.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:           aws.String(m.table),
-		Key:                 access.Key("USER#"+inviterID, "INVITATION_MAILS#"+now.Format(time.DateOnly)),
-		UpdateExpression:    aws.String("SET ExpiresAt = :expires ADD Mails :one"),
+		Key:                 key,
+		UpdateExpression:    aws.String("SET ExpiresAt = :expires ADD Mails :mails"),
 		ConditionExpression: aws.String("attribute_not_exists(Mails) OR Mails < :limit"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":expires": &types.AttributeValueMemberN{Value: strconv.FormatInt(now.Add(24*time.Hour).Unix(), 10)},
-			":one":     &types.AttributeValueMemberN{Value: "1"},
-			":limit":   &types.AttributeValueMemberN{Value: strconv.Itoa(DailyLimit)},
+			":mails":   &types.AttributeValueMemberN{Value: strconv.Itoa(mails)},
+			":limit":   &types.AttributeValueMemberN{Value: strconv.Itoa(limit)},
 		},
 	})
-	var reached *types.ConditionalCheckFailedException
-	if errors.As(err, &reached) {
-		return errDaily
-	}
 	return err
 }
 
@@ -216,7 +252,7 @@ func (m *Mailer) count(ctx context.Context, inviterID string) error {
 func reason(err error) string {
 	var api smithy.APIError
 	switch {
-	case errors.Is(err, errNoBoard), errors.Is(err, errCooldown), errors.Is(err, errDaily):
+	case errors.Is(err, errNoBoard), errors.Is(err, errCooldown), errors.Is(err, errDaily), errors.Is(err, errAppDaily):
 		return err.Error()
 	case errors.As(err, &api):
 		return api.ErrorCode()

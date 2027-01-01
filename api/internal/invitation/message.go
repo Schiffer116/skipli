@@ -2,6 +2,8 @@ package invitation
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -32,40 +34,43 @@ If you don't know who invited you, you can ignore this email.
 	return subject, body
 }
 
+// blank are characters that are letters or symbols to Unicode but show nothing.
+const blank = "\u115F\u1160\u2800\u3164\uFFA0"
+
+// joiners show nothing, but change the letters or emoji they stand between.
+const joiners = "\u200C\u200D"
+
+// scheme is what starts an address, even without the slashes of https://.
+var scheme = regexp.MustCompile(`(?i)\b(https?|ftp|mailto|tel|sms):`)
+
 // plain is a name someone wrote, made harmless in a mail: on one line, without
 // invisible characters, not too long, and with nothing a mail app would turn
-// into a link.
+// into a link. It is empty when nothing of it would show.
 func plain(name string) string {
-	var visible []rune
+	var visible strings.Builder
+	shows := false
 	for _, r := range name {
 		switch {
-		case unicode.IsSpace(r), unicode.IsControl(r):
-			visible = append(visible, ' ')
+		case unicode.IsSpace(r), unicode.IsControl(r), strings.ContainsRune(blank, r):
+			visible.WriteRune(' ')
+		case strings.ContainsRune(joiners, r):
+			visible.WriteRune(r)
 		// Cf has the characters that reverse text or take no room.
 		case unicode.Is(unicode.Cf, r), !unicode.IsGraphic(r):
 		default:
-			visible = append(visible, r)
+			visible.WriteRune(r)
+			shows = shows || !unicode.Is(unicode.M, r)
 		}
 	}
-
-	var out []rune
-	for i, r := range visible {
-		next := ' '
-		if i+1 < len(visible) {
-			next = visible[i+1]
-		}
-		switch {
-		// A dot links what is around it, unless it ends a sentence or is in a number.
-		case strings.ContainsRune(".。．｡", r) && !unicode.IsSpace(next) && !unicode.IsDigit(next):
-			out = append(out, ' ')
-		default:
-			out = append(out, r)
-		}
+	if !shows {
+		return ""
 	}
 
-	// Nor is anything an address without the slashes of https://.
-	words := strings.Fields(strings.ReplaceAll(string(out), "//", " "))
-	out = []rune(strings.Join(words, " "))
+	var words []string
+	for _, word := range strings.Fields(strings.ReplaceAll(visible.String(), "//", " ")) {
+		words = append(words, unlinked(word))
+	}
+	out := []rune(strings.Join(strings.Fields(strings.Join(words, " ")), " "))
 	if len(out) <= maxName {
 		return string(out)
 	}
@@ -75,4 +80,29 @@ func plain(name string) string {
 		end--
 	}
 	return strings.TrimSpace(string(out[:end])) + "…"
+}
+
+// unlinked is a word without what makes it an address: a scheme, and the dots
+// inside it. A dot before a digit stays, as in 2.5, unless it is in an IP
+// address or after www.
+func unlinked(word string) string {
+	word = scheme.ReplaceAllString(word, "$1 ")
+	runes := []rune(word)
+	var dots, numeric []int
+	for i, r := range runes[:max(len(runes)-1, 0)] {
+		if !strings.ContainsRune(".。．｡", r) {
+			continue
+		}
+		dots = append(dots, i)
+		if unicode.IsDigit(runes[i+1]) {
+			numeric = append(numeric, i)
+		}
+	}
+	address := len(numeric) >= 3 || strings.Contains(strings.ToLower(word), "www")
+	for _, i := range dots {
+		if address || !slices.Contains(numeric, i) {
+			runes[i] = ' '
+		}
+	}
+	return string(runes)
 }

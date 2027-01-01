@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,12 +20,21 @@ import (
 // invite answers whether the person was mailed.
 func (s *boardServer) invite(email string) bool {
 	s.t.Helper()
-	rec := s.send("u-member", "POST", boardPath+"/invite", `{"email":"`+email+`"}`, nil)
+	return s.inviteAs("u-member", email)
+}
+
+func (s *boardServer) inviteAs(inviter, email string) bool {
+	s.t.Helper()
+	rec := s.send(inviter, "POST", boardPath+"/invite", `{"email":"`+email+`"}`, nil)
 	var answer map[string]bool
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK || len(answer) != 1 {
 		s.t.Fatalf("inviting %s answered %d %s", email, rec.Code, rec.Body)
 	}
 	return answer["emailSent"]
+}
+
+func (s *boardServer) addMember(id string) {
+	s.table.Put(item(map[string]any{"PK": "b1", "SK": "MEMBER#" + id, "Member": id, "Email": id + "@example.com", "Order": 1}))
 }
 
 func (s *boardServer) isMember(email string) bool {
@@ -156,8 +166,8 @@ func TestInvitationUnits(t *testing.T) {
 	read, write := s.table.Units()
 	s.invite("friend@example.com")
 	readAfter, writeAfter := s.table.Units()
-	if read, write = readAfter-read, writeAfter-write; read != 1.5 || write != 3 {
-		t.Errorf("used %v read and %v write units, want 1.5 and 3", read, write)
+	if read, write = readAfter-read, writeAfter-write; read != 1.5 || write != 4 {
+		t.Errorf("used %v read and %v write units, want 1.5 and 4", read, write)
 	}
 }
 
@@ -171,5 +181,68 @@ func TestCreatingABoardLogsNothingOfIt(t *testing.T) {
 	}
 	if logged.Len() > 0 {
 		t.Errorf("logged %q", logged.String())
+	}
+}
+
+// Every +alias is an account of its own, but one person's inbox.
+func TestInvitationMailsAreLimitedByInbox(t *testing.T) {
+	s := newBoardServer(t)
+	for i := range 3 {
+		s.addMember(fmt.Sprintf("u-me+%d", i))
+	}
+	var all sync.WaitGroup
+	for i := range 3 * invitation.DailyLimit {
+		all.Go(func() {
+			s.inviteAs(fmt.Sprintf("u-me+%d", i%3), fmt.Sprintf("person%d@example.com", i))
+		})
+	}
+	all.Wait()
+	if got := len(s.mails()); got != invitation.DailyLimit {
+		t.Errorf("one inbox sent %d mails, want %d", got, invitation.DailyLimit)
+	}
+}
+
+func TestInvitationMailsOfTheWholeAppAreLimited(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	s := newBoardServer(t)
+	today := time.Now().UTC().Format(time.DateOnly)
+	s.table.Put(item(map[string]any{"PK": "INVITATION_MAILS", "SK": today, "Mails": invitation.AppDailyLimit - 3}))
+
+	// People with an inbox each, at the same time.
+	const people = 12
+	var all sync.WaitGroup
+	for i := range people {
+		s.addMember(fmt.Sprintf("u-inviter%d", i))
+		all.Go(func() {
+			s.inviteAs(fmt.Sprintf("u-inviter%d", i), fmt.Sprintf("person%d@example.com", i))
+		})
+	}
+	all.Wait()
+
+	if got := len(s.mails()); got != 3 {
+		t.Errorf("sent %d mails, want the 3 left", got)
+	}
+	for i := range people {
+		if !s.isMember(fmt.Sprintf("person%d@example.com", i)) {
+			t.Errorf("person %d is not a member", i)
+		}
+	}
+	if got := logged.String(); strings.Count(got, "the app reached the daily limit") != people-3 || strings.Contains(got, "@") {
+		t.Errorf("logged %q, want each refusal once and no address", got)
+	}
+	// What wasn't tried counts for nobody.
+	counted, held := 0, 0
+	for _, stored := range s.table.Items() {
+		switch sk := fmt.Sprint(stored["SK"]); {
+		case strings.Contains(sk, "INVITATION_MAILS#") && fmt.Sprint(stored["Mails"]) == "map[N:1]":
+			counted++
+		case strings.Contains(sk, "INVITATION_COOLDOWN"):
+			held++
+		}
+	}
+	if counted != 3 || held != 3 {
+		t.Errorf("counted %d inviters and hold %d addresses, want 3 of each", counted, held)
 	}
 }
