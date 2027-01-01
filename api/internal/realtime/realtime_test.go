@@ -225,13 +225,38 @@ func handle(f *fixture, route, connection string, headers map[string]string, boa
 	return res.StatusCode, err
 }
 
-func TestPingOnlyKeepsTheConnectionOpen(t *testing.T) {
-	f := setup(t)
-	if code, err := handle(f, "$default", "conn-member", nil, ""); err != nil || code != 200 {
-		t.Errorf("ping answered %d %v", code, err)
+func TestPingIsAnsweredOnItsConnectionOnly(t *testing.T) {
+	for body, want := range map[string]map[string][]string{
+		`{"action":"ping"}`: {"conn-member": {`{"type":"pong"}`}},
+		`{"action":"x"}`:    {},
+		`ping`:              {},
+		"":                  {},
+	} {
+		f := setup(t)
+		res, err := f.handler.Handle(context.Background(), events.APIGatewayWebsocketProxyRequest{
+			Body:           body,
+			RequestContext: events.APIGatewayWebsocketProxyRequestContext{RouteKey: "$default", ConnectionID: "conn-member"},
+		})
+		if err != nil || res.StatusCode != 200 {
+			t.Errorf("%q answered %d %v", body, res.StatusCode, err)
+		}
+		if !maps.EqualFunc(f.gateway.sent, want, slices.Equal) {
+			t.Errorf("%q sent %v, want %v", body, f.gateway.sent, want)
+		}
+		if calls := f.db.Calls(); len(calls) != 0 {
+			t.Errorf("%q reached the table: %v", body, calls)
+		}
 	}
-	if calls := f.db.Calls(); len(calls) != 0 {
-		t.Errorf("ping reached the table: %v", calls)
+}
+
+func TestPingOfAClosedConnectionIsNoFailure(t *testing.T) {
+	f := setup(t)
+	res, err := f.handler.Handle(context.Background(), events.APIGatewayWebsocketProxyRequest{
+		Body:           `{"action":"ping"}`,
+		RequestContext: events.APIGatewayWebsocketProxyRequestContext{RouteKey: "$default", ConnectionID: "conn-gone"},
+	})
+	if err != nil || res.StatusCode != 200 {
+		t.Errorf("answered %d %v", res.StatusCode, err)
 	}
 }
 

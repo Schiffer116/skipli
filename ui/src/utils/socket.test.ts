@@ -172,7 +172,7 @@ describe("a board's socket", () => {
     join("b1");
     last().accept();
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(last().sent).toEqual([{ action: "ping" }]);
+    expect(last().sent).toEqual([{ action: "ping" }, { action: "ping" }]);
   });
 
   it("reconnects after it drops, and says each time it opens", async () => {
@@ -472,6 +472,229 @@ describe("a lost or refused socket", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(owners).toHaveLength(0);
     expect(FakeWebSocket.all).toHaveLength(1);
+  });
+});
+
+describe("the heartbeat", () => {
+  const pings = (ws: FakeWebSocket) => ws.sent.length;
+  const pong = () => last().reply({ type: "pong" });
+  const ann = { id: "u1", name: "Ann", email: "ann@example.com" };
+  const minutes = (count: number) =>
+    vi.advanceTimersByTimeAsync(count * 60_000);
+
+  // Open, with a server that answers pings, and quiet for a minute.
+  const openQuietly = async () => {
+    presenceBody = [ann];
+    join("b1");
+    const ws = last();
+    ws.accept();
+    pong();
+    await minutes(1);
+    requested.length = 0;
+    return ws;
+  };
+  // The person returns to a socket that has died without closing.
+  const findSilent = async () => {
+    const silent = await openQuietly();
+    show("visible");
+    expect(pings(silent)).toBe(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    return silent;
+  };
+
+  it("leaves a socket alone that answers when the person returns", async () => {
+    const ws = await openQuietly();
+    show("visible");
+    window.dispatchEvent(new Event("focus"));
+    expect(pings(ws)).toBe(2);
+    await vi.advanceTimersByTimeAsync(2_900);
+    pong();
+    await minutes(1);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(requested).toEqual([]);
+  });
+
+  it("takes any message for an answer", async () => {
+    const ws = await openQuietly();
+    show("visible");
+    ws.reply({ type: "change", id: "theirs", change: createTask });
+    await minutes(1);
+    expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
+  it("doesn't ask when something came just before", async () => {
+    const ws = await openQuietly();
+    ws.reply({ type: "change", id: "theirs", change: createTask });
+    await vi.advanceTimersByTimeAsync(9_000);
+    show("visible");
+    expect(pings(ws)).toBe(1);
+  });
+
+  it("replaces a silent socket once the next one is open", async () => {
+    const opened = vi.fn();
+    const heard = vi.fn();
+    socket.onOpen(opened);
+    const silent = await findSilent();
+    socket.onPresence(heard);
+    expect(requested).toEqual(["/api/boards/b1/presence"]);
+    expect(FakeWebSocket.all).toHaveLength(2);
+    expect(silent.readyState).toBe(1);
+
+    last().accept();
+    expect(silent.readyState).toBe(3);
+    expect(opened).toHaveBeenCalledTimes(2);
+    await flush();
+    // Nobody disappears meanwhile.
+    expect(heard.mock.calls).toEqual([["b1", [ann]]]);
+    pong();
+    await minutes(4);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  it("finds a silent socket by the regular ping too", async () => {
+    await openQuietly();
+    await minutes(4);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  it("applies a change both sockets bring only once", async () => {
+    const received = vi.fn();
+    socket.onChange(received);
+    const silent = await findSilent();
+    const message = { type: "change", id: "theirs", change: createTask };
+    silent.reply(message);
+    last().accept();
+    last().reply(message);
+    expect(received).toHaveBeenCalledOnce();
+    last().reply({ ...message, id: "another" });
+    expect(received).toHaveBeenCalledTimes(2);
+  });
+
+  it("applies a change that a teammate's app sent again", async () => {
+    const received = vi.fn();
+    socket.onChange(received);
+    const silent = await findSilent();
+    const message = { type: "change", id: "theirs", change: createTask };
+    silent.reply(message);
+    silent.reply(message);
+    expect(received).toHaveBeenCalledTimes(2);
+    last().accept();
+    await minutes(1);
+    last().reply(message);
+    expect(received).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the socket while the server refuses another, and takes it back once heard", async () => {
+    const received = vi.fn();
+    socket.onChange(received);
+    boardStatus = 503;
+    const slow = await findSilent();
+    expect(FakeWebSocket.all).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(requested).toHaveLength(2);
+
+    slow.reply({ type: "change", id: "theirs", change: createTask });
+    expect(received).toHaveBeenCalledOnce();
+    await minutes(1);
+    expect(requested).toHaveLength(2);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(slow.readyState).toBe(1);
+  });
+
+  it("doesn't open another when the socket is heard while the server is asked", async () => {
+    const slow = await openQuietly();
+    holdAnswers();
+    show("visible");
+    await vi.advanceTimersByTimeAsync(3_000);
+    slow.reply({ type: "pong" });
+    answers = null;
+    answer!();
+    await minutes(1);
+    expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
+  it("tries again when the next socket is refused", async () => {
+    const silent = await findSilent();
+    last().close();
+    expect(silent.readyState).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(FakeWebSocket.all).toHaveLength(3);
+    last().accept();
+    expect(silent.readyState).toBe(3);
+  });
+
+  it("goes on with one replacement when the silent socket closes meanwhile", async () => {
+    const silent = await findSilent();
+    silent.close();
+    await minutes(1);
+    expect(FakeWebSocket.all).toHaveLength(2);
+    last().close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(FakeWebSocket.all).toHaveLength(3);
+  });
+
+  it.each([
+    ["the server closed the connection", (ws: FakeWebSocket) => ws.close()],
+    ["the connection fell silent", () => show("visible")],
+  ])("opens no other for someone removed when %s", async (_, end) => {
+    const ws = await openQuietly();
+    boardStatus = 403;
+    end(ws);
+    await minutes(10);
+    show("visible");
+    await minutes(10);
+    expect(requested).toHaveLength(1);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(ws.readyState).toBe(3);
+    expect(socket.presentAt("b1")).toEqual([]);
+  });
+
+  it("never replaces a socket whose server answers no ping, as older ones", async () => {
+    join("b1");
+    last().accept();
+    requested.length = 0;
+    for (let n = 0; n < 6; n++) {
+      await minutes(5);
+      show("visible");
+    }
+    await minutes(1);
+    // Only the regular pings.
+    expect(pings(last())).toBe(1 + 6);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(requested.length).toBeLessThanOrEqual(1);
+  });
+
+  it("replaces a socket at most once after a change to an older server", async () => {
+    await findSilent();
+    last().accept();
+    for (let n = 0; n < 6; n++) {
+      await minutes(5);
+      show("visible");
+    }
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  it("asks again when the device slept while it waited", async () => {
+    const ws = await openQuietly();
+    show("visible");
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(pings(ws)).toBe(3);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  it("ends with the board", async () => {
+    const silent = await findSilent();
+    leaves.splice(0).forEach((leave) => leave());
+    expect(silent.readyState).toBe(3);
+    expect(last().readyState).toBe(3);
+    await minutes(10);
+    show("visible");
+    expect(pings(silent)).toBe(2);
+    expect(FakeWebSocket.all).toHaveLength(2);
   });
 });
 

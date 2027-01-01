@@ -513,3 +513,12 @@ that case; a test does.
 **Open, for servers of our own only:** everyone whose connection comes back at the same
 moment tries at the same moment, and the first wait spreads people over only one second;
 a random wait after "online" and a first wait of 1 to 5 seconds should soften both.
+
+## Cost of finding a WebSocket that died without closing
+
+The app now expects an answer to its ping: one when a WebSocket opens, one every 5
+minutes, and one when the person returns to a quiet connection. Not measured under load;
+by count, an open board sends the 12 pings an hour it sent before, and each now brings one
+more message back. On the public site that is one call to API Gateway per ping, and no
+read or write of DynamoDB. A connection that doesn't answer costs two reads of who is
+present, one WebSocket and one load of the board.
