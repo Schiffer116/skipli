@@ -1,37 +1,57 @@
 import "fake-indexeddb/auto";
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LoaderFunctionArgs } from "react-router";
 
 import type { Change } from "./changes";
 
 vi.stubGlobal("navigator", { onLine: true });
 vi.stubGlobal("window", new EventTarget());
+const stored = new Map<string, string>();
+vi.stubGlobal("localStorage", {
+  getItem: (key: string) => stored.get(key) ?? null,
+  setItem: (key: string, value: string) => stored.set(key, value),
+  removeItem: (key: string) => stored.delete(key),
+});
+vi.mock("@/utils/socket", () => ({
+  socket: { joinEarly: () => () => {} },
+}));
 
 const { createCopy, deleteCopy, loadBoard, loadPending, saveBoard } =
   await import("./copy");
 const { fetchBoard } = await import("@/board/fetch");
 const { pending, startPending, stopPending } = await import("./pending");
+const { boardsLoader, forgetMe } = await import("@/pages/Boards/loaders");
 
-const me = { id: "u1", email: "me@example.com", name: "Me" };
+const alice = { id: "alice", email: "alice@example.com", name: "Alice" };
+const bob = { id: "bob", email: "bob@example.com", name: "Bob" };
 
-// A server whose session has run out until a refresh is answered 204. It
-// records the changes it accepts, and every attempt to refresh.
-let signedIn = false;
+// A server whose session cookies belong to one person, or have run out, until
+// a refresh is answered 204. It records the changes it accepts, and as whose.
+let session: typeof alice | null = null;
 let refreshAnswer = 204;
 let refreshes = 0;
-const accepted: { made: string; id: string }[] = [];
-vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+// What asking who is signed in waits for before it's answered.
+let holdMe: Promise<void> | undefined;
+const accepted: { as: string; made: string; id: string }[] = [];
+vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
   if (url === "/api/auth/refresh") {
     refreshes++;
-    signedIn = refreshAnswer === 204;
+    if (refreshAnswer === 204) session = alice;
     return new Response(null, { status: refreshAnswer });
   }
-  if (!signedIn) return new Response(null, { status: 401 });
+  if (!session) return new Response(null, { status: 401 });
+  if (url === "/api/me") {
+    const me = session;
+    await holdMe;
+    return Response.json(me);
+  }
+  if (!init.method || init.method === "GET") {
+    return Response.json({ boards: [], teamBoards: [] });
+  }
   const { taskId, cardId } = JSON.parse(init.body as string);
-  accepted.push({
-    made: taskId ?? cardId,
-    id: new Headers(init.headers).get("X-Change-Id")!,
-  });
+  const id = new Headers(init.headers).get("X-Change-Id")!;
+  accepted.push({ as: session.id, made: taskId ?? cardId, id });
   return new Response(null, { status: 201 });
 });
 
@@ -39,8 +59,8 @@ const board = {
   id: "b1",
   name: "Board",
   description: "",
-  owner: me.id,
-  members: [me],
+  owner: alice.id,
+  members: [alice],
   cards: [{ id: "c1", name: "Card", description: "", tasks: [] }],
 };
 const createCard: Change = {
@@ -60,75 +80,129 @@ const createTask = (taskId: string): Change => ({
 const changes = [createTask("t1"), createCard, createTask("t2")];
 const made = ["t1", "c2", "t2"];
 const waiting = async () =>
-  (await loadPending(me.id)).map(({ change }) => change);
+  (await loadPending(alice.id)).map(({ change }) => change);
+
+const openBoards = () =>
+  boardsLoader({
+    request: new Request("http://localhost/boards/b1"),
+    params: {},
+  } as unknown as LoaderFunctionArgs);
+
+// Longer than the longest wait before an attempt to send again.
+const timePasses = async () => {
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  await pending().settled();
+};
 
 beforeEach(async () => {
-  signedIn = false;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  session = null;
   refreshes = 0;
+  holdMe = undefined;
   accepted.length = 0;
-  await createCopy(me.id);
-  await saveBoard(me.id, board);
-  startPending(me);
+  await createCopy(alice.id);
+  await saveBoard(alice.id, board);
+  startPending(alice);
   await pending().settled();
 });
 
 afterEach(async () => {
   stopPending();
+  forgetMe();
   vi.useRealTimers();
-  await deleteCopy(me.id);
+  await deleteCopy(alice.id);
+  await deleteCopy(bob.id);
+  stored.clear();
 });
 
-// Only a 401 ends the session. Anything else, whoever answers it, says nothing
-// about the changes or the board that the session was refreshed for.
-it.each([400, 403, 404, 408, 409, 429, 500, 503])(
-  "when refreshing the session answers %i, keeps changes and the saved board, then sends each once, in order",
-  async (status) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    refreshAnswer = status;
-    for (const change of changes) {
-      expect(await pending().make(change)).toBe("waiting");
-    }
-    expect(pending().state()).toMatchObject({
-      paused: false,
-      waiting: 3,
-      dropped: 0,
-    });
-    const ids = (await loadPending(me.id)).map(({ id }) => id);
-    await expect(fetchBoard(me.id, "b1")).rejects.toMatchObject({
-      data: "session",
-    });
-    expect((await loadBoard(me.id, "b1"))?.cards).toHaveLength(2);
-
-    // Tried again on its own, and kept for as long as that fails.
-    const before = refreshes;
-    await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => expect(refreshes).toBe(before + 1));
-    await pending().settled();
-    expect(await waiting()).toEqual(changes);
-    expect(accepted).toEqual([]);
-
-    refreshAnswer = 204;
-    await vi.advanceTimersByTimeAsync(10_000);
-    await vi.waitFor(async () => expect(await waiting()).toEqual([]));
-    await pending().settled();
-    expect(accepted).toEqual(made.map((id, i) => ({ made: id, id: ids[i] })));
-    expect(pending().state()).toMatchObject({ queued: 0, dropped: 0 });
-  },
-);
-
-it("when the session is over, keeps changes and the saved board until signing in again", async () => {
-  refreshAnswer = 401;
+// Makes the changes while refreshing the session fails.
+async function makeChanges(status: number) {
+  refreshAnswer = status;
   for (const change of changes) {
     expect(await pending().make(change)).toBe("waiting");
   }
-  expect(pending().state()).toMatchObject({ paused: true, dropped: 0 });
-  await expect(fetchBoard(me.id, "b1")).rejects.toBeInstanceOf(Response);
-  expect(await waiting()).toEqual(changes);
-  expect(await loadBoard(me.id, "b1")).toBeDefined();
+  expect(pending().state()).toMatchObject({
+    paused: true,
+    waiting: 3,
+    dropped: 0,
+  });
+  return (await loadPending(alice.id)).map(({ id }) => id);
+}
 
-  signedIn = true;
-  startPending(me);
+// Alice is found signed in, after a reload or signing in: each change is sent
+// once, in order, as hers.
+async function sentAsAlice(ids: string[]) {
+  session = alice;
+  forgetMe();
+  await openBoards();
   await pending().settled();
-  expect(accepted.map((change) => change.made)).toEqual(made);
+  await timePasses();
+  expect(accepted).toEqual(
+    made.map((change, i) => ({ as: "alice", made: change, id: ids[i] })),
+  );
   expect(await waiting()).toEqual([]);
-});
+}
+
+// Whoever answers it, a failed refresh says nothing about the changes or the
+// board that the session was refreshed for.
+it.each([400, 401, 403, 404, 408, 409, 429, 500, 503])(
+  "when refreshing the session answers %i, keeps changes and the saved board until it's known who is signed in",
+  async (status) => {
+    const ids = await makeChanges(status);
+    await expect(fetchBoard(alice.id, "b1")).rejects.toBeDefined();
+    expect((await loadBoard(alice.id, "b1"))?.cards).toHaveLength(2);
+
+    // Not tried again on its own.
+    const before = refreshes;
+    await timePasses();
+    expect(refreshes).toBe(before);
+    expect(await waiting()).toEqual(changes);
+
+    await sentAsAlice(ids);
+  },
+);
+
+describe.each([401, 403, 500])(
+  "someone else signing in after a refresh answered %i is not sent the changes",
+  (status) => {
+    it("while their code is checked", async () => {
+      const ids = await makeChanges(status);
+      // The new cookies arrive before the page has handled the answer.
+      session = bob;
+      await timePasses();
+      expect(accepted).toEqual([]);
+      expect(await waiting()).toEqual(changes);
+      await sentAsAlice(ids);
+    });
+
+    it("while the app finds out who signed in", async () => {
+      const ids = await makeChanges(status);
+      session = bob;
+      forgetMe();
+      let answerMe = () => {};
+      holdMe = new Promise((resolve) => (answerMe = resolve));
+      const opening = openBoards();
+      await timePasses();
+      expect(accepted).toEqual([]);
+
+      answerMe();
+      expect((await opening).me).toEqual(bob);
+      await timePasses();
+      expect(accepted).toEqual([]);
+      expect(await waiting()).toEqual(changes);
+      await sentAsAlice(ids);
+    });
+
+    it("in another tab", async () => {
+      const ids = await makeChanges(status);
+      session = bob;
+      // This tab still shows the first person's boards, and comes online.
+      window.dispatchEvent(new Event("online"));
+      await pending().send();
+      await timePasses();
+      expect(accepted).toEqual([]);
+      expect(await waiting()).toEqual(changes);
+      await sentAsAlice(ids);
+    });
+  },
+);

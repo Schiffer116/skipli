@@ -1,6 +1,6 @@
 import { CircleAlert, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useLoaderData, useRevalidator } from "react-router";
+import { Link, useLoaderData, useRevalidator } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { useOffline } from "@/offline/network";
@@ -55,7 +55,9 @@ function BoardList({ loaderData }: { loaderData: BoardListData }) {
 
   return (
     <div className="flex flex-col gap-10 px-10 py-8">
-      {loaderData.failed && <LoadingFailed />}
+      {loaderData.failed && (
+        <LoadingFailed signIn={loaderData.failed === "session"} />
+      )}
       <div className="flex flex-col gap-4">
         <h1 className="text-2xl font-bold">Your boards</h1>
         <SortableBoards
@@ -103,7 +105,8 @@ function BoardList({ loaderData }: { loaderData: BoardListData }) {
   );
 }
 
-function LoadingFailed() {
+// signIn: whether signing in again may help.
+function LoadingFailed({ signIn }: { signIn: boolean }) {
   const { revalidate, state } = useRevalidator();
   return (
     <div
@@ -123,6 +126,11 @@ function LoadingFailed() {
       >
         Try again
       </Button>
+      {signIn && (
+        <Button asChild variant="outline" size="sm">
+          <Link to="/login">Sign in again</Link>
+        </Button>
+      )}
     </div>
   );
 }

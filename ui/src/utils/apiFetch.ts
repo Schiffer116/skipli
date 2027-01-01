@@ -21,7 +21,7 @@ export const isRefreshFailure = (res: Response) =>
 // A refusal of the refresh is never passed on as one of the request: a waiting
 // change or a saved board would be dropped for it. Only a failure of the server
 // keeps its status, and any other becomes a 502.
-function refreshFailure({ status, statusText }: Response) {
+export function refreshFailure({ status, statusText }: Response) {
   const headers = { [REFRESH_FAILED]: "true" };
   return status >= 500 || status === 429
     ? new Response(null, { status, statusText, headers })
