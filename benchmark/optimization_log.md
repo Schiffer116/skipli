@@ -383,7 +383,7 @@ answered, with a p95 of 0.2 instead of 4 seconds.
 An overloaded server took on everything, so everyone waited for seconds and it
 answered fewer requests than it can. Above 128 in progress it now answers 503 with
 `Retry-After: 1` at once. An open WebSocket counts only until it is connected, and
-`GET /api/health` never.
+`GET /api/health` never. A request counts only once all of it has arrived.
 
 12 seconds at each rate, from up to 2,400 people at once, each waiting for their
 answer; one run each. An open whose WebSocket or `/presence` was refused still counts
@@ -411,9 +411,32 @@ less than the table shows:
 A 503 costs 25 us of processor time, about 3% of an answer: 1,000 refusals a second
 take 2.5% of the core.
 
-**The price:** close to what the server can do at most, 1,000/s here, a short crowd is
-refused that used to wait and still be answered within 500 ms. With under 1% of
-errors allowed, the Capacity that a Benchmark finds may be a little lower. 256 refuses
-fewer, but the real server is slower than this laptop, so 256 at once would take it
-beyond 500 ms. At normal traffic nothing changes: 1,151 -> 1,163 requests/s, 761 ->
+**The price:** refusals start at about 800/s, not only near 1,000/s. A review
+measured the same rates again, one run each but for two at 1,000/s:
+
+| Offered | No bound: answered per second, p95 | 128: answered per second, p95 | Refused |
+|---|---|---|---|
+| 800/s | 786, 128 ms | 775, 157 ms | 2.3% |
+| 1,000/s | 808 and 727, 1.9 and 2.0 s | 952 and 939, 156 and 172 ms | 3.9% and 5.3% |
+| 2,000/s | 728, 2.3 s | 1,207, 184 ms | 39% |
+
+With under 1% of errors allowed, 800/s passes without the bound and fails with it, so
+the Capacity that a Benchmark finds will be lower. 256 refuses fewer, but the real
+server is slower than this laptop, so 256 at once would probably take it beyond 500
+ms. The next Benchmark on AWS settles which of the two it is to be.
+
+**A short crowd**, by the same review: 750/s, with 2,500/s for 4 seconds, and refused
+people trying again as the app does; one run each. Without the bound up to 11,140
+requests piled up and Linux killed the server for lack of memory, even with Go's limit
+of 1,200 MiB. With it the server survived, p95 about 200 ms, but refused 7 to 22% of
+the normal requests for some 22 seconds more. Without the app's retries, every 3
+seconds after a refused WebSocket, that took 2 seconds.
+
+**Time limits** came with the bound, as 128 requests that never end would keep everyone
+out: 30 seconds for the headers, for each further part of a body and for each further
+16 KB of an answer, and 2 minutes for sending a whole answer. An open WebSocket has
+none. Against #88, with both: 1,067 -> 1,065 requests/s, 827 -> 845 us (p=1.0), p95 58
+-> 60 ms, 6 measurements each.
+
+At normal traffic the bound alone changes nothing: 1,151 -> 1,163 requests/s, 761 ->
 771 us, p95 55 -> 54 ms, 6 measurements each, none of it beyond the noise.
