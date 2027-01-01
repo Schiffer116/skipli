@@ -330,3 +330,43 @@ func TestHeadersHaveAMaximum(t *testing.T) {
 		}
 	})
 }
+
+// A request's memory is given back once it ends, which for a WebSocket can take
+// hours.
+func TestOpenWebSocketsHoldNoMemoryForBodies(t *testing.T) {
+	const upgrade = "GET /api/ws HTTP/1.1\r\nHost: skipli\r\nConnection: Upgrade\r\nUpgrade: WebSocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n"
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(_ http.ResponseWriter, req *http.Request) { io.ReadAll(req.Body) }, func(w http.ResponseWriter, req *http.Request) {
+			conn, err := websocket.Accept(w, req, nil)
+			if err != nil {
+				return
+			}
+			defer conn.CloseNow()
+			conn.Read(context.Background())
+		})
+		whole := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", maximumBody, strings.Repeat(" ", maximumBody))
+		for range maximumBodies / maximumBody {
+			for body, want := range map[string]int{"\r\n": http.StatusSwitchingProtocols, whole: http.StatusBadRequest} {
+				conn := connect()
+				go fmt.Fprint(conn, upgrade+body)
+				if got, err := status(conn); err != nil || got != want {
+					t.Fatalf("a WebSocket with %d bytes after its headers gets %d, %v; want %d", len(body), got, err, want)
+				}
+			}
+		}
+		conn := connect()
+		go post(conn, maximumBody, maximumBody)
+		if got, err := status(conn); err != nil || got != http.StatusOK {
+			t.Errorf("with the WebSockets open, a body of 1 MiB gets %d, %v; want 200", got, err)
+		}
+
+		// None of the body has to arrive for the refusal.
+		for _, body := range []string{"Content-Length: 1\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\n"} {
+			conn, begun := connect(), time.Now()
+			go fmt.Fprint(conn, upgrade+body)
+			if got, err := status(conn); err != nil || got != http.StatusBadRequest || time.Since(begun) != 0 {
+				t.Errorf("with %q it gets %d, %v after %v; want 400 at once", body, got, err, time.Since(begun))
+			}
+		}
+	})
+}

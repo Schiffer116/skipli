@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,6 +63,13 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.ContentLength != 0 {
+			// An open WebSocket would hold its body's memory for hours. No app
+			// sends one.
+			if opensWebSocket(req) {
+				w.Header().Set("Connection", "close")
+				http.Error(w, "a WebSocket request has no body", http.StatusBadRequest)
+				return
+			}
 			body, status := bodies.receive(w, req)
 			defer bodies.release(body)
 			if status != http.StatusOK {
@@ -86,6 +94,10 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 		defer leave()
 		next.ServeHTTP(&boundedWriter{ResponseWriter: w, leave: leave}, req)
 	})
+}
+
+func opensWebSocket(req *http.Request) bool {
+	return strings.Contains(strings.ToLower(strings.Join(req.Header.Values("Upgrade"), ",")), "websocket")
 }
 
 // bodyMemory is how many bytes the bodies of requests take, without the first
