@@ -134,7 +134,7 @@ func TestRefusalsAreCountedInOneLineForEachInterval(t *testing.T) {
 		}
 		close(answer)
 		synctest.Wait()
-		for _, want := range []string{"refused 3 requests in 10s, as 1 were in progress", "refused 2 requests"} {
+		for _, want := range []string{"refused 3 requests in 10s, as too many were in progress", "refused 2 requests"} {
 			if strings.Count(lines.String(), want) != 1 {
 				t.Errorf("logged %q, want %q once", lines.String(), want)
 			}

@@ -22,10 +22,17 @@ const (
 	// answerPart. A slow phone manages that.
 	longestPause = 30 * time.Second
 	answerPart   = 16 << 10
-	// longestSending is for a whole answer, which keeps its place until then.
-	longestSending = 2 * time.Minute
-	// maximumBody is more than any item of the table can hold.
-	maximumBody = 1 << 20
+	// longestTransfer is for a whole body, which takes memory until then, and for
+	// a whole answer, which keeps its place. Half a megabyte arrives in that time
+	// over a connection of 4 KB a second.
+	longestTransfer = 2 * time.Minute
+	// maximumBody is more than any item of the table can hold, and maximumBodies
+	// is for all at once, smallBody of each aside.
+	maximumBody   = 1 << 20
+	maximumBodies = 64 << 20
+	smallBody     = 4 << 10
+	// maximumHeaders is more than reaches a Lambda: API Gateway takes 10 KB.
+	maximumHeaders = 16 << 10
 	// refusalInterval is how often refusals are logged while there are any.
 	refusalInterval = 10 * time.Second
 )
@@ -33,7 +40,7 @@ const (
 // newServer has no limit for an idle connection or an open WebSocket, nor for
 // how long the API works on an answer.
 func newServer(address string, handler http.Handler) *http.Server {
-	return &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: longestPause}
+	return &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: longestPause, MaxHeaderBytes: maximumHeaders}
 }
 
 // boundRequests answers 503 at once to what comes while maximum requests are in
@@ -42,21 +49,37 @@ func newServer(address string, handler http.Handler) *http.Server {
 // becomes a WebSocket counts only until then.
 func boundRequests(maximum int, next http.Handler) http.Handler {
 	places := make(chan struct{}, maximum)
+	var bodies bodyMemory
 	var refusals atomic.Int64
+	refuse := func(w http.ResponseWriter) {
+		if refusals.Add(1) == 1 {
+			time.AfterFunc(refusalInterval, func() {
+				log.Printf("refused %d requests in %v, as too many were in progress", refusals.Swap(0), refusalInterval)
+			})
+		}
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "the server is busy, try again", http.StatusServiceUnavailable)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !receiveBody(w, req) {
-			return
+		if req.ContentLength != 0 {
+			body, status := bodies.receive(w, req)
+			defer bodies.release(body)
+			if status != http.StatusOK {
+				// What is still to come of the body is not waited for.
+				w.Header().Set("Connection", "close")
+				if status == http.StatusServiceUnavailable {
+					refuse(w)
+				} else {
+					http.Error(w, http.StatusText(status), status)
+				}
+				return
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		select {
 		case places <- struct{}{}:
 		default:
-			if refusals.Add(1) == 1 {
-				time.AfterFunc(refusalInterval, func() {
-					log.Printf("refused %d requests in %v, as %d were in progress", refusals.Swap(0), refusalInterval, maximum)
-				})
-			}
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "the server is busy, try again", http.StatusServiceUnavailable)
+			refuse(w)
 			return
 		}
 		leave := sync.OnceFunc(func() { <-places })
@@ -65,43 +88,63 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 	})
 }
 
-// receiveBody reads the whole body into memory, for the handler to read from
-// there. If it can't, it answers the request and returns false.
-func receiveBody(w http.ResponseWriter, req *http.Request) bool {
-	if req.ContentLength == 0 {
-		return true
+// bodyMemory is how many bytes the bodies of requests take, without the first
+// smallBody of each: a small one, such as a sign-in, always fits.
+type bodyMemory struct{ used atomic.Int64 }
+
+func (m *bodyMemory) reserve(bytes int) bool {
+	if m.used.Add(int64(bytes)) > maximumBodies {
+		m.used.Add(int64(-bytes))
+		return false
 	}
+	return true
+}
+
+// release gives back what receive reserved for a body.
+func (m *bodyMemory) release(body []byte) { m.used.Add(int64(smallBody - cap(body))) }
+
+// receive reads a whole body into memory, which has to be released in any case.
+// The status is 200, or that of the refusal.
+func (m *bodyMemory) receive(w http.ResponseWriter, req *http.Request) (body []byte, status int) {
 	connection := http.NewResponseController(w)
-	body, err := io.ReadAll(&pausingReader{http.MaxBytesReader(w, req.Body, maximumBody), connection})
-	if err == nil {
-		// Otherwise the limit would end a request that takes longer to answer.
-		connection.SetReadDeadline(time.Time{})
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		return true
+	end := time.Now().Add(longestTransfer)
+	body = make([]byte, 0, smallBody)
+	if req.ContentLength > maximumBody {
+		return body, http.StatusRequestEntityTooLarge
 	}
-
-	status := http.StatusBadRequest
-	var tooLarge *http.MaxBytesError
-	var timeout net.Error
-	if errors.As(err, &tooLarge) {
-		status = http.StatusRequestEntityTooLarge
-	} else if errors.As(err, &timeout) && timeout.Timeout() {
-		status = http.StatusRequestTimeout
+	for {
+		if len(body) > maximumBody {
+			return body, http.StatusRequestEntityTooLarge
+		}
+		// Memory is taken for what has arrived, not for what is announced.
+		if len(body) == cap(body) {
+			if !m.reserve(cap(body)) {
+				return body, http.StatusServiceUnavailable
+			}
+			body = append(make([]byte, 0, 2*cap(body)), body...)
+		}
+		connection.SetReadDeadline(soonest(time.Now().Add(longestPause), end))
+		n, err := req.Body.Read(body[len(body):cap(body)])
+		body = body[:len(body)+n]
+		var timeout net.Error
+		switch {
+		case err == io.EOF:
+			// Otherwise the limit would end a request that takes longer to answer.
+			connection.SetReadDeadline(time.Time{})
+			return body, http.StatusOK
+		case errors.As(err, &timeout) && timeout.Timeout():
+			return body, http.StatusRequestTimeout
+		case err != nil:
+			return body, http.StatusBadRequest
+		}
 	}
-	w.Header().Set("Connection", "close")
-	http.Error(w, http.StatusText(status), status)
-	return false
 }
 
-// pausingReader gives each part of a body longestPause to arrive.
-type pausingReader struct {
-	io.Reader
-	connection *http.ResponseController
-}
-
-func (r *pausingReader) Read(p []byte) (int, error) {
-	r.connection.SetReadDeadline(time.Now().Add(longestPause))
-	return r.Reader.Read(p)
+func soonest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // boundedWriter limits how long the answer of a request may take to send.
@@ -113,16 +156,12 @@ type boundedWriter struct {
 
 func (w *boundedWriter) Write(body []byte) (int, error) {
 	if w.end.IsZero() {
-		w.end = time.Now().Add(longestSending)
+		w.end = time.Now().Add(longestTransfer)
 	}
 	connection := http.NewResponseController(w.ResponseWriter)
 	written := 0
 	for {
-		deadline := time.Now().Add(longestPause)
-		if deadline.After(w.end) {
-			deadline = w.end
-		}
-		connection.SetWriteDeadline(deadline)
+		connection.SetWriteDeadline(soonest(time.Now().Add(longestPause), w.end))
 		n, err := w.ResponseWriter.Write(body[written:min(written+answerPart, len(body))])
 		written += n
 		if err != nil || written == len(body) {

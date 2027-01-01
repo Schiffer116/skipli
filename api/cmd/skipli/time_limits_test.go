@@ -126,14 +126,14 @@ func TestASlowPhoneIsNotCutOff(t *testing.T) {
 		conn := connect()
 		for range 2 {
 			fmt.Fprint(conn, signIn)
-			for range 10 {
+			for range 4 {
 				time.Sleep(longestPause - time.Second)
-				fmt.Fprint(conn, "0123456789")
+				fmt.Fprint(conn, "0123456789012345678901234")
 			}
 			if got, err := status(conn); err != nil || got != http.StatusOK {
 				t.Fatalf("got %d, %v; want 200", got, err)
 			}
-			if body := <-received; body != strings.Repeat("0123456789", 10) {
+			if body := <-received; body != strings.Repeat("0123456789012345678901234", 4) {
 				t.Errorf("the API received %q", body)
 			}
 			time.Sleep(time.Hour)
@@ -211,7 +211,7 @@ func TestAnswersNobodyReceivesKeepNobodyOutForLong(t *testing.T) {
 					fmt.Fprint(conn, "GET /api/large HTTP/1.1\r\nHost: skipli\r\n\r\n")
 					go receive(conn)
 				}
-				time.Sleep(longestSending + time.Second)
+				time.Sleep(longestTransfer + time.Second)
 				other := connect()
 				fmt.Fprint(other, "GET /api/boards HTTP/1.1\r\nHost: skipli\r\n\r\n")
 				if got, err := status(other); err != nil || got != http.StatusOK {
@@ -241,6 +241,92 @@ func TestASlowPhoneReceivesAWholeAnswer(t *testing.T) {
 				t.Errorf("received %d of %d bytes: %v", body.Len(), len(largeAnswer), err)
 			}
 			time.Sleep(time.Hour)
+		}
+	})
+}
+
+func post(conn net.Conn, length, sent int) {
+	fmt.Fprintf(conn, "POST /api/boards HTTP/1.1\r\nHost: skipli\r\nContent-Length: %d\r\n\r\n%s", length, strings.Repeat(" ", sent))
+}
+
+// Anyone can send these too, and one server has 2 GB.
+func TestUnfinishedBodiesTakeABoundedAmountOfMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(_ http.ResponseWriter, req *http.Request) { io.ReadAll(req.Body) }, http.NotFound)
+		fits := maximumBodies / maximumBody
+		refused := 0
+		var unfinished []net.Conn
+		for range fits + 6 {
+			conn := connect()
+			go post(conn, maximumBody, maximumBody-10)
+			synctest.Wait()
+			conn.SetReadDeadline(time.Now().Add(time.Millisecond))
+			if got, err := status(conn); err == nil && got == http.StatusServiceUnavailable {
+				refused++
+			} else {
+				conn.SetReadDeadline(time.Time{})
+				unfinished = append(unfinished, conn)
+			}
+		}
+		if len(unfinished) != fits || refused != 6 {
+			t.Fatalf("%d bodies wait and %d are refused, want %d and 6", len(unfinished), refused, fits)
+		}
+
+		for size, want := range map[int]int{smallBody: http.StatusOK, maximumBody: http.StatusServiceUnavailable} {
+			conn := connect()
+			go post(conn, size, size)
+			if got, err := status(conn); err != nil || got != want {
+				t.Errorf("meanwhile a body of %d bytes gets %d, %v; want %d", size, got, err, want)
+			}
+		}
+
+		for _, conn := range unfinished {
+			if got, err := status(conn); err != nil || got != http.StatusRequestTimeout {
+				t.Fatalf("an unfinished body gets %d, %v; want 408", got, err)
+			}
+		}
+		// More than fits at once, one after the other: each gives back what it took.
+		for range fits + 1 {
+			conn := connect()
+			go post(conn, maximumBody, maximumBody)
+			if got, err := status(conn); err != nil || got != http.StatusOK {
+				t.Fatalf("afterwards a whole body gets %d, %v; want 200", got, err)
+			}
+		}
+	})
+}
+
+func TestABodyHasALimitInAll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(http.ResponseWriter, *http.Request) { t.Error("the API got the request") }, http.NotFound)
+		conn := connect()
+		begun := time.Now()
+		go func() {
+			fmt.Fprint(conn, signIn)
+			for {
+				if _, err := fmt.Fprint(conn, " "); err != nil {
+					return
+				}
+				time.Sleep(longestPause / 2)
+			}
+		}()
+		if got, err := status(conn); err != nil || got != http.StatusRequestTimeout || time.Since(begun) != longestTransfer {
+			t.Errorf("got %d, %v after %v; want 408 after %v", got, err, time.Since(begun), longestTransfer)
+		}
+		time.Sleep(longestPause) // until the sender has noticed
+	})
+}
+
+func TestHeadersHaveAMaximum(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(http.ResponseWriter, *http.Request) {}, http.NotFound)
+		// API Gateway takes up to 10 KB, and net/http 4 KB more than it is told.
+		for size, want := range map[int]int{12 << 10: http.StatusOK, maximumHeaders + 5<<10: http.StatusRequestHeaderFieldsTooLarge} {
+			conn := connect()
+			go fmt.Fprintf(conn, "GET /api/boards HTTP/1.1\r\nHost: skipli\r\nCookie: id_token=%s\r\n\r\n", strings.Repeat("x", size))
+			if got, err := status(conn); err != nil || got != want {
+				t.Errorf("headers of %d bytes get %d, %v; want %d", size, got, err, want)
+			}
 		}
 	})
 }
