@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +61,17 @@ func fakeTable(t *testing.T) *awsfake.Server {
 				return 200, map[string]any{"Item": item}
 			}
 			return 200, map[string]any{}
+		case "BatchGetItem":
+			request := body["RequestItems"].(map[string]any)["Skipli"].(map[string]any)
+			found := []any{}
+			for _, key := range request["Keys"].([]any) {
+				if stored, ok := table[keyOf(map[string]any{"Key": key})]; ok {
+					item := maps.Clone(key.(map[string]any))
+					maps.Copy(item, stored)
+					found = append(found, item)
+				}
+			}
+			return 200, map[string]any{"Responses": map[string]any{"Skipli": found}}
 		case "Query":
 			values, _ := json.Marshal(body["ExpressionAttributeValues"])
 			var items []any
@@ -337,5 +350,76 @@ func TestConnectAndDisconnectTellTheOthersWhoIsPresent(t *testing.T) {
 	}
 	if sent := f.gateway.sent["conn-member"]; len(sent) != 0 {
 		t.Errorf("the closing connection was posted to: %v", sent)
+	}
+}
+
+// Whatever goes wrong with reading the name, a member gets in, and nobody else.
+func TestAdmitReadsMembershipAndNameTogether(t *testing.T) {
+	profile := map[string]any{"PK": map[string]any{"S": "USER#u-member"}, "SK": map[string]any{"S": "PROFILE"}, "Name": map[string]any{"S": "Mem"}}
+	member := map[string]any{"PK": map[string]any{"S": "b1"}, "SK": map[string]any{"S": "MEMBER#u-member"}}
+	answer := func(found []any, unprocessed ...any) func() (int, any) {
+		body := map[string]any{"Responses": map[string]any{"Skipli": found}}
+		if len(unprocessed) > 0 {
+			body["UnprocessedKeys"] = map[string]any{"Skipli": map[string]any{"Keys": unprocessed}}
+		}
+		return func() (int, any) { return 200, body }
+	}
+	keyOnly := func(item map[string]any) map[string]any { return map[string]any{"PK": item["PK"], "SK": item["SK"]} }
+	failure := func() (int, any) { return 400, map[string]any{"__type": "ValidationException", "message": "no"} }
+
+	for _, c := range []struct {
+		name    string
+		user    string
+		batches []func() (int, any) // the answers to BatchGetItem, the last one repeated
+		status  int
+		shown   string
+		calls   []string
+	}{
+		{"both read", "u-member", []func() (int, any){answer([]any{profile, member})}, 200, "Mem", []string{"BatchGetItem"}},
+		{"no profile", "u-member", []func() (int, any){answer([]any{member})}, 200, "u-member", []string{"BatchGetItem"}},
+		{"name not text", "u-member", []func() (int, any){answer([]any{member, map[string]any{"PK": profile["PK"], "SK": profile["SK"], "Name": map[string]any{"BOOL": true}}})}, 200, "u-member", []string{"BatchGetItem"}},
+		{"name left for later", "u-member", []func() (int, any){answer([]any{member}, keyOnly(profile)), answer([]any{profile})}, 200, "Mem", []string{"BatchGetItem", "GetItem", "BatchGetItem"}},
+		{"membership left for later", "u-member", []func() (int, any){answer([]any{profile}, keyOnly(member)), answer([]any{profile})}, 200, "Mem", []string{"BatchGetItem", "GetItem", "BatchGetItem"}},
+		{"name can't be read", "u-member", []func() (int, any){failure}, 200, "u-member", []string{"BatchGetItem", "GetItem", "BatchGetItem"}},
+		{"outsider", "u-outsider", []func() (int, any){answer([]any{profile})}, 403, "", []string{"BatchGetItem", "GetItem", "GetItem"}},
+		{"outsider, name can't be read", "u-outsider", []func() (int, any){failure}, 403, "", []string{"BatchGetItem", "GetItem", "GetItem"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := setup(t)
+			batches := 0
+			fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
+				if op == "BatchGetItem" {
+					batches++
+					return c.batches[min(batches, len(c.batches))-1]()
+				}
+				if item, ok := table[keyOf(body)]; ok {
+					return 200, map[string]any{"Item": item}
+				}
+				return 200, map[string]any{}
+			})
+			f.handler = newHandler(fake.DynamoDB(), "Skipli", nil, f.gateway)
+
+			person, status, err := f.handler.admit(context.Background(), "b1", auth.User{ID: c.user, Email: c.user + "@example.com"})
+			if err != nil || status != c.status || person.Name != c.shown {
+				t.Errorf("got %q, %d, %v; want %q, %d", person.Name, status, err, c.shown, c.status)
+			}
+			var calls []string
+			for _, call := range fake.Calls() {
+				calls = append(calls, call.Op)
+			}
+			if !slices.Equal(calls, c.calls) {
+				t.Errorf("made the calls %v, want %v", calls, c.calls)
+			}
+		})
+	}
+}
+
+func TestAdmitFailsWhenMembershipCannotBeRead(t *testing.T) {
+	fake := awsfake.New(t, func(string, map[string]any) (int, any) {
+		return 400, map[string]any{"__type": "ValidationException", "message": "no"}
+	})
+	h := newHandler(fake.DynamoDB(), "Skipli", nil, nil)
+	if _, status, err := h.admit(context.Background(), "b1", auth.User{ID: "u-member", Email: "m@example.com"}); err == nil || status == http.StatusOK {
+		t.Errorf("got %d, %v; want an error", status, err)
 	}
 }
