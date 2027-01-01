@@ -16,6 +16,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/copystore"
 	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/profile"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // NewRouter serves the HTTP API: page loads, every change, sign-in, invites
@@ -67,6 +68,6 @@ func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens 
 	registerPresence(router, db, tableName, tokens, roster)
 
 	api := http.NewServeMux()
-	api.Handle("/api/", http.StripPrefix("/api", router))
+	api.Handle("/api/", http.StripPrefix("/api", requestlog.Requests(router)))
 	return withCORS(withCompression(api))
 }

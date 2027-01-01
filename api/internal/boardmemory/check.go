@@ -3,7 +3,7 @@ package boardmemory
 import (
 	"cmp"
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -44,14 +44,15 @@ func (m *Memory) openChecked(ctx context.Context, boardID, userID string) (board
 	if held.Present {
 		expected, expectedStatus, _ := shown(held.Value, userID)
 		if expectedStatus != status {
-			what = "access of " + userID
+			what = "whether they may open it"
 		} else {
 			what = difference(expected, whole)
 		}
 		if what == "" {
 			return whole, status, nil
 		}
-		log.Printf("the memory of board %s differs from the table: %s", boardID, what)
+		// The line gets the ids of the board and the person from the request.
+		slog.WarnContext(ctx, "the memory of a board differs from the table", "difference", what)
 	}
 	if status == http.StatusOK {
 		m.store.Replace(ctx, boardID, from, &Copy{Board: whole})

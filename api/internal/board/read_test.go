@@ -169,7 +169,7 @@ func TestReadOfSeveralPages(t *testing.T) {
 }
 
 // DynamoDB's errors name the role, the account and the table. Anyone signed in
-// can ask for a board, so they don't leave the log.
+// can ask for a board, so they are told nothing, and the log only the kind.
 func TestReadKeepsErrorsPrivate(t *testing.T) {
 	const detail = "User: arn:aws:sts::123456789012:assumed-role/Role/API is not authorized to perform: dynamodb:Query"
 	db := awsfake.New(t, func(string, map[string]any) (int, any) {
@@ -188,7 +188,7 @@ func TestReadKeepsErrorsPrivate(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError || rec.Body.String() != "failed to read board\n" {
 		t.Errorf("got %d %q", rec.Code, rec.Body)
 	}
-	if !strings.Contains(logged.String(), detail) {
-		t.Errorf("logged %q, without the detail", logged.String())
+	if !strings.Contains(logged.String(), `error=AccessDeniedException aws_operation="DynamoDB Query"`) || strings.Contains(logged.String(), "arn:") {
+		t.Errorf("logged %q, want the kind of the failure and not its text", logged.String())
 	}
 }

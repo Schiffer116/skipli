@@ -646,3 +646,48 @@ func TestAForeignWriteIsNoticedByAnEditThatMeetsIt(t *testing.T) {
 	}
 	f.compare("b1", "an edit of a task that is gone")
 }
+
+// AWS repeats in an error what it complains about, such as an address.
+func TestFailuresWithBoardsInMemoryAreLoggedWithoutTheirText(t *testing.T) {
+	copies := copystoretest.NewSerialized[*boardmemory.Copy]()
+	f := newMemoryFixture(t, copies)
+	f.seed("b1")
+	lines := collectLog(t)
+	refuse := func(failing string) {
+		f.answer(func(op string, body map[string]any) (int, any) {
+			if op == failing {
+				return 400, map[string]any{"__type": "ValidationException", "message": "SECRET"}
+			}
+			return f.table.Respond(op, body)
+		})
+	}
+	edit := change("u-member", "b1", `"type":"updateCard","cardId":"c1","name":"SECRET"`)
+	for _, c := range []struct {
+		message, failing string
+		prepare          func()
+	}{
+		{"failed to check membership", "GetItem", func() {
+			copies.Drop(t.Context(), "b1", time.Minute) // or the copy would tell
+		}},
+		{"failed to apply change", "UpdateItem", func() {}},
+		{"failed to drop a board from memory, reading the table for it", "", func() {
+			copies.SetFault(func(string) copystoretest.Fault { return copystoretest.Fault{Before: errors.New("SECRET")} })
+		}},
+	} {
+		refuse(c.failing)
+		c.prepare()
+		f.do(edit)
+		found := false
+		for _, line := range lines.take(t, "") {
+			if strings.Contains(fmt.Sprint(line), "SECRET") {
+				t.Errorf("logged %v", line)
+			}
+			if line["msg"] == c.message {
+				found = line["error"] != nil && line["request_id"] != nil
+			}
+		}
+		if !found {
+			t.Errorf("want %q logged with the kind of the error and the request's id", c.message)
+		}
+	}
+}

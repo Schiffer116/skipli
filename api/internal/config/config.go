@@ -4,7 +4,7 @@ package config
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -20,6 +20,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/board"
 	"github.com/Schiffer116/skipli/api/internal/boardmemory"
 	"github.com/Schiffer116/skipli/api/internal/invitation"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 type Config struct {
@@ -36,11 +37,14 @@ type Config struct {
 	BoardDecoder board.Decoder
 	// BoardMemory is how a server keeps boards in memory.
 	BoardMemory boardmemory.Setting
+	// Started is what the log says of this part of the start.
+	Started []slog.Attr
 	// InvitationMailer is nil where EMAIL_FROM and APP_URL aren't both set, as
 	// on a Server Deployment: invitations then work without a mail.
 	InvitationMailer *invitation.Mailer
 }
 
+// Load ends the program if a setting is missing or wrong.
 func Load() Config {
 	ctx := context.Background()
 
@@ -48,7 +52,7 @@ func Load() Config {
 	clientID := os.Getenv("USER_POOL_CLIENT_ID")
 	table := os.Getenv("TABLE_NAME")
 	if poolID == "" || clientID == "" {
-		log.Fatal("USER_POOL_ID and USER_POOL_CLIENT_ID must be set")
+		stop("USER_POOL_ID and USER_POOL_CLIENT_ID must be set")
 	}
 	if table == "" {
 		table = "Skipli"
@@ -56,30 +60,38 @@ func Load() Config {
 
 	decoder, err := board.ParseDecoder(os.Getenv("BOARD_DECODER"))
 	if err != nil {
-		log.Fatalf("BOARD_DECODER: %v", err)
+		stop("BOARD_DECODER: " + err.Error())
 	}
-	log.Printf("board decoder: %s", decoder)
 
 	memory, err := boardmemory.ParseSetting(os.Getenv("BOARD_MEMORY"), os.Getenv("BOARD_MEMORY_LIMIT"), os.Getenv("AWS_LAMBDA_RUNTIME_API") != "")
 	if err != nil {
-		log.Fatalf("BOARD_MEMORY: %v", err)
+		stop("BOARD_MEMORY: " + err.Error())
 	}
 	switch {
 	case memory.Check:
-		log.Printf("board memory: check, up to %d MiB; what others write to the table %s is logged as a difference", memory.Limit>>20, table)
+		slog.Warn("boards in memory are compared with the table: what others write to it is logged as a difference", "table", table)
 	case memory.Limit > 0:
-		log.Printf("board memory: on, up to %d MiB; nothing else may write to the table %s, or people are shown old boards", memory.Limit>>20, table)
+		slog.Warn("boards are kept in memory: nothing else may write to the table, or people are shown old boards", "table", table)
 	}
 
+	begun := time.Now()
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(newHTTPClient()))
 	if err != nil {
-		log.Fatalf("unable to load SDK config: %v", err)
+		stop("unable to load SDK config: " + err.Error())
 	}
+	cfg.APIOptions = append(cfg.APIOptions, requestlog.MeasureCalls)
+	configured := time.Now()
 
 	poolRegion, _, _ := strings.Cut(poolID, "_")
 	tokens, err := auth.NewTokenVerifier(ctx, poolRegion, poolID, clientID)
 	if err != nil {
-		log.Fatalf("unable to load user pool keys: %v", err)
+		stop("unable to load user pool keys: " + err.Error())
+	}
+	started := []slog.Attr{
+		slog.String("board_decoder", string(decoder)),
+		slog.Int64("board_memory_mib", memory.Limit>>20),
+		slog.Float64("aws_configuration_ms", requestlog.Milliseconds(configured.Sub(begun))),
+		slog.Float64("signing_keys_ms", requestlog.Milliseconds(time.Since(configured))),
 	}
 
 	db := dynamodb.NewFromConfig(cfg)
@@ -97,7 +109,13 @@ func Load() Config {
 		BoardDecoder:     decoder,
 		BoardMemory:      memory,
 		InvitationMailer: invitation.NewMailer(ses, db, table, os.Getenv("EMAIL_FROM"), os.Getenv("APP_URL")),
+		Started:          started,
 	}
+}
+
+func stop(reason string) {
+	slog.Error("not started", "error", reason)
+	os.Exit(1)
 }
 
 // maxIdleConnections is how many connections to one AWS service stay open for

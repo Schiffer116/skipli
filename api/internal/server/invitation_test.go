@@ -217,9 +217,8 @@ func TestCreatingABoardLogsNothingOfIt(t *testing.T) {
 	if rec := s.send("u-member", "POST", "/api/boards", `{"name":"Secret"}`, nil); rec.Code != http.StatusCreated {
 		t.Fatalf("answered %d", rec.Code)
 	}
-	// Boards in memory log that their store fails, where the tests make it.
-	if text := logged.String(); text != "" && (testCopies().store == nil || strings.Contains(text, "Secret")) {
-		t.Errorf("logged %q", text)
+	if got := logged.String(); !strings.Contains(got, "request") || strings.Contains(got, "Secret") || strings.Contains(got, "@") {
+		t.Errorf("logged %q, want the request and nothing of the board or its owner", got)
 	}
 }
 

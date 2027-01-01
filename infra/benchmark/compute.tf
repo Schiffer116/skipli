@@ -114,6 +114,7 @@ resource "aws_instance" "server" {
   user_data = templatefile("${path.module}/server_user_data.sh.tftpl", {
     server_number       = count.index + 1
     profiling           = var.profile_seconds > 0
+    request_log_share   = var.request_log_share
     bucket              = aws_s3_bucket.benchmark.id
     region              = var.region
     table_name          = aws_dynamodb_table.benchmark.name

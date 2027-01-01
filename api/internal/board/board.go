@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -23,6 +22,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/clientid"
 	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/profile"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const memberIndexName = "Member"
@@ -93,7 +93,7 @@ func RequireAccess(check func(ctx context.Context, boardID, userID string) (int,
 
 		switch status, err := check(ctx, boardID, user.ID); {
 		case err != nil:
-			log.Printf("failed to check membership: %v", err)
+			requestlog.Error(ctx, "failed to check membership", err)
 			http.Error(w, "failed to check membership", http.StatusInternalServerError)
 		case status == http.StatusOK:
 			next(w, req)
@@ -187,10 +187,11 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("failed to create board: %v", err)
+		requestlog.Error(ctx, "failed to create board", err)
 		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
+	requestlog.SetBoard(ctx, id)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -242,7 +243,7 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	keyEx := expression.Key("Member").Equal(expression.Value(user.ID))
 	expr, err := expression.NewBuilder().WithKeyCondition(keyEx).Build()
 	if err != nil {
-		log.Printf("failed to build query expression: %v", err)
+		requestlog.Error(ctx, "failed to build query expression", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -260,7 +261,7 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	for queryOutput.HasMorePages() {
 		page, err := queryOutput.NextPage(ctx)
 		if err != nil {
-			log.Printf("failed to get next page for boards: %v", err)
+			requestlog.Error(ctx, "failed to get next page for boards", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -292,13 +293,13 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 			},
 		})
 		if err != nil {
-			log.Printf("failed to batch get boards: %v", err)
+			requestlog.Error(ctx, "failed to batch get boards", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 
 		if err := attributevalue.UnmarshalListOfMaps(batchOutput.Responses[h.table], &items); err != nil {
-			log.Printf("failed to unmarshal boards: %v", err)
+			requestlog.Error(ctx, "failed to unmarshal boards", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -326,7 +327,7 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 		memberBoards[i].FavoriteOrder = favoriteOrders[memberBoards[i].ID]
 	}
 	if err := h.countTasks(ctx, memberBoards); err != nil {
-		log.Printf("failed to count tasks: %v", err)
+		requestlog.Error(ctx, "failed to count tasks", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -455,7 +456,7 @@ func (h *Handler) saveOrder(w http.ResponseWriter, req *http.Request, attribute 
 				}
 			}
 		}
-		log.Printf("failed to reorder boards: %v", err)
+		requestlog.Error(ctx, "failed to reorder boards", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -516,7 +517,7 @@ func (h *Handler) favorite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("failed to set favorite: %v", err)
+		requestlog.Error(ctx, "failed to set favorite", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -565,7 +566,7 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 	h.invitations.Connect(ctx)
 	invitee, err := h.users.Ensure(ctx, inviteeEmail)
 	if err != nil {
-		log.Printf("failed to look up invitee: %v", err)
+		requestlog.Error(ctx, "failed to look up invitee", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -579,7 +580,7 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		return err
 	})
 	if err != nil {
-		log.Printf("failed to invite member: %v", err)
+		requestlog.Error(ctx, "failed to invite member", err)
 		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
@@ -611,7 +612,7 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 		},
 	})
 	if err != nil {
-		log.Printf("failed to get board: %v", err)
+		requestlog.Error(ctx, "failed to get board", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -621,7 +622,7 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 	}
 	var board Board
 	if err := attributevalue.UnmarshalMap(meta.Item, &board); err != nil {
-		log.Printf("failed to unmarshal board: %v", err)
+		requestlog.Error(ctx, "failed to unmarshal board", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -634,7 +635,7 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 	// before that.
 	ctx = context.WithoutCancel(ctx)
 	if err := h.boards.Exclusive(ctx, id, func(ctx context.Context) error { return h.deleteItems(ctx, id, board.Owner) }); err != nil {
-		log.Printf("failed to delete board: %v", err)
+		requestlog.Error(ctx, "failed to delete board", err)
 		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
@@ -726,7 +727,7 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 
 	var r PutBoardRequest
 	if err := json.NewDecoder(req.Body).Decode(&r); err != nil {
-		log.Printf("failed to decode request body: %v", err)
+		requestlog.Info(ctx, "failed to decode request body", err)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -775,7 +776,7 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("failed to update board: %v", err)
+		requestlog.Error(ctx, "failed to update board", err)
 		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
