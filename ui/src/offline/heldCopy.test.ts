@@ -5,6 +5,7 @@ import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Me } from "@/pages/Boards/loaders";
+import { loaderArguments } from "@/pages/Boards/loaderArguments";
 
 const u1: Me = { id: "u1", email: "u1@example.com", name: "U1" };
 const u2: Me = { id: "u2", email: "u2@example.com", name: "U2" };
@@ -119,8 +120,8 @@ async function importApp() {
   const loaders = await import("@/pages/Boards/loaders");
   copy.onDeletedElsewhere(() => session.endSession());
   const openBoards = async () => {
-    await loaders.boardsLoader();
-    const { boards } = await loaders.boardListLoader();
+    await loaders.boardsLoader(loaderArguments());
+    const { boards } = await loaders.boardListLoader(loaderArguments());
     return boards.map(({ name }) => name);
   };
   return { copy, session, pending, signOut, openBoards, ...loaders };
@@ -247,7 +248,7 @@ describe("a copy that is slow to open", () => {
 
   it("gives a guest's board to the account signed in to, only", async () => {
     page.session.setGuestState("active");
-    await page.boardsLoader();
+    await page.boardsLoader(loaderArguments());
     await page.pending.make({
       type: "createBoard",
       boardId: "g1",

@@ -3,6 +3,7 @@ import "fake-indexeddb/auto";
 import { deleteDB, openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoaderFunctionArgs } from "react-router";
+import { loaderArguments } from "@/pages/Boards/loaderArguments";
 
 const me = { id: "u1", email: "me@example.com", name: "Me" };
 const onServer = {
@@ -78,6 +79,7 @@ const openBoard = () =>
   boardViewLoader({
     params: { boardId: "b1" },
   } as unknown as LoaderFunctionArgs);
+const openList = () => boardListLoader(loaderArguments());
 const requested = (url: string) =>
   vi.waitFor(() => expect(requests).toContain(url));
 const databases = async () =>
@@ -122,9 +124,9 @@ describe.each([
 ])("signing out %s", (_, signOut) => {
   it.each([
     ["a board", "/api/boards/b1", openBoard],
-    ["the board list", "/api/boards", boardListLoader],
+    ["the board list", "/api/boards", openList],
   ])("while %s loads leaves nothing here", async (_, url, load) => {
-    await boardsLoader();
+    await boardsLoader(loaderArguments());
     requests.length = 0;
     const release = hold(url);
     const left = toSignIn(load());
@@ -138,14 +140,14 @@ describe.each([
   });
 
   it("keeps an answer from before it out of the next session", async () => {
-    await boardsLoader();
+    await boardsLoader(loaderArguments());
     const release = hold("/api/boards/b1");
     const left = toSignIn(openBoard());
     await requested("/api/boards/b1");
 
     await signOut();
     signIn();
-    await boardsLoader();
+    await boardsLoader(loaderArguments());
     release();
     await left;
     expect(await copy.loadBoards(me.id)).toEqual([]);
@@ -156,7 +158,7 @@ describe.each([
 
   it("while finding out who is signed in leaves nothing here", async () => {
     const release = hold("/api/me");
-    const left = toSignIn(boardsLoader());
+    const left = toSignIn(boardsLoader(loaderArguments()));
     await requested("/api/me");
 
     await signOut();
@@ -168,7 +170,7 @@ describe.each([
   });
 
   it("leaves nothing for a later write to bring back", async () => {
-    await boardsLoader();
+    await boardsLoader(loaderArguments());
     await openBoard();
     await signOut();
 
@@ -191,20 +193,20 @@ describe.each([
 });
 
 it("asks the server to end the session before trusting it again", async () => {
-  await boardsLoader();
+  await boardsLoader(loaderArguments());
   session.setSignOutPending(true);
   forgetMe();
   requests.length = 0;
 
-  await toSignIn(boardsLoader());
+  await toSignIn(boardsLoader(loaderArguments()));
   expect(requests).toEqual(["/api/auth/signout"]);
 });
 
 it("signed in again, changes are kept as before", async () => {
-  await boardsLoader();
+  await boardsLoader(loaderArguments());
   await signOut();
   signIn();
-  await boardsLoader();
+  await boardsLoader(loaderArguments());
   expect(
     await make({ type: "updateBoard", boardId: "b1", name: "Renamed" }),
   ).toBe("accepted");
@@ -213,7 +215,7 @@ it("signed in again, changes are kept as before", async () => {
 
 describe("signing out while the session is being refreshed", () => {
   it("in this tab, stays signed out", async () => {
-    await boardsLoader();
+    await boardsLoader(loaderArguments());
     cookies.idToken = false;
     const release = hold("/api/auth/refresh");
     const left = toSignIn(openBoard());
@@ -227,7 +229,7 @@ describe("signing out while the session is being refreshed", () => {
   });
 
   it("in another tab, stays signed out", async () => {
-    await boardsLoader();
+    await boardsLoader(loaderArguments());
     const release = hold("/api/auth/refresh");
     const refreshed = requestSessionCookies(
       () => fetch("/api/auth/refresh", { method: "POST" }),
@@ -248,15 +250,15 @@ const useFakeTimeouts = () =>
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
 it("shows the boards kept here when the session can't be refreshed", async () => {
-  await boardsLoader();
-  await boardListLoader();
+  await boardsLoader(loaderArguments());
+  await boardListLoader(loaderArguments());
   await openBoard();
   forgetMe();
   cookies.idToken = false;
   useFakeTimeouts();
   hold("/api/auth/refresh");
   let done = false;
-  const loading = Promise.all([boardsLoader(), boardListLoader()]).finally(
+  const loading = Promise.all([boardsLoader(loaderArguments()), boardListLoader(loaderArguments())]).finally(
     () => (done = true),
   );
   await vi.waitFor(async () => {
@@ -270,7 +272,7 @@ it("shows the boards kept here when the session can't be refreshed", async () =>
 });
 
 it("signs out here while another tab is frozen", async () => {
-  await boardsLoader();
+  await boardsLoader(loaderArguments());
   await openBoard();
   // The frozen tab has the copy open and is waiting for an answer.
   const frozen = await openDB(`skipli-offline-${me.id}`);
@@ -301,7 +303,7 @@ it("signs out here while another tab is frozen", async () => {
   frozen.close();
   thaw();
   await waiting;
-  await toSignIn(boardsLoader());
+  await toSignIn(boardsLoader(loaderArguments()));
   expect(requests).toEqual(["/api/auth/signout"]);
   expect(session.signOutPending()).toBe(false);
 });
