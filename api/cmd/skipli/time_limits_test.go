@@ -1,0 +1,246 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// pipeListener gives a server connections within the program, so that hours
+// pass at once in a synctest bubble.
+type pipeListener struct {
+	connections     chan net.Conn
+	context.Context // until it is closed
+	close           context.CancelFunc
+}
+
+func (l pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.connections:
+		return conn, nil
+	case <-l.Done():
+		return nil, net.ErrClosed
+	}
+}
+func (l pipeListener) Close() error   { l.close(); return nil }
+func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// startTestServer serves as in production, and returns how to connect to it.
+func startTestServer(t *testing.T, router http.HandlerFunc, socket http.HandlerFunc) (connect func() net.Conn) {
+	open, stop := context.WithCancel(context.Background())
+	listener := pipeListener{make(chan net.Conn), open, stop}
+	server := newServer("", serverHandler(router, socket))
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		server.Close()
+		time.Sleep(time.Second) // it waits a moment after an early answer
+	})
+	return func() net.Conn {
+		browser, accepted := net.Pipe()
+		listener.connections <- accepted
+		t.Cleanup(func() { browser.Close() })
+		return browser
+	}
+}
+
+// status is that of the next answer on a connection, or an error once closed.
+func status(conn net.Conn) (int, error) {
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		return 0, err
+	}
+	io.Copy(io.Discard, res.Body)
+	return res.StatusCode, res.Body.Close()
+}
+
+const signIn = "POST /api/auth/send HTTP/1.1\r\nHost: skipli\r\nContent-Length: 100\r\n\r\n"
+
+// Anyone can send these, without an account.
+func TestUnfinishedRequestsKeepNobodyOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(_ http.ResponseWriter, req *http.Request) { io.ReadAll(req.Body) }, http.NotFound)
+		var unfinished []net.Conn
+		for range maximumRequests {
+			conn := connect()
+			fmt.Fprint(conn, signIn+"{")
+			unfinished = append(unfinished, conn)
+		}
+		synctest.Wait()
+
+		other := connect()
+		fmt.Fprint(other, "GET /api/boards HTTP/1.1\r\nHost: skipli\r\n\r\n")
+		if got, err := status(other); err != nil || got != http.StatusOK {
+			t.Errorf("someone else gets %d, %v; want 200", got, err)
+		}
+
+		begun := time.Now()
+		for _, conn := range unfinished {
+			if got, err := status(conn); err != nil || got != http.StatusRequestTimeout {
+				t.Fatalf("an unfinished request gets %d, %v; want 408", got, err)
+			}
+			if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+				t.Fatalf("its connection: %v, want it closed", err)
+			}
+		}
+		if waited := time.Since(begun); waited < longestPause || waited > longestPause+time.Second {
+			t.Errorf("they were given up after %v, want %v", waited, longestPause)
+		}
+	})
+}
+
+func TestUnfinishedHeadersAreGivenUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(http.ResponseWriter, *http.Request) {}, http.NotFound)
+		conn := connect()
+		fmt.Fprint(conn, "GET /api/boards HTTP/1.1\r\nHost:")
+		begun := time.Now()
+		if _, err := status(conn); err == nil || time.Since(begun) != longestPause {
+			t.Errorf("got %v after %v, want the connection closed after %v", err, time.Since(begun), longestPause)
+		}
+	})
+}
+
+// A phone on a bad connection sends little at a time, over minutes, and the
+// answer may take longer than the limit of a pause. Its connection stays usable.
+func TestASlowPhoneIsNotCutOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		received := make(chan string, 1)
+		connect := startTestServer(t, func(w http.ResponseWriter, req *http.Request) {
+			body, _ := io.ReadAll(req.Body)
+			received <- string(body)
+			select {
+			case <-req.Context().Done():
+				w.WriteHeader(http.StatusInternalServerError)
+			case <-time.After(3 * longestPause):
+			}
+		}, http.NotFound)
+		conn := connect()
+		for range 2 {
+			fmt.Fprint(conn, signIn)
+			for range 10 {
+				time.Sleep(longestPause - time.Second)
+				fmt.Fprint(conn, "0123456789")
+			}
+			if got, err := status(conn); err != nil || got != http.StatusOK {
+				t.Fatalf("got %d, %v; want 200", got, err)
+			}
+			if body := <-received; body != strings.Repeat("0123456789", 10) {
+				t.Errorf("the API received %q", body)
+			}
+			time.Sleep(time.Hour)
+		}
+	})
+}
+
+func TestABodyOfMoreThanTheMaximumIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(http.ResponseWriter, *http.Request) { t.Error("the API got the request") }, http.NotFound)
+		conn := connect()
+		go fmt.Fprintf(conn, "POST /api/boards HTTP/1.1\r\nHost: skipli\r\nContent-Length: %d\r\n\r\n%s", maximumBody+1, strings.Repeat(" ", maximumBody+1))
+		if got, err := status(conn); err != nil || got != http.StatusRequestEntityTooLarge {
+			t.Errorf("got %d, %v; want 413", got, err)
+		}
+	})
+}
+
+func TestAnOpenWebSocketHasNoTimeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, http.NotFound, func(w http.ResponseWriter, req *http.Request) {
+			conn, err := websocket.Accept(w, req, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.CloseNow()
+			kind, message, err := conn.Read(context.Background())
+			if err != nil {
+				t.Errorf("the server lost the WebSocket: %v", err)
+				return
+			}
+			conn.Write(context.Background(), kind, message)
+		})
+		transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return connect(), nil }}
+		conn, _, err := websocket.Dial(context.Background(), "ws://skipli/api/ws", &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.CloseNow()
+		time.Sleep(2 * time.Hour)
+		if err := conn.Write(context.Background(), websocket.MessageText, []byte("ping")); err != nil {
+			t.Fatal(err)
+		}
+		if _, message, err := conn.Read(context.Background()); err != nil || string(message) != "ping" {
+			t.Errorf("after two hours: %q, %v", message, err)
+		}
+	})
+}
+
+// largeAnswer is more than any buffer on the way holds.
+var largeAnswer = strings.Repeat("0123456789abcdef", 10*answerPart/16)
+
+func TestAnswersNobodyReceivesKeepNobodyOutForLong(t *testing.T) {
+	for name, receive := range map[string]func(net.Conn){
+		"nothing": func(net.Conn) {},
+		"a byte at a time": func(conn net.Conn) {
+			for {
+				if _, err := conn.Read(make([]byte, 1)); err != nil {
+					return
+				}
+				time.Sleep(time.Second)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				connect := startTestServer(t, func(w http.ResponseWriter, req *http.Request) {
+					if req.URL.Path == "/api/large" {
+						io.WriteString(w, largeAnswer)
+					}
+				}, http.NotFound)
+				for range maximumRequests {
+					conn := connect()
+					fmt.Fprint(conn, "GET /api/large HTTP/1.1\r\nHost: skipli\r\n\r\n")
+					go receive(conn)
+				}
+				time.Sleep(longestSending + time.Second)
+				other := connect()
+				fmt.Fprint(other, "GET /api/boards HTTP/1.1\r\nHost: skipli\r\n\r\n")
+				if got, err := status(other); err != nil || got != http.StatusOK {
+					t.Errorf("someone else gets %d, %v; want 200", got, err)
+				}
+			})
+		})
+	}
+}
+
+func TestASlowPhoneReceivesAWholeAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connect := startTestServer(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, largeAnswer) }, http.NotFound)
+		conn := connect()
+		for range 2 {
+			fmt.Fprint(conn, "GET /api/large HTTP/1.1\r\nHost: skipli\r\n\r\n")
+			res, err := http.ReadResponse(bufio.NewReaderSize(conn, 16), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body strings.Builder
+			for err == nil {
+				_, err = io.CopyN(&body, res.Body, answerPart)
+				time.Sleep(10 * time.Second)
+			}
+			if err != io.EOF || body.String() != largeAnswer {
+				t.Errorf("received %d of %d bytes: %v", body.Len(), len(largeAnswer), err)
+			}
+			time.Sleep(time.Hour)
+		}
+	})
+}

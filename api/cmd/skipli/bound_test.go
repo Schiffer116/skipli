@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -111,4 +114,33 @@ func TestAWebSocketCountsOnlyWhileItConnects(t *testing.T) {
 			t.Errorf("with a WebSocket open: %d, want 200", got)
 		}
 	}
+}
+
+func TestRefusalsAreCountedInOneLineForEachInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var lines bytes.Buffer
+		log.SetOutput(&lines)
+		defer log.SetOutput(os.Stderr)
+		answer := make(chan struct{})
+		server := boundRequests(1, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-answer }))
+		go get(t, server, "/")
+		synctest.Wait()
+
+		for _, refused := range []int{3, 2} {
+			for range refused {
+				get(t, server, "/")
+			}
+			time.Sleep(10 * refusalInterval)
+		}
+		close(answer)
+		synctest.Wait()
+		for _, want := range []string{"refused 3 requests in 10s, as 1 were in progress", "refused 2 requests"} {
+			if strings.Count(lines.String(), want) != 1 {
+				t.Errorf("logged %q, want %q once", lines.String(), want)
+			}
+		}
+		if got := strings.Count(lines.String(), "\n"); got != 2 {
+			t.Errorf("logged %d lines, want 2: %s", got, lines.String())
+		}
+	})
 }

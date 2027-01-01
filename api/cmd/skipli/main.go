@@ -41,7 +41,7 @@ func main() {
 	}
 
 	fmt.Println("Server is running on port", port)
-	log.Fatal(http.ListenAndServe(":"+port, serverHandler(router, rt.ServeLocal(socketLimits()))))
+	log.Fatal(newServer(":"+port, serverHandler(router, rt.ServeLocal(socketLimits()))).ListenAndServe())
 }
 
 // serverHandler is all that a server's API port serves. Health checks are never
