@@ -18,8 +18,10 @@ func TestRequireOrigin(t *testing.T) {
 		{"HTTP with the secret", "s", `{"headers":{"x-origin-secret":"s"},"requestContext":{"http":{"method":"GET"}}}`, true},
 		{"HTTP without", "s", `{"requestContext":{"http":{"method":"GET"}}}`, false},
 		{"HTTP with another", "s", `{"headers":{"x-origin-secret":"t"},"requestContext":{"http":{"method":"GET"}}}`, false},
+		{"HTTP with the secret twice", "s", `{"headers":{"x-origin-secret":"s,s"},"requestContext":{"http":{"method":"GET"}}}`, false},
 		{"socket opens with the secret", "s", `{"headers":{"X-Origin-Secret":"s"},"requestContext":{"connectionId":"c","routeKey":"$connect"}}`, true},
 		{"socket opens without", "s", `{"requestContext":{"connectionId":"c","routeKey":"$connect"}}`, false},
+		{"socket opens with another", "s", `{"headers":{"X-Origin-Secret":"t"},"requestContext":{"connectionId":"c","routeKey":"$connect"}}`, false},
 		{"ping of an open socket", "s", `{"requestContext":{"connectionId":"c","routeKey":"$default"}}`, true},
 		{"socket closes", "s", `{"requestContext":{"connectionId":"c","routeKey":"$disconnect"}}`, true},
 	} {

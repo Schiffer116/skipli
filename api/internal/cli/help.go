@@ -40,9 +40,9 @@ Output
 Environment
   Production by default; --env dev for Development. Each has its own stored
   Session in ~/.config/skipli/<env>.json. For a local API, pass --url <base>
-  or set SKIPLI_URL. SKIPLI_ACCESS_KEY is the key of Development's private
-  link, needed while only devices that have opened it are let in. It is sent
-  only with --env dev.
+  or set SKIPLI_URL. Development is private: set
+  SKIPLI_ACCESS_KEY to the key of its private link. It is sent only with
+  --env dev.
 
 Signing in
   Signing in is the account owner's job. Without a terminal, "login <email>"
