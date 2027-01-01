@@ -18,6 +18,8 @@ const (
 	BoardDeleted = "deleted"
 	// PresenceChanged carries who has the board open now.
 	PresenceChanged = "presence"
+	// Pong answers an app's ping, on its connection only.
+	Pong = "pong"
 )
 
 type Message struct {

@@ -2,13 +2,16 @@ import type { BoardChange } from "@/offline/changes";
 import { isOwnChange } from "@/offline/pending";
 
 import { apiFetch } from "./apiFetch";
-import { createRetry, LAST_RETRY } from "./retry";
+import { createHeartbeat } from "./heartbeat";
+import { createRetry, LAST_RETRY, onReturn } from "./retry";
 
 // A person with a board open, as the server names them.
 export type Person = { id: string; name: string; email: string };
 
-// API Gateway closes a connection that's been quiet for 10 minutes.
-const KEEPALIVE = 5 * 60_000;
+// How many of the latest messages are remembered, and how long one that the
+// replaced socket brought is skipped when the next one brings it too.
+const REMEMBERED = 100;
+const OVERLAP = 10_000;
 // How long a socket opened ahead of its board (joinEarly) stays open for the
 // board to take it over.
 const EARLY_HOLD = 10_000;
@@ -19,6 +22,16 @@ type Room = {
   // Whose session it is opened with (see apiFetch).
   owner: string;
   ws: WebSocket | null;
+  // While the socket has gone silent it's replaced, but stays until the next
+  // one is open, as it may still work.
+  replacing: boolean;
+  next: WebSocket | null;
+  heartbeat?: ReturnType<typeof createHeartbeat>;
+  stopListening: () => void;
+  // Which socket brought the latest messages, by id, and when: for a moment
+  // two bring the same. On one socket an id can rightly come again, as a change
+  // sent again after its answer was lost keeps it, and is saved again.
+  received: Map<string, { ws: WebSocket; at: number }>;
   holders: number;
   // When the socket last opened (performance.now()), while it's open.
   openedAt?: number;
@@ -26,7 +39,6 @@ type Room = {
   // board to take once it opens.
   early: BoardChange[] | null;
   retry: ReturnType<typeof createRetry>;
-  keepalive?: ReturnType<typeof setInterval>;
   // Counts the Presence updates pushed, so a list read over HTTP that was
   // overtaken by a push is dropped.
   presenceSeen: number;
@@ -71,25 +83,44 @@ function open(room: Room) {
   const ws = new WebSocket(
     `${protocol}://${location.host}/api/ws?boardId=${encodeURIComponent(room.boardId)}&owner=${encodeURIComponent(room.owner)}`,
   );
-  room.ws = ws;
+  if (room.replacing) room.next = ws;
+  else room.ws = ws;
 
   ws.onopen = () => {
+    if (room.next === ws) {
+      release(room, { except: ws });
+      room.ws = ws;
+    }
     room.openedAt = performance.now();
     room.retry.settled();
-    room.keepalive = setInterval(
-      () => ws.send(JSON.stringify({ action: "ping" })),
-      KEEPALIVE,
-    );
+    room.heartbeat = createHeartbeat(ws, () => replace(room));
     openHandlers.forEach((handler) => handler(room.boardId));
     void readPresence(room, ws);
   };
 
   ws.onmessage = (e) => {
+    if (room.ws !== ws) return;
     const message = JSON.parse(e.data);
+    room.heartbeat?.heard(message.type);
+    if (room.replacing) {
+      // It was only slow. One that is opening already takes over all the same.
+      room.replacing = false;
+      if (!room.next) room.retry.settled();
+    }
     // The server broadcasts every write it accepts to everyone on the
     // board, the sender included, and what this app already shows mustn't
     // be applied again.
-    if (message.id && isOwnChange(message.id)) return;
+    if (message.id) {
+      if (isOwnChange(message.id)) return;
+      const before = room.received.get(message.id);
+      if (before && before.ws !== ws && Date.now() - before.at < OVERLAP) {
+        return;
+      }
+      room.received.set(message.id, { ws, at: Date.now() });
+      if (room.received.size > REMEMBERED) {
+        room.received.delete(room.received.keys().next().value!);
+      }
+    }
     if (message.type === "change") {
       room.early?.push(message.change);
       changeHandlers.forEach((handler) => handler(message.change));
@@ -104,8 +135,16 @@ function open(room: Room) {
   };
 
   ws.onclose = () => {
-    clearInterval(room.keepalive);
+    if (room.next === ws) {
+      room.next = null;
+      // Refused. The silent one may have been heard, or closed, meanwhile.
+      if (room.ws && !room.replacing) room.retry.settled();
+      else room.retry.later();
+      return;
+    }
     if (room.ws !== ws) return;
+    room.heartbeat?.stop();
+    room.heartbeat = undefined;
     room.ws = null;
     // One lost again soon after it opened counts as another in a row.
     if (
@@ -117,8 +156,30 @@ function open(room: Room) {
     room.openedAt = undefined;
     // Nobody can be seen on a board while its socket is down.
     setPeople(room, []);
-    room.retry.later();
+    // Otherwise another is on its way.
+    if (!room.replacing && !room.next) room.retry.later();
   };
+}
+
+// The server didn't answer: open another socket, if it can be.
+function replace(room: Room) {
+  if (room.replacing || room.next) return;
+  room.replacing = true;
+  room.retry.afresh();
+  void reconnect(room);
+}
+
+// Lets go of the board's sockets without opening another.
+function release(room: Room, { except }: { except?: WebSocket } = {}) {
+  const { ws, next } = room;
+  room.heartbeat?.stop();
+  room.heartbeat = undefined;
+  room.ws = null;
+  room.next = null;
+  room.replacing = false;
+  room.openedAt = undefined;
+  if (ws !== except) ws?.close();
+  if (next !== except) next?.close();
 }
 
 // Opens a closed socket again, unless the board itself is the problem.
@@ -135,10 +196,13 @@ async function reconnect(room: Room) {
     // Still unreachable.
   }
   if (rooms.get(room.boardId) !== room) return;
+  // The silent one was heard meanwhile.
+  if (room.ws && !room.replacing) return;
   if (status === 200) {
     open(room);
   } else if (status === 404) {
     room.retry.settled();
+    release(room);
     // Deleted while this socket was down, so nobody could say so.
     deletedHandlers.forEach((handler) => handler(room.boardId, room.owner));
   } else if (status === 412) {
@@ -147,6 +211,8 @@ async function reconnect(room: Room) {
     room.retry.onceBack();
   } else if (status === 403) {
     room.retry.settled();
+    release(room);
+    setPeople(room, []);
   } else {
     room.retry.later();
   }
@@ -159,6 +225,10 @@ function join(boardId: string, owner: string) {
       boardId,
       owner,
       ws: null,
+      replacing: false,
+      next: null,
+      stopListening: onReturn(() => opened.heartbeat?.check()),
+      received: new Map(),
       holders: 0,
       early: null,
       retry: createRetry(() => void reconnect(opened)),
@@ -180,10 +250,8 @@ function join(boardId: string, owner: string) {
     if (--joined.holders > 0) return;
     rooms.delete(boardId);
     joined.retry.settled();
-    clearInterval(joined.keepalive);
-    const ws = joined.ws;
-    joined.ws = null;
-    ws?.close();
+    joined.stopListening();
+    release(joined);
   };
 }
 
