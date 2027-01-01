@@ -96,6 +96,17 @@ func (t *TokenVerifier) VerifyCookies(cookieHeader string) (User, error) {
 	return t.Verify(tokenString)
 }
 
+// SessionOwnerHeader carries the id of the person a request is made for, if the
+// app knows. Someone else may have signed in since, in another tab of the same
+// browser, which shares its cookies.
+const SessionOwnerHeader = "X-Session-Owner"
+
+// Is says whether the user is the person a request names as the owner of its
+// session. Older apps and skipli-cli name nobody, which any user is.
+func (u User) Is(owner string) bool {
+	return owner == "" || owner == u.ID
+}
+
 type contextKey int
 
 const userContextKey contextKey = iota
@@ -109,6 +120,9 @@ func UserFromContext(ctx context.Context) (User, bool) {
 	return user, ok
 }
 
+// RequireAuth answers 401 without a session, and 412 with one that isn't of the
+// person the request is made for. An answer to that person says so in the same
+// header, which tells the app that the session was checked.
 func (t *TokenVerifier) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		tokenString, ok := cookieValue(req, idTokenCookie)
@@ -121,6 +135,14 @@ func (t *TokenVerifier) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 		if err != nil {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
+		}
+
+		if owner := req.Header.Get(SessionOwnerHeader); owner != "" {
+			if !user.Is(owner) {
+				http.Error(w, "someone else is signed in", http.StatusPreconditionFailed)
+				return
+			}
+			w.Header().Set(SessionOwnerHeader, user.ID)
 		}
 
 		next(w, req.WithContext(ContextWithUser(req.Context(), user)))

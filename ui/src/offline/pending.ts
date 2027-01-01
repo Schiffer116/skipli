@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from "react";
 
 import type { Me } from "@/pages/Boards/loaders";
-import { apiFetch, isRefreshFailure } from "@/utils/apiFetch";
+import {
+  apiFetch,
+  isRefreshFailure,
+  isSomeoneElsesSession,
+} from "@/utils/apiFetch";
 
 import { alreadySaved, toRequest, touchedIds, type Change } from "./changes";
 import { pendingStore, type PendingChange } from "./copy";
@@ -90,9 +94,11 @@ type Answer = "accepted" | "retry" | "paused" | "dropped";
 
 // The one reading of what the server answered to a change.
 function classify(change: Change, res: Response | null): Answer {
-  // Someone else may sign in before the next attempt, which would then go out
-  // as theirs. So it waits until it is known again who is signed in.
-  if (res && isRefreshFailure(res)) return "paused";
+  // Someone else has signed in, or may have by the next attempt. So it waits
+  // until this person is known to be signed in again.
+  if (res && (isRefreshFailure(res) || isSomeoneElsesSession(res))) {
+    return "paused";
+  }
   if (!res || res.status >= 500 || res.status === 429) return "retry";
   if (res.ok || alreadySaved(change, res.status)) return "accepted";
   // apiFetch has already tried to refresh the session.
@@ -320,14 +326,17 @@ export function createPending({
 }
 
 // Sends a change as its own HTTP request, under its change id, which the
-// server's broadcast of it carries.
-const httpTransport: Transport = (change, changeId) => {
-  const { url, init } = toRequest(change);
-  return apiFetch(url, {
-    ...init,
-    headers: { ...init.headers, "X-Change-Id": changeId },
-  });
-};
+// server's broadcast of it carries, for the person whose queue it was kept in.
+const httpTransport =
+  (owner: string): Transport =>
+  (change, changeId) => {
+    const { url, init } = toRequest(change);
+    return apiFetch(url, {
+      ...init,
+      owner,
+      headers: { ...init.headers, "X-Change-Id": changeId },
+    });
+  };
 
 let current: Pending | null = null;
 let stopForwarding = () => {};
@@ -349,7 +358,7 @@ export function startPending(me: Me, { sends = true } = {}) {
   stopForwarding();
   current = createPending({
     userId: me.id,
-    transport: httpTransport,
+    transport: httpTransport(me.id),
     store: pendingStore(me),
     sends,
   });
@@ -358,6 +367,12 @@ export function startPending(me: Me, { sends = true } = {}) {
   );
   swapListeners.forEach((listener) => listener());
   return current;
+}
+
+// Sends this person's changes again after a pause, as the server has answered
+// that they are signed in.
+export function resumePending(userId: string) {
+  if (current?.userId === userId) current.resume();
 }
 
 // Stops sending, at sign-out.

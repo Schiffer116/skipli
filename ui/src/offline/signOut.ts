@@ -18,15 +18,24 @@ import { requestSessionCookies } from "@/utils/sessionCookies";
 //
 // The session is over on this device before the copy is deleted, so nothing
 // still under way, here or in another tab, starts it again.
-export async function signOut() {
-  const userId = activeUser();
+//
+// If someone else has signed in since, in another tab, only this person's copy
+// goes: the session, and the device's own record of it, are the other's.
+export async function signOut(userId: string) {
+  const active = activeUser();
+  if (active && active !== userId) {
+    stopPending();
+    endSession();
+    await deleteCopy(userId);
+    return;
+  }
   setSignOutPending(true);
   countSignOut();
   setActiveUser(null);
   stopPending();
   endSession();
   try {
-    if (userId) await deleteCopy(userId);
+    await deleteCopy(userId);
   } finally {
     await finishSignOut();
   }

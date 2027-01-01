@@ -16,6 +16,8 @@ const EARLY_HOLD = 10_000;
 // One board's socket, shared by everyone that needs it open.
 type Room = {
   boardId: string;
+  // Whose session it is opened with (see apiFetch).
+  owner: string;
   ws: WebSocket | null;
   holders: number;
   // When the socket last opened (performance.now()), while it's open.
@@ -36,7 +38,7 @@ type Room = {
 const rooms = new Map<string, Room>();
 const changeHandlers = new Set<(change: BoardChange) => void>();
 const updatedHandlers = new Set<() => void>();
-const deletedHandlers = new Set<(boardId: string) => void>();
+const deletedHandlers = new Set<(boardId: string, owner: string) => void>();
 const openHandlers = new Set<(boardId: string) => void>();
 const presenceHandlers = new Set<(boardId: string, people: Person[]) => void>();
 
@@ -53,6 +55,7 @@ async function readPresence(room: Room, ws: WebSocket) {
   try {
     const res = await apiFetch(
       `/api/boards/${encodeURIComponent(room.boardId)}/presence`,
+      { owner: room.owner },
     );
     if (!res.ok) return;
     const people: Person[] = await res.json();
@@ -67,7 +70,7 @@ async function readPresence(room: Room, ws: WebSocket) {
 function open(room: Room) {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(
-    `${protocol}://${location.host}/api/ws?boardId=${encodeURIComponent(room.boardId)}`,
+    `${protocol}://${location.host}/api/ws?boardId=${encodeURIComponent(room.boardId)}&owner=${encodeURIComponent(room.owner)}`,
   );
   room.ws = ws;
 
@@ -96,7 +99,7 @@ function open(room: Room) {
       room.presenceSeen++;
       setPeople(room, message.people ?? []);
     } else if (message.type === "deleted") {
-      deletedHandlers.forEach((handler) => handler(room.boardId));
+      deletedHandlers.forEach((handler) => handler(room.boardId, room.owner));
     }
   };
 
@@ -117,18 +120,22 @@ async function reconnect(room: Room) {
   // disconnected, and says whether the board can still be opened.
   let status = 0;
   try {
-    status = (await apiFetch(`/api/boards/${encodeURIComponent(room.boardId)}`))
-      .status;
+    status = (
+      await apiFetch(`/api/boards/${encodeURIComponent(room.boardId)}`, {
+        owner: room.owner,
+      })
+    ).status;
   } catch {
     // Still unreachable: try again below.
   }
   if (rooms.get(room.boardId) !== room) return;
   if (status === 404) {
     // Deleted while this socket was down, so nobody could say so.
-    deletedHandlers.forEach((handler) => handler(room.boardId));
+    deletedHandlers.forEach((handler) => handler(room.boardId, room.owner));
     return;
   }
-  if (status === 403) return;
+  // Not a member any more, or someone else is signed in.
+  if (status === 403 || status === 412) return;
 
   // Offline there's nothing to reach, so wait for the browser to say the
   // connection is back instead of retrying every few seconds.
@@ -146,11 +153,12 @@ async function reconnect(room: Room) {
   }
 }
 
-function join(boardId: string) {
+function join(boardId: string, owner: string) {
   let room = rooms.get(boardId);
   if (!room) {
     room = {
       boardId,
+      owner,
       ws: null,
       holders: 0,
       early: null,
@@ -184,8 +192,8 @@ function join(boardId: string) {
 // keeps the changes it brings until the board takes them (takeEarly). It
 // closes after a while unless the board has joined it by then, or at once
 // when the returned function is called.
-function joinEarly(boardId: string) {
-  const leave = join(boardId);
+function joinEarly(boardId: string, owner: string) {
+  const leave = join(boardId, owner);
   const room = rooms.get(boardId)!;
   room.early ??= [];
   const timer = setTimeout(done, EARLY_HOLD);
@@ -234,7 +242,7 @@ export const socket = {
   // description.
   onUpdated: on(updatedHandlers),
 
-  // Calls back when the board was deleted.
+  // Calls back when the board was deleted, with whose session it was open in.
   onDeleted: on(deletedHandlers),
 
   // Calls back whenever a board's socket opens, the first time or after a

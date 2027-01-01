@@ -42,6 +42,11 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		return
 	}
 
+	if !user.Is(req.URL.Query().Get(ownerParameter)) {
+		http.Error(w, "someone else is signed in", http.StatusPreconditionFailed)
+		return
+	}
+
 	boardID := req.URL.Query().Get("boardId")
 	person, allowed, err := h.admit(ctx, boardID, user)
 	if err != nil {

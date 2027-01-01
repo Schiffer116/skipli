@@ -48,7 +48,7 @@ import { GUEST } from "@/offline/guest";
 import { signOut } from "@/offline/signOut";
 import { useOffline } from "@/offline/network";
 import { usePending } from "@/offline/pending";
-import { apiFetch } from "@/utils/apiFetch";
+import { apiFetch, isSomeoneElsesSession } from "@/utils/apiFetch";
 import { SpaceKeyboardSensor } from "@/utils/keyboardSensor";
 import { moveItem } from "@/utils/moveItem";
 
@@ -83,7 +83,7 @@ export default function Header({
     setDiscarded(queued);
     setSigningOut(true);
     try {
-      await signOut();
+      await signOut(me.id);
     } finally {
       navigate("/login", { replace: true });
     }
@@ -94,10 +94,15 @@ export default function Header({
     const name = (new FormData(e.currentTarget).get("name") as string).trim();
 
     const res = await apiFetch("/api/me", {
+      owner: me.id,
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
     });
+    if (isSomeoneElsesSession(res)) {
+      setError("Someone else signed in on this browser. Sign in again.");
+      return;
+    }
     if (!res.ok) {
       setError("Use 1 to 50 characters.");
       return;

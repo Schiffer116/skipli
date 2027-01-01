@@ -54,6 +54,22 @@ func readAny(t *testing.T, conn *websocket.Conn) (map[string]any, error) {
 	return message, json.Unmarshal(data, &message)
 }
 
+func TestLocalRelayRefusesSomeoneElsesSession(t *testing.T) {
+	f := setup(t)
+	srv := httptest.NewServer(f.handler.ServeLocal(GatewayLimits))
+	t.Cleanup(srv.Close)
+	for owner, want := range map[string]int{"u-other": 412, "u-member": 101} {
+		header := http.Header{"Cookie": {"id_token=" + f.token(t, "u-member", f.key)}, "Origin": {"http://localhost:5173"}}
+		conn, res, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"?boardId=b1&owner="+owner, &websocket.DialOptions{HTTPHeader: header})
+		if res == nil || res.StatusCode != want {
+			t.Errorf("dialing for %s gave %v %v, want %d", owner, res, err, want)
+		}
+		if conn != nil {
+			conn.CloseNow()
+		}
+	}
+}
+
 func TestLocalRelayDeliversBroadcastsToEveryConnectionOnTheBoard(t *testing.T) {
 	f := setup(t)
 	srv := httptest.NewServer(f.handler.ServeLocal(GatewayLimits))

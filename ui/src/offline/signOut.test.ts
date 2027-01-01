@@ -69,7 +69,8 @@ vi.stubGlobal("localStorage", {
 
 const copy = await import("./copy");
 const session = await import("./session");
-const { signOut } = await import("./signOut");
+const { signOut: signOutOf } = await import("./signOut");
+const signOut = () => signOutOf(me.id);
 const { requestSessionCookies } = await import("@/utils/sessionCookies");
 const { make, stopPending } = await import("./pending");
 const { boardsLoader, boardListLoader, boardViewLoader, forgetMe } =
@@ -258,9 +259,10 @@ it("shows the boards kept here when the session can't be refreshed", async () =>
   useFakeTimeouts();
   hold("/api/auth/refresh");
   let done = false;
-  const loading = Promise.all([boardsLoader(loaderArguments()), boardListLoader(loaderArguments())]).finally(
-    () => (done = true),
-  );
+  const loading = Promise.all([
+    boardsLoader(loaderArguments()),
+    boardListLoader(loaderArguments()),
+  ]).finally(() => (done = true));
   await vi.waitFor(async () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(done).toBe(true);

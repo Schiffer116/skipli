@@ -11,6 +11,7 @@ import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { signOut } from "@/offline/signOut";
+import { apiFetch } from "@/utils/apiFetch";
 
 import Header from "./Header";
 import type { Favorite, Me } from "./loaders";
@@ -19,6 +20,10 @@ const unsent = vi.hoisted(() => ({ queued: 0 }));
 vi.mock("@/offline/pending", () => ({ usePending: () => unsent }));
 vi.mock("@/offline/network", () => ({ useOffline: () => false }));
 vi.mock("@/offline/signOut", () => ({ signOut: vi.fn() }));
+vi.mock("@/utils/apiFetch", async (original) => ({
+  ...(await original()),
+  apiFetch: vi.fn(),
+}));
 vi.mock("@/utils/theme", () => ({
   readTheme: () => "system",
   setTheme: vi.fn(),
@@ -182,5 +187,30 @@ describe("signing out", () => {
 
     finish();
     await vi.waitFor(() => expect(where()).toBe("/login"));
+  });
+});
+
+describe("changing your name", () => {
+  const rename = async () => {
+    const user = userEvent.setup();
+    renderBar();
+    await user.click(screen.getByTitle(me.email));
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "New{Enter}");
+  };
+
+  it("is asked for the person the tab is for", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(Response.json(me));
+    await rename();
+    expect(apiFetch).toHaveBeenCalledWith(
+      "/api/me",
+      expect.objectContaining({ owner: me.id, method: "PUT" }),
+    );
+  });
+
+  it("says when someone else has signed in", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(new Response(null, { status: 412 }));
+    await rename();
+    await screen.findByText(/Someone else signed in on this browser/);
   });
 });
