@@ -8,17 +8,17 @@ import (
 // What a request takes from the table: figures of the DynamoDB stand-in
 // (benchmark/optimization_log.md). For the API of 28 December 2026 the stand-in
 // gave 3.04 and 0.19, which agrees with that day's run on AWS to within 1% once
-// its warm-up is counted. AWS has not yet confirmed the 2.65 of the API since.
+// its warm-up is counted. The run of 31 December gave 2.63 and 0.19, which
+// confirms these figures of the API since.
 const (
 	readUnitsPerRequest  = 2.65
 	writeUnitsPerRequest = 0.19
 )
 
-// expectedServerRate is what one c7g.medium is assumed to sustain: the 650
-// measured on 28 December 2026 (benchmark/capacity_report.md), times the gains
-// since then on one core of a laptop, 754/568 and 806/744
-// (benchmark/optimization_log.md). No run on AWS has confirmed it.
-const expectedServerRate = 935
+// expectedServerRate is what one c7g.medium sustained on 31 December 2026
+// (benchmark/capacity_report.md), before browsers that hold a board were part of
+// the workload.
+const expectedServerRate = 800
 
 // Every new on-demand table serves this many units per second at once. More
 // must be warmed, or is reached only as the load grows.
@@ -128,9 +128,9 @@ func writeEstimate(out io.Writer, s Settings, prices Prices) error {
 	}
 	p("  %6.2f  in total", serverCost+loadGeneratorCost+addressCost+tableCost+warmCost)
 	if s.RequestRate == nil {
-		p("This assumes %d requests per second from each server, which no run on AWS has confirmed.", expectedServerRate)
+		p("This assumes %d requests per second from each server, as measured on 31 December 2026.", expectedServerRate)
 	}
-	p("The units per request are an estimate, from measurements on a laptop.")
+	p("The units per request are those of the same day.")
 	p("DynamoDB's requests cost at most %.2f, if the table serves its maximum throughput during the whole load.", highestTableCost)
 
 	neededReads, neededWrites := float64(highest)*readUnitsPerRequest, float64(highest)*writeUnitsPerRequest

@@ -21,7 +21,7 @@ func TestRenameOfADeletedBoardIsNotFound(t *testing.T) {
 	fake := awsfake.New(t, func(string, map[string]any) (int, any) {
 		return 400, map[string]any{"__type": "ConditionalCheckFailedException", "message": "missing"}
 	})
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, noBroadcast{})
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, noBroadcast{}, testDecoder)
 	req := httptest.NewRequest("PUT", "/boards/b1", strings.NewReader(`{"name":"Plans"}`))
 	req.SetPathValue("id", "b1")
 	rec := httptest.NewRecorder()
@@ -45,7 +45,7 @@ func (s *sentMessages) Broadcast(_ context.Context, boardID string, m broadcast.
 func TestRenameIsBroadcastUnderTheSendersChangeID(t *testing.T) {
 	fake := awsfake.New(t, func(string, map[string]any) (int, any) { return 200, map[string]any{} })
 	var sent sentMessages
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, &sent)
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, &sent, testDecoder)
 	req := httptest.NewRequest("PUT", "/boards/b1", strings.NewReader(`{"name":"Plans","description":"Q4"}`))
 	req.SetPathValue("id", "b1")
 	req.Header.Set(broadcast.ChangeIDHeader, "x1")
@@ -61,7 +61,7 @@ func TestRenameIsBroadcastUnderTheSendersChangeID(t *testing.T) {
 func TestRenameLeavesTheDescriptionAlone(t *testing.T) {
 	fake := awsfake.New(t, func(string, map[string]any) (int, any) { return 200, map[string]any{} })
 	var sent sentMessages
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, &sent)
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, &sent, testDecoder)
 	req := httptest.NewRequest("PUT", "/boards/b1", strings.NewReader(`{"name":"Plans"}`))
 	req.SetPathValue("id", "b1")
 	rec := httptest.NewRecorder()
@@ -80,7 +80,7 @@ func TestRenameLeavesTheDescriptionAlone(t *testing.T) {
 }
 
 func TestUpdateWithNothingToChangeIsRefused(t *testing.T) {
-	h := NewHandler(nil, "Skipli", nil, nil, nil, nil, noBroadcast{})
+	h := NewHandler(nil, "Skipli", nil, nil, nil, nil, noBroadcast{}, testDecoder)
 	req := httptest.NewRequest("PUT", "/boards/b1", strings.NewReader(`{}`))
 	req.SetPathValue("id", "b1")
 	rec := httptest.NewRecorder()
@@ -103,7 +103,7 @@ func TestDeletingABoardTellsItsConnectionsAfterItIsGone(t *testing.T) {
 		}
 		return 200, map[string]any{}
 	})
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, broadcasterFunc(func() { order = append(order, "Broadcast") }))
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, broadcasterFunc(func() { order = append(order, "Broadcast") }), testDecoder)
 	req := httptest.NewRequest("DELETE", "/boards/b1", nil)
 	req.SetPathValue("id", "b1")
 	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.User{ID: "u1"}))
@@ -135,7 +135,7 @@ func TestDeletingABoardDeletesAnItemMissingFromAnOutdatedRead(t *testing.T) {
 		}
 		return table.Respond(op, body)
 	})
-	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, new(sentMessages))
+	h := NewHandler(fake.DynamoDB(), "Skipli", nil, nil, nil, nil, new(sentMessages), testDecoder)
 	req := httptest.NewRequest("DELETE", "/boards/b1", nil)
 	req.SetPathValue("id", "b1")
 	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.User{ID: "u1"}))
@@ -186,7 +186,7 @@ func TestDeletingABoardAgainFinishesAFailedDeletion(t *testing.T) {
 		})
 		db := fake.DynamoDB()
 		var sent sentMessages
-		h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, &sent)
+		h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, &sent, testDecoder)
 		as := func(user string, handler http.HandlerFunc) *httptest.ResponseRecorder {
 			req := httptest.NewRequest("DELETE", "/boards/b1", nil)
 			req.SetPathValue("id", "b1")
@@ -265,7 +265,7 @@ func TestDeletingABoardFinishesTheMembershipsFirst(t *testing.T) {
 		return table.Respond(op, body)
 	})
 	db := fake.DynamoDB()
-	h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, new(sentMessages))
+	h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, new(sentMessages), testDecoder)
 	remove := func() int {
 		req := httptest.NewRequest("DELETE", "/boards/b1", nil)
 		req.SetPathValue("id", "b1")

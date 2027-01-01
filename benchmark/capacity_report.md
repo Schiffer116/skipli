@@ -1,3 +1,31 @@
+# 1, 2 and 4 servers, 31 December 2026
+
+**800 requests per second on one c7g.medium, 1,600 on two and 3,000 on four**: Capacity grows evenly up to four servers, as far as one run can show. The servers' processors set the limit each time. Run at 565c57d with the workload of that day, in which no browser holds a board yet. The P95 limit was 500 ms, no longer 300. Full results: `benchmark/results/2026-12-31T1358Z`.
+
+| Servers | Capacity | Per server | Lowest rate that failed | p95 at Capacity | Servers' processor at Capacity |
+|---|---|---|---|---|---|
+| 1 | 800 | 800 | 900 | 91 ms | 95% |
+| 2 | 1,600 | 800 | 1,800 | 59 ms | 95% |
+| 4 | 3,000 | 750 | 3,200 | 46 ms | 92% |
+
+- **The 750 is not evidence of worse scaling.** At 3,200, so 800 each, one of the four servers reached 100% and fell behind, while the others stayed at 91% to 93%. An overloaded server answers about 820 requests/s, so 800 leaves almost no room, and requests go to the servers in turn, whatever their load. The whole fleet therefore fails with its first full server.
+- **Not the table:** no request was throttled. Its busiest minute took about 7,900 read units/s on average. That is below the 12,000 of a new table, so whether the 24,000 paid for were needed is unknown.
+- **Not the load generator:** it stayed at or below 10% processor.
+- **An overloaded server crashes.** With two servers, one API process restarted at 2,400 requests/s and the other at 2,000, and 11% and 7% of requests failed. Memory was at 97% and 99% of 2 GB just before, so the system probably stopped them for lack of memory; its log was not kept. The 1,500 MB limit of `reduceCollections` does not prevent this, as Go may exceed it. It did not happen at a rate that passed.
+- **Units per request:** 2.63 read and 0.19 write, as the laptop's stand-in predicted (2.65 and 0.19).
+
+One laptop core predicts a c7g.medium well for this workload. Measured with `WORKLOAD=small benchmark/compare_revisions.sh 6a8087a 565c57d`:
+
+| | Laptop core, full | c7g.medium, full | Difference |
+|---|---|---|---|
+| December's API | 581 requests/s | about 633 requests/s | +9% |
+| 565c57d | 804 requests/s | about 820 requests/s | +2% |
+| Gain | +38% | +30% | |
+
+"Full" is what a server answers when it gets more than it can. Capacity is a little lower. The laptop row for December is 6a8087a, newer than what ran on AWS on 28 December.
+
+Limits: each count was measured once, and only at steps of 50 to 100 requests/s per server. The processor figures at low rates are unreliable: servers with equal load showed 7% and 46%.
+
 # Capacity report, 28 December 2026
 
 Target: **250,000 requests per second**, about 2.4 million Concurrent Users (GLOSSARY.md).

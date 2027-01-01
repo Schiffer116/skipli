@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/board"
 )
 
 type Config struct {
@@ -28,6 +29,8 @@ type Config struct {
 	// API's own region.
 	PoolRegion string
 	Tokens     *auth.TokenVerifier
+	// BoardDecoder decodes a board when it is opened.
+	BoardDecoder board.Decoder
 }
 
 func Load() Config {
@@ -43,6 +46,12 @@ func Load() Config {
 		table = "Skipli"
 	}
 
+	decoder, err := board.ParseDecoder(os.Getenv("BOARD_DECODER"))
+	if err != nil {
+		log.Fatalf("BOARD_DECODER: %v", err)
+	}
+	log.Printf("board decoder: %s", decoder)
+
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(newHTTPClient()))
 	if err != nil {
 		log.Fatalf("unable to load SDK config: %v", err)
@@ -55,13 +64,14 @@ func Load() Config {
 	}
 
 	return Config{
-		AWS:        cfg,
-		DB:         dynamodb.NewFromConfig(cfg),
-		Table:      table,
-		PoolID:     poolID,
-		ClientID:   clientID,
-		PoolRegion: poolRegion,
-		Tokens:     tokens,
+		AWS:          cfg,
+		DB:           dynamodb.NewFromConfig(cfg),
+		Table:        table,
+		PoolID:       poolID,
+		ClientID:     clientID,
+		PoolRegion:   poolRegion,
+		Tokens:       tokens,
+		BoardDecoder: decoder,
 	}
 }
 
