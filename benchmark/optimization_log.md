@@ -286,3 +286,36 @@ One measurement of 4,000 requests each. 25,000 fit, with a peak of 1,527 MB. By
 the 32 KB, some 40,000 would leave no room for garbage under the 1,500 MB. The
 processor is the limit long before: at one request in 10 seconds per person, 400
 requests/s are 4,000 people.
+
+## Kept: one read when a WebSocket connects
+
+Connecting read the membership, then the name. One `BatchGetItem` now reads both.
+Someone who turns out not to be a member, or an answer that is not complete, goes
+through the two reads from before, so an outsider costs one call more. DynamoDB
+units are the same.
+
+With realistic traffic, against 1cfbad7, 8 measurements each at full load: 926 ->
+865 us (-6.6%), 970 -> 1,040 requests/s (+7.2%), connecting a WebSocket 35%
+faster. An earlier comparison of 12 gave -5.8% and +6.6%. The laptop was twice as
+fast as on the days before, so only the differences compare.
+
+p95 rose by 11% in the same comparison, 56 -> 62 ms. That comes from how full load
+is measured: 64 requests are always in progress, and p95 leaves out connecting the
+WebSocket and `/presence`. Connecting takes less of each turn, so more of the 64 are
+requests whose time counts, and they wait for each other:
+
+| Mean per request, full load | Before | After |
+|---|---|---|
+| The request, which p95 is taken of | 31.6 ms | 34.2 ms |
+| Its WebSocket | 20.8 ms | 13.6 ms |
+| Its `/presence` | 13.0 ms | 13.5 ms |
+| Together | 65.3 ms | 61.2 ms |
+
+So p95 was compared at the same 700 requests/s, about 70% of what the server can
+do, on eight stretches of 2,500 requests, 2 measurements each. p95 was lower after
+the change in five of them and higher in three, 39 -> 36 ms on average; p99 64 -> 59
+ms. Neither is a gain beyond the noise, nor a loss.
+
+One stretch is not enough for that. On a single one, 16 measurements each gave +18%
+for p95 (p=0.02), and 8 more of the same one -24% (p=0.65). p95 and p99 rest on a
+few very large boards, and on which of them happen to meet.
