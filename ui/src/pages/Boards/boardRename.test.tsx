@@ -51,7 +51,11 @@ vi.mock("@/utils/apiFetch", async (original) => ({
   ...(await original()),
   apiFetch: () =>
     new Promise<Response>((resolve) =>
-      loads.push((name) => resolve(Response.json({ ...board, name }))),
+      loads.push((name) => {
+        // A real one takes the event loop an unknown time to read.
+        const json = async () => ({ ...board, name });
+        resolve({ ok: true, status: 200, json } as Response);
+      }),
     ),
 }));
 
@@ -91,6 +95,9 @@ const board = {
   cards: [],
 };
 
+// Only ends a test that hangs.
+const TIME_LIMIT = 30_000;
+
 beforeEach(async () => {
   waiting.length = 0;
   loads.length = 0;
@@ -120,14 +127,21 @@ beforeEach(async () => {
     { initialEntries: ["/boards/b1"] },
   );
   render(<RouterProvider router={router} />);
-  await screen.findByRole("heading", { name: "Plans" });
-});
+  // The heading shows a moment before the page listens, longer on a busy machine:
+  // the header and the cards each do.
+  await vi.waitFor(() => expect(updated.size).toBe(2), TIME_LIMIT);
+}, TIME_LIMIT);
 afterEach(cleanup);
 
+// Does it, and lets everything that follows from it finish: only promises do.
+const finish = (action: () => void) =>
+  act(async () => {
+    action();
+    await new Promise((resolve) => setTimeout(resolve));
+  });
 const tell = (changed: BoardDetail, boardId = "b1") =>
-  act(async () => updated.forEach((handler) => handler(boardId, changed)));
-const answer = (load: number, name: string) =>
-  act(async () => loads[load](name));
+  finish(() => updated.forEach((handler) => handler(boardId, changed)));
+const answer = (load: number, name: string) => finish(() => loads[load](name));
 const heading = () => screen.getByRole("heading").textContent;
 const bar = () => screen.getByRole("navigation").textContent;
 
