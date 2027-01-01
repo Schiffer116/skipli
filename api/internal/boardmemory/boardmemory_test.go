@@ -343,3 +343,68 @@ func TestNoCopyIsShownFromTheStartOfAnExclusiveWrite(t *testing.T) {
 		return nil
 	})
 }
+
+// panicking is a store whose next Replace panics, if armed.
+type panicking struct {
+	copystore.Store[*Copy]
+	armed bool
+}
+
+func (p *panicking) Replace(ctx context.Context, key string, from copystore.Version, value *Copy) (bool, error) {
+	if p.armed {
+		p.armed = false
+		panic("fault")
+	}
+	return p.Store.Replace(ctx, key, from, value)
+}
+
+func TestAPanicAfterASaveDropsTheCopy(t *testing.T) {
+	store := &panicking{Store: newMap()}
+	m, table, _ := newMemory(t, store, nil)
+	put(table, "b1", 1, "text")
+	m.Open(t.Context(), "b1", "u-member")
+	store.armed = true
+	name := "Edited"
+	func() {
+		defer func() { recover() }()
+		m.Change(t.Context(), "u-member", boardchange.Change{Type: boardchange.UpdateCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001", Name: &name})
+	}()
+	if store.armed {
+		t.Fatal("did not get as far as the store")
+	}
+	if whole, _, err := m.Open(t.Context(), "b1", "u-member"); err != nil || whole.Cards[0].Name != name {
+		t.Errorf("shows %+v, %v; want the edit that was saved", whole.Cards, err)
+	}
+}
+
+// Otherwise each of them would read the board in turn, and a member's edit wait
+// for them all.
+func TestOutsidersReadABoardOnceForAll(t *testing.T) {
+	for name, store := range map[string]copystore.Store[*Copy]{"kept": newMap(), "too large to keep": copystore.NewMap(2_000, (*Copy).Size)} {
+		t.Run(name, func(t *testing.T) {
+			arrived := make(chan struct{})
+			m, table, fake := newMemory(t, store, func(string) { <-arrived })
+			put(table, "b1", 10, "text")
+			var opening sync.WaitGroup
+			for range 50 {
+				opening.Go(func() {
+					if whole, status, err := m.Open(t.Context(), "b1", "u-outsider"); err != nil || status != http.StatusForbidden || whole.ID != "" {
+						t.Errorf("an outsider gets %d, %+v, %v", status, whole, err)
+					}
+				})
+			}
+			for waiting := 0; waiting < 50; time.Sleep(time.Millisecond) {
+				m.locks.mu.Lock()
+				if turn := m.locks.byBoard["b1"]; turn != nil {
+					waiting = turn.users
+				}
+				m.locks.mu.Unlock()
+			}
+			close(arrived)
+			opening.Wait()
+			if queries := len(fake.Calls("Query")); queries != 1 {
+				t.Errorf("read the board %d times, want once", queries)
+			}
+		})
+	}
+}

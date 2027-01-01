@@ -9,6 +9,11 @@
 //   - one writer of the table, or what replaces that rule: a Drop ahead of each
 //     write and a limit to a copy's age, for a server that fails between writing
 //     the table and the store;
+//   - certainty that a confirmed Drop is never lost. A replica that takes over
+//     without it would bring an old copy back, and could let a removed member in.
+//     So a new primary has to start empty, or under a new term as below;
+//   - memory that never evicts a key that is kept out, whatever its policy is:
+//     forgetting it would admit a copy too early;
 //   - keys that name the writer's term, so that a server that starts finds no
 //     copy from before it;
 //   - a way to pass live updates and removals of members between servers, as each
