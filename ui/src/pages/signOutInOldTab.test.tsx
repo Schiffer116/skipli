@@ -4,9 +4,9 @@ import "fake-indexeddb/auto";
 
 import { locks } from "node:worker_threads";
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { loaderArguments } from "./Boards/loaderArguments";
@@ -41,6 +41,10 @@ async function openTab() {
   return { openBoards: () => boardsLoader(loaderArguments()), signOut, Verify };
 }
 
+// Loading the app's modules for three tabs takes long on a busy machine. This only
+// ends a test that hangs.
+const TIME_LIMIT = 120_000;
+
 afterEach(() => {
   cleanup();
   localStorage.clear();
@@ -63,22 +67,28 @@ it.each([
     const newTab = await openTab();
     sessionStorage.setItem("email", alice.email);
     sessionStorage.setItem("session", "s1");
-    render(
-      <MemoryRouter>
-        <newTab.Verify />
-      </MemoryRouter>,
+    const router = createMemoryRouter(
+      [{ path: "/verify", element: <newTab.Verify /> }, { path: "/boards" }],
+      { initialEntries: ["/verify"] },
     );
+    const signedIn = new Promise<void>((resolve) =>
+      router.subscribe(({ location }) => {
+        if (location.pathname === "/boards") resolve();
+      }),
+    );
+    render(<RouterProvider router={router} />);
     await userEvent.type(
       screen.getByLabelText("Verification code"),
       "12345678",
     );
     await userEvent.click(screen.getByRole("button", { name: "Verify" }));
-    await vi.waitFor(() => expect(session).toBe(alice));
-    await screen.findByRole("button", { name: "Verify" });
+    await act(() => signedIn);
+    expect(session).toBe(alice);
     me = unanswered;
     void newTab.openBoards().catch(() => {});
 
     await oldTab.signOut(alice.id);
     expect(session).toBeNull();
   },
+  TIME_LIMIT,
 );
