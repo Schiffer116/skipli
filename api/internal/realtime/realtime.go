@@ -116,12 +116,20 @@ func cookieHeader(headers map[string]string) string {
 	return ""
 }
 
+// ownerParameter is auth.SessionOwnerHeader in the socket's address, as a browser
+// can't add headers to it.
+const ownerParameter = "owner"
+
 // connect lets a board's members open its socket, and records the
 // connection under the board so what's saved there reaches it.
 func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) int {
 	user, err := h.tokens.VerifyCookies(cookieHeader(req.Headers))
 	if err != nil {
 		return http.StatusUnauthorized
+	}
+
+	if !user.Is(req.QueryStringParameters[ownerParameter]) {
+		return http.StatusPreconditionFailed
 	}
 
 	boardID := req.QueryStringParameters["boardId"]

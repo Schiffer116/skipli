@@ -4,16 +4,20 @@ import type { BoardChange } from "@/offline/changes";
 
 // What the server says about the board when a socket drops.
 let boardStatus = 200;
+// Whom each request was made for.
+const owners: unknown[] = [];
 // Who the server says has the board open.
 let presenceBody: unknown[] = [];
 vi.mock("@/utils/apiFetch", () => ({
-  apiFetch: async (url: string) =>
-    new Response(
+  apiFetch: async (url: string, { owner }: { owner: string | null }) => {
+    owners.push(owner);
+    return new Response(
       url.endsWith("/presence") ? JSON.stringify(presenceBody) : "",
       {
         status: boardStatus,
       },
-    ),
+    );
+  },
 }));
 
 // The changes this app made, as its Pending changes know them.
@@ -71,7 +75,7 @@ const createTask: BoardChange = {
 let socket: typeof import("./socket").socket;
 const leaves: (() => void)[] = [];
 const join = (boardId: string) => {
-  const leave = socket.join(boardId);
+  const leave = socket.join(boardId, "alice");
   leaves.push(leave);
   return leave;
 };
@@ -83,6 +87,7 @@ beforeEach(async () => {
   vi.resetModules();
   FakeWebSocket.all = [];
   boardStatus = 200;
+  owners.length = 0;
   presenceBody = [];
   ({ socket } = await import("./socket"));
 });
@@ -95,7 +100,7 @@ afterEach(() => {
 describe("a board's socket", () => {
   it("opens on its board", () => {
     join("b1");
-    expect(last().url).toBe("wss://skipli.test/api/ws?boardId=b1");
+    expect(last().url).toBe("wss://skipli.test/api/ws?boardId=b1&owner=alice");
   });
 
   it("passes on teammates' changes", () => {
@@ -136,7 +141,7 @@ describe("a board's socket", () => {
     });
     expect(updated).toHaveBeenCalledOnce();
     last().reply({ type: "deleted" });
-    expect(deleted).toHaveBeenCalledWith("b1");
+    expect(deleted).toHaveBeenCalledWith("b1", "alice");
   });
 
   it("pings every few minutes so API Gateway doesn't close it as idle", async () => {
@@ -168,15 +173,29 @@ describe("a board's socket", () => {
     last().close();
     await flush();
 
-    expect(deleted).toHaveBeenCalledWith("b1");
+    expect(deleted).toHaveBeenCalledWith("b1", "alice");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeWebSocket.all).toHaveLength(1);
   });
 
-  it("stops reconnecting once the person is no longer a member", async () => {
+  it("makes every request for the person whose board it is", async () => {
     join("b1");
     last().accept();
-    boardStatus = 403;
+    last().close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(owners).toEqual(["alice", "alice"]);
+    expect(FakeWebSocket.all.map(({ url }) => url)).toEqual(
+      Array(2).fill("wss://skipli.test/api/ws?boardId=b1&owner=alice"),
+    );
+  });
+
+  it.each([
+    ["the person is no longer a member", 403],
+    ["someone else is signed in", 412],
+  ])("stops reconnecting once %s", async (_, status) => {
+    join("b1");
+    last().accept();
+    boardStatus = status;
     last().close();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeWebSocket.all).toHaveLength(1);
@@ -195,7 +214,7 @@ describe("a board's socket", () => {
 
 describe("a socket opened ahead of its board", () => {
   it("keeps what it brings until the board takes it", () => {
-    leaves.push(socket.joinEarly("b1"));
+    leaves.push(socket.joinEarly("b1", "alice"));
     last().accept();
     last().reply({ type: "change", id: "theirs", change: createTask });
 
@@ -205,7 +224,7 @@ describe("a socket opened ahead of its board", () => {
 
   it("says when it opened, while it's open", () => {
     const now = vi.spyOn(performance, "now").mockReturnValue(42);
-    leaves.push(socket.joinEarly("b1"));
+    leaves.push(socket.joinEarly("b1", "alice"));
     expect(socket.openedAt("b1")).toBeUndefined();
     last().accept();
     expect(socket.openedAt("b1")).toBe(42);
@@ -215,7 +234,7 @@ describe("a socket opened ahead of its board", () => {
   });
 
   it("stays open once its board joins", async () => {
-    socket.joinEarly("b1");
+    socket.joinEarly("b1", "alice");
     join("b1");
     last().accept();
     await vi.advanceTimersByTimeAsync(10_000);
@@ -223,7 +242,7 @@ describe("a socket opened ahead of its board", () => {
   });
 
   it("closes after a while when no board joins", async () => {
-    socket.joinEarly("b1");
+    socket.joinEarly("b1", "alice");
     last().accept();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(last().readyState).toBe(3);
@@ -231,7 +250,7 @@ describe("a socket opened ahead of its board", () => {
   });
 
   it("closes at once when the board doesn't load", () => {
-    const leave = socket.joinEarly("b1");
+    const leave = socket.joinEarly("b1", "alice");
     last().accept();
     leave();
     expect(last().readyState).toBe(3);

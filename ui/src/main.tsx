@@ -24,7 +24,7 @@ import {
   onDeletedElsewhere,
 } from "@/offline/copy";
 import { stopPending } from "@/offline/pending";
-import { activeUser, endSession } from "@/offline/session";
+import { endSession } from "@/offline/session";
 import { socket } from "@/utils/socket";
 import { toast } from "sonner";
 import { keepFocusVisible } from "@/utils/keepFocusVisible";
@@ -92,9 +92,8 @@ const router = createBrowserRouter([
 socket.onUpdated(() => void router.revalidate());
 
 // A teammate deleted the open board: leave it, and forget the device's copy.
-socket.onDeleted((boardId) => {
-  const userId = activeUser();
-  if (userId) void forgetBoard(userId, boardId);
+socket.onDeleted((boardId, userId) => {
+  void forgetBoard(userId, boardId);
   toast("This board was deleted");
   void router.navigate("/boards");
 });

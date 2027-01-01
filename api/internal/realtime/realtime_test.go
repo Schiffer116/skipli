@@ -306,6 +306,23 @@ func TestConnectLetsOnlyMembersOpenABoardsSocket(t *testing.T) {
 	}
 }
 
+func TestConnectRefusesSomeoneElsesSession(t *testing.T) {
+	for owner, want := range map[string]int{"u-other": 412, "u-member": 200} {
+		f := setup(t)
+		res, err := f.handler.Handle(context.Background(), events.APIGatewayWebsocketProxyRequest{
+			Headers:               map[string]string{"cookie": "id_token=" + f.token(t, "u-member", f.key)},
+			QueryStringParameters: map[string]string{"boardId": "b1", "owner": owner},
+			RequestContext:        events.APIGatewayWebsocketProxyRequestContext{RouteKey: "$connect", ConnectionID: "conn-new"},
+		})
+		if err != nil || res.StatusCode != want {
+			t.Errorf("connecting for %s answered %d %v, want %d", owner, res.StatusCode, err, want)
+		}
+		if calls := f.db.Calls(); want == 412 && len(calls) > 0 {
+			t.Errorf("a refused connection reached the table: %v", calls)
+		}
+	}
+}
+
 func TestPresenceListsEachPersonOnce(t *testing.T) {
 	f := setup(t)
 	got := f.handler.Present(context.Background(), "b1")

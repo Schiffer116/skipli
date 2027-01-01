@@ -209,6 +209,8 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 		member             int // status for a member of the board
 		outsider           int // status for a signed-in user who isn't
 	}{
+		{"GET", "/api/me", "", 200, 200},
+		{"PUT", "/api/me", `{"name":"New"}`, 200, 200},
 		{"GET", "/api/boards", "", 200, 200},
 		{"POST", "/api/boards", `{"name":"New"}`, 201, 201},
 		{"PUT", "/api/boards/order", `{"boardIds":["b1"]}`, 204, 403},
@@ -300,6 +302,38 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 							t.Errorf("rejected request made a %s call: %v", call, calls)
 						}
 					}
+				}
+			})
+		}
+	}
+
+	// A request made for someone else than who is signed in is refused before
+	// anything is read or changed. Made for them, or for nobody as older apps and
+	// skipli-cli do, it is answered as ever.
+	for _, r := range routes {
+		path, body := strings.ReplaceAll(r.path, "{board}", "b1"), strings.ReplaceAll(r.body, "{board}", "b1")
+		for owner, want := range map[string]int{"u-outsider": 412, "u-member": r.member, "": r.member} {
+			t.Run(fmt.Sprintf("%s %s for %q", r.method, path, owner), func(t *testing.T) {
+				fake.takeCalls()
+				broadcasts.take()
+				req := httptest.NewRequest(r.method, path, strings.NewReader(body))
+				req.AddCookie(&http.Cookie{Name: "id_token", Value: signToken(t, key, "u-member")})
+				req.Header.Set(auth.SessionOwnerHeader, owner)
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+
+				if rec.Code != want {
+					t.Fatalf("status = %d, want %d", rec.Code, want)
+				}
+				confirmed := ""
+				if want != 412 {
+					confirmed = owner
+				}
+				if got := rec.Header().Get(auth.SessionOwnerHeader); got != confirmed {
+					t.Errorf("answer names %q as the session's owner, want %q", got, confirmed)
+				}
+				if calls, sent := fake.takeCalls(), broadcasts.take(); want == 412 && len(calls)+len(sent) > 0 {
+					t.Errorf("refused request made calls %v and broadcasts %v", calls, sent)
 				}
 			})
 		}

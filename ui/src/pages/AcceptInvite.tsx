@@ -20,6 +20,8 @@ export default function SpinnerToCheckPage() {
       }
 
       const res = await apiFetch(`/api/boards/${boardId}/invite/accept`, {
+        // Whoever is signed in accepts it.
+        owner: null,
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -28,11 +28,28 @@ export function refreshFailure({ status, statusText }: Response) {
     : new Response(null, { status: 502, statusText: "Bad Gateway", headers });
 }
 
+// Names the person a request is made for. Someone else may have signed in since,
+// in another tab: the API then answers 412, and neither reads nor changes
+// anything. It names them in its answer too, once it has checked.
+const SESSION_OWNER = "X-Session-Owner";
+export const isSomeoneElsesSession = (res: Response) => res.status === 412;
+export const isSessionOf = (res: Response, userId: string) =>
+  res.headers.get(SESSION_OWNER) === userId;
+
+// The owner is the person this tab is for, or null where whoever is signed in
+// is meant.
+type OwnedRequest = RequestInit & { owner: string | null };
+
 // A request made as the signed-in person. Signing out aborts it. It answers 401
 // only if the session is over: when refreshing the session fails otherwise, the
 // person may still be signed in, so that failure is the answer.
-export async function apiFetch(input: string, init?: RequestInit) {
-  const request = { ...init, signal: sessionSignal() };
+export async function apiFetch(
+  input: string,
+  { owner, ...init }: OwnedRequest,
+) {
+  const headers = new Headers(init.headers);
+  if (owner !== null) headers.set(SESSION_OWNER, owner);
+  const request = { ...init, headers, signal: sessionSignal() };
   const res = await fetch(input, request);
   if (res.status !== 401) return res;
 
