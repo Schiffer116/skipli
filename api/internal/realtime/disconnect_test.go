@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -157,6 +158,34 @@ func TestDisconnectClosesConnectionsThatAreStillOpening(t *testing.T) {
 	slices.Sort(f.gateway.closed)
 	if want := []string{"conn-member", "conn-second", "conn-third"}; !slices.Equal(f.gateway.closed, want) {
 		t.Errorf("closed %v, want %v", f.gateway.closed, want)
+	}
+}
+
+// API Gateway says "gone" of a connection that is still opening, which a message
+// to the board must not take for closed: nothing would reach it once it is open,
+// nor would a removal find it.
+func TestBroadcastForgetsOnlyConnectionsThatCannotBeOpening(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		age  time.Duration
+		kept bool
+	}{
+		{"opening", 0, true},
+		{"closed", connectTimeout + 2*time.Second, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := setup(t)
+			table := f.onRacingTable(t)
+			record := map[string]any{"PK": text("CONNS#b1"), "SK": text("conn-gone"), "UserID": text("u-new"), "UserName": text("new"), "Email": text("")}
+			record["ExpiresAt"] = map[string]any{"N": strconv.FormatInt(time.Now().Add(connectionLifetime-c.age).Unix(), 10)}
+			for _, table := range []*awsfake.Table{table.live, table.before} {
+				table.Put(record)
+			}
+			f.handler.Broadcast(context.Background(), "b1", changed)
+			if kept := len(table.connectionsOf("u-new")) == 1; kept != c.kept {
+				t.Errorf("kept: %t, want %t", kept, c.kept)
+			}
+		})
 	}
 }
 
