@@ -14,6 +14,10 @@ const KEEPALIVE = 5 * 60_000;
 // refused together don't all come back together.
 const FIRST_RETRY = 2_000;
 const LAST_RETRY = 30_000;
+// The shortest time between two tries made because the person returned.
+const RETURN_GAP = 2_000;
+// One return is told by several events, this close together at most.
+const SAME_RETURN = 500;
 // How long a socket opened ahead of its board (joinEarly) stays open for the
 // board to take it over.
 const EARLY_HOLD = 10_000;
@@ -33,6 +37,10 @@ type Room = {
   // Whether it waits to open the socket again, and how often in a row it has.
   waiting: boolean;
   retries: number;
+  // Whether the person returned since the last try began, and when the last
+  // one made for that did (performance.now()).
+  returned: boolean;
+  returnTriedAt: number;
   retry?: ReturnType<typeof setTimeout>;
   keepalive?: ReturnType<typeof setInterval>;
   // Counts the Presence updates pushed, so a list read over HTTP that was
@@ -83,6 +91,7 @@ function open(room: Room) {
 
   ws.onopen = () => {
     room.openedAt = performance.now();
+    room.returned = false;
     room.keepalive = setInterval(
       () => ws.send(JSON.stringify({ action: "ping" })),
       KEEPALIVE,
@@ -130,6 +139,7 @@ function open(room: Room) {
 
 function retryLater(room: Room) {
   room.waiting = true;
+  if (room.returned) return retryForReturn(room);
   // Offline there's nothing to reach until the browser says the connection is
   // back.
   if (!navigator.onLine) return;
@@ -141,12 +151,27 @@ function retryLater(room: Room) {
 }
 
 // The connection is back, or the person is back at this tab: they shouldn't
-// have to wait.
+// have to wait. A return during a try counts once that try has failed.
 function retryNow() {
   rooms.forEach((room) => {
-    if (room.waiting) void reconnect(room);
+    if (room.openedAt !== undefined) return;
+    if (performance.now() - room.returnTriedAt < SAME_RETURN) return;
+    room.returned = true;
+    if (room.waiting) retryForReturn(room);
   });
 }
+
+function retryForReturn(room: Room) {
+  clearTimeout(room.retry);
+  const wait = room.returnTriedAt + RETURN_GAP - performance.now();
+  if (wait > 0) {
+    room.retry = setTimeout(() => retryForReturn(room), wait);
+    return;
+  }
+  room.returnTriedAt = performance.now();
+  void reconnect(room);
+}
+
 const retryWhenVisible = () => {
   if (document.visibilityState === "visible") retryNow();
 };
@@ -161,6 +186,7 @@ function listenForReturn(change: "addEventListener" | "removeEventListener") {
 // Opens a closed socket again, unless the board itself is the problem.
 async function reconnect(room: Room) {
   room.waiting = false;
+  room.returned = false;
   clearTimeout(room.retry);
   // Asking first refreshes the session if it expired while disconnected, and
   // says whether the board can still be opened. Who is present is the cheapest
@@ -182,6 +208,7 @@ async function reconnect(room: Room) {
     // Someone else is signed in. This person signs in again in another tab, so
     // there's nothing to try until they come back to this one.
     room.waiting = true;
+    if (room.returned) retryForReturn(room);
   } else if (status !== 403) {
     retryLater(room);
   }
@@ -198,6 +225,8 @@ function join(boardId: string, owner: string) {
       early: null,
       waiting: false,
       retries: 0,
+      returned: false,
+      returnTriedAt: -Infinity,
       presenceSeen: 0,
       people: [],
     };

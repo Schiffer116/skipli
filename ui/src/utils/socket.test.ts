@@ -4,6 +4,13 @@ import type { BoardChange } from "@/offline/changes";
 
 // What the server says about the board when a socket drops.
 let boardStatus = 200;
+// Holds the server's answers back until it is called.
+let answer: (() => void) | null = null;
+const holdAnswers = () => {
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  answers = held;
+};
+let answers: Promise<void> | null = null;
 // Whom each request was made for.
 const owners: unknown[] = [];
 const requested: string[] = [];
@@ -13,6 +20,7 @@ vi.mock("@/utils/apiFetch", () => ({
   apiFetch: async (url: string, { owner }: { owner: string | null }) => {
     owners.push(owner);
     requested.push(url);
+    await answers;
     return new Response(
       url.endsWith("/presence") ? JSON.stringify(presenceBody) : "",
       {
@@ -96,6 +104,7 @@ beforeEach(async () => {
   vi.resetModules();
   FakeWebSocket.all = [];
   boardStatus = 200;
+  answers = null;
   navigator.onLine = true;
   page.visibilityState = "visible";
   // Nothing taken off the waits.
@@ -243,6 +252,12 @@ describe("a lost or refused socket", () => {
     return waits;
   };
 
+  // Refused often enough that the next try is far away.
+  const waitsRefused = async () => {
+    last().close();
+    await vi.advanceTimersByTimeAsync(2_000 + 4_000 + 8_000);
+  };
+
   it("waits longer each time in a row, up to a limit", async () => {
     join("b1");
     expect(await waits(6)).toEqual([
@@ -310,6 +325,78 @@ describe("a lost or refused socket", () => {
     expect(FakeWebSocket.all).toHaveLength(6);
   });
 
+  it.each([
+    ["someone else is signed in", 412],
+    ["the server is busy", 503],
+  ])(
+    "is tried once more when the person returned during a try that says %s",
+    async (_, status) => {
+      join("b1");
+      holdAnswers();
+      last().close();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(requested).toHaveLength(1);
+      show("visible");
+      show("visible");
+      await flush();
+      expect(requested).toHaveLength(1);
+
+      boardStatus = status;
+      answers = null;
+      answer!();
+      await flush();
+      expect(requested).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(requested).toHaveLength(2);
+    },
+  );
+
+  it("is tried once more when the person returned while it was being refused", async () => {
+    join("b1");
+    show("visible");
+    last().close();
+    await flush();
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  it("takes the events of one return for one", async () => {
+    join("b1");
+    boardStatus = 412;
+    last().close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    requested.length = 0;
+    show("visible");
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(requested).toHaveLength(1);
+  });
+
+  it("isn't tried for a return from before it opened", async () => {
+    join("b1");
+    show("visible");
+    last().accept();
+    last().close();
+    requested.length = 0;
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(requested).toHaveLength(0);
+  });
+
+  it("is tried at most every 2 seconds however often the person returns", async () => {
+    join("b1");
+    boardStatus = 503;
+    await waitsRefused();
+    requested.length = 0;
+    for (let n = 0; n < 39; n++) {
+      show("hidden");
+      show("visible");
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(requested).toHaveLength(2);
+    // The last return isn't forgotten.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(requested).toHaveLength(3);
+  });
+
   it("waits for the connection while offline", async () => {
     join("b1");
     navigator.onLine = false;
@@ -335,6 +422,7 @@ describe("a lost or refused socket", () => {
     expect(FakeWebSocket.all).toHaveLength(1);
 
     boardStatus = 200;
+    await vi.advanceTimersByTimeAsync(2_000);
     show("visible");
     await flush();
     expect(FakeWebSocket.all).toHaveLength(2);
