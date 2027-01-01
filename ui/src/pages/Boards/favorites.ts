@@ -8,6 +8,8 @@ export type FavoritesContext = {
   me: Me;
   favorites: Favorite[];
   toggleFavorite: (board: Favorite) => void;
+  // Shows the name a board has now, if it is a favorite.
+  renameFavorite: (id: string, name: string) => void;
 };
 
 export function useFavorites() {

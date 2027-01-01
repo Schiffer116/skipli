@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BoardChange } from "@/offline/changes";
+import type { BoardChange, Change } from "@/offline/changes";
 import type { CardType } from "@/pages/Boards/Board/Card";
 
 // A fake server: records what's sent and answers with a status, or can't
@@ -38,6 +38,7 @@ const me = { id: "u1", email: "me@example.com", name: "Me" };
 const socket = await vi.hoisted(async () => {
   const changes = new Set<(change: unknown) => void>();
   const opens = new Set<(boardId: string) => void>();
+  const updates = new Set<(boardId: string) => void>();
   const on =
     <T>(handlers: Set<T>) =>
     (handler: T) => {
@@ -50,6 +51,7 @@ const socket = await vi.hoisted(async () => {
     openedAt: undefined as number | undefined,
     early: null as unknown[] | null,
     receive: (change: unknown) => changes.forEach((handler) => handler(change)),
+    rename: (boardId: string) => updates.forEach((handler) => handler(boardId)),
     open: (boardId: string) => opens.forEach((handler) => handler(boardId)),
     module: {
       join(boardId: string) {
@@ -59,6 +61,7 @@ const socket = await vi.hoisted(async () => {
       },
       onChange: on(changes),
       onOpen: on(opens),
+      onUpdated: on(updates),
       openedAt: () => socket.openedAt,
       takeEarly() {
         const early = socket.early;
@@ -95,7 +98,11 @@ const taskIds = (cards: { tasks: { id: string }[] }[]) =>
 
 // What the server has when the board is loaded again.
 let serverCards = loaded;
-const reload = vi.fn(async () => serverCards);
+const reload = vi.fn(async (signal: AbortSignal) => {
+  signals.push(signal);
+  return serverCards;
+});
+const signals: AbortSignal[] = [];
 let board: ReturnType<typeof openBoard>;
 let stop: () => void;
 
@@ -244,6 +251,39 @@ describe("when the socket opens", () => {
     );
   });
 
+  it.each<Change>([
+    { type: "updateBoard", boardId: "b1", name: "Renamed" },
+    { type: "favoriteBoard", boardId: "b1", favorite: true },
+  ])("keeps the cards while a $type waits", async (change) => {
+    await saveBoard(me.id, {
+      id: "b1",
+      name: "Board",
+      description: "",
+      owner: me.id,
+      members: [me],
+      cards: loaded,
+    });
+    answer = () => 503;
+    await pending().make(change);
+    await board.make(createTask("t1"));
+    serverCards = [
+      { id: "c1", name: "Todo", description: "", tasks: [task("t9")] },
+    ];
+
+    await catchUp();
+    await vi.waitFor(() =>
+      expect(taskIds(board.cards())).toEqual(["t9", "t1"]),
+    );
+    stop();
+    await vi.waitFor(async () =>
+      expect(taskIds((await loadBoard(me.id, "b1"))!.cards)).toEqual([
+        "t9",
+        "t1",
+      ]),
+    );
+    expect(await loadPending(me.id)).toHaveLength(2);
+  });
+
   it("waits for a change still on its way to the server", async () => {
     let release = () => {};
     answer = () => 200;
@@ -288,6 +328,15 @@ describe("when the socket opens", () => {
     await catchUp();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(taskIds(board.cards())).toEqual(["t1"]);
+  });
+
+  it("loads again for a teammate's rename, and no longer wants the load before", async () => {
+    signals.length = 0;
+    await catchUp();
+    socket.rename("b2");
+    socket.rename("b1");
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true, false]);
   });
 
   it("waits for a drag to end", async () => {

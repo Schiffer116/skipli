@@ -326,19 +326,41 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 	return errors.Join(failures...)
 }
 
-// closeGateway sends a connection its last message and closes it. API Gateway
-// may close it before the message is out: the app then learns of the removal as
-// it tries to reconnect. Nothing else is sent to it by now, so a failure is only
-// logged.
+// "Gone" is API Gateway's answer for a connection that has closed, but also for
+// one whose $connect it has not finished: connect stores the record before it
+// answers, so Disconnect can find a connection that isn't open yet. Taken as
+// closed, that one would open a moment later and stay, showing its person an old
+// board. Nothing tells the two apart, so closing is tried every closingPause for
+// openingLimit, in which $connect normally finishes.
+const (
+	openingLimit = time.Second
+	closingPause = 100 * time.Millisecond
+)
+
+// closeGateway sends a connection its last message and closes it, as soon as it
+// is open. API Gateway may close it before the message is out: the app then
+// learns of the removal as it tries to reconnect. Nothing else is sent to it by
+// now, so a failure is only logged.
 func (h *Handler) closeGateway(ctx context.Context, connectionID string, data []byte) {
 	id := aws.String(connectionID)
-	_, sent := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{ConnectionId: id, Data: data})
-	_, closed := h.gateway.DeleteConnection(ctx, &apigatewaymanagementapi.DeleteConnectionInput{ConnectionId: id})
-	for _, err := range []error{sent, closed} {
-		var gone *gwtypes.GoneException
-		if err != nil && !errors.As(err, &gone) {
-			log.Printf("failed to close %s: %v", connectionID, err)
+	giveUp := time.Now().Add(openingLimit)
+	for {
+		_, sent := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{ConnectionId: id, Data: data})
+		_, closed := h.gateway.DeleteConnection(ctx, &apigatewaymanagementapi.DeleteConnectionInput{ConnectionId: id})
+		if closed != nil && time.Now().Add(closingPause).Before(giveUp) {
+			select {
+			case <-time.After(closingPause):
+				continue
+			case <-ctx.Done():
+			}
 		}
+		for _, err := range []error{sent, closed} {
+			var gone *gwtypes.GoneException
+			if err != nil && !errors.As(err, &gone) {
+				log.Printf("failed to close %s: %v", connectionID, err)
+			}
+		}
+		return
 	}
 }
 

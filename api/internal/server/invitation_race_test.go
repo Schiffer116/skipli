@@ -69,7 +69,7 @@ func TestARemovedMembersInvitationUnderWayGivesNoAccess(t *testing.T) {
 					t.Errorf("inviting before call %d gets %d and leaves %v", call, invited, f.keys())
 				}
 				// Invited while u-member still was one, as any other member is.
-				if invitee == "u-second" && f.isMember("u-second") != (invited == 204) {
+				if invitee == "u-second" && f.isMember("u-second") != (invited == 200) {
 					t.Errorf("inviting before call %d gets %d and leaves %v", call, invited, f.keys())
 				}
 			}
@@ -94,8 +94,8 @@ func TestInvitingAMemberChangesNothing(t *testing.T) {
 	for _, invitee := range []string{"u-other", "u-member", "u-owner"} {
 		f := newRemovalFixture(t)
 		before := f.table.Items()
-		if got := f.invite("u-member", invitee); got != 204 {
-			t.Errorf("inviting %s gets %d, want 204", invitee, got)
+		if got := f.invite("u-member", invitee); got != 200 {
+			t.Errorf("inviting %s gets %d, want 200", invitee, got)
 		}
 		if after := f.table.Items(); !sameItems(before, after) {
 			t.Errorf("inviting %s changed %v to %v", invitee, before, after)
@@ -115,7 +115,7 @@ func TestInvitingIsTriedAgainWhenItMeetsAnotherWrite(t *testing.T) {
 		}
 		return f.table.Respond(op, body)
 	}
-	if got := f.invite("u-member", "u-new"); got != 204 || !f.isMember("u-new") || conflicts != 0 {
+	if got := f.invite("u-member", "u-new"); got != 200 || !f.isMember("u-new") || conflicts != 0 {
 		t.Errorf("got %d and %v after %d conflicts", got, f.keys(), 2-conflicts)
 	}
 }
@@ -135,7 +135,7 @@ func TestUnitsOfInvitingAndRemoving(t *testing.T) {
 		{"removing again", func() int { return f.remove("u-owner", "u-member") }, 1.5, 0},
 	} {
 		read, write := f.table.Units()
-		if got := c.do(); got != 204 {
+		if got := c.do(); got/100 != 2 {
 			t.Errorf("%s gets %d", c.name, got)
 		}
 		readAfter, writeAfter := f.table.Units()

@@ -71,8 +71,16 @@ vi.stubGlobal("localStorage", {
   removeItem: (key: string) => stored.delete(key),
 });
 
-const { createCopy, deleteCopy, loadBoard, pendingStore, saveBoard, saveMe } =
-  await import("@/offline/copy");
+const {
+  createCopy,
+  deleteCopy,
+  loadBoard,
+  loadPending,
+  pendingStore,
+  saveBoard,
+  saveList,
+  saveMe,
+} = await import("@/offline/copy");
 const { stopPending } = await import("@/offline/pending");
 const addPending = (change: Change) =>
   pendingStore(me).queue(change, `change-${change.type}`);
@@ -82,6 +90,7 @@ const { GUEST } = await import("@/offline/guest");
 const { make, pending } = await import("@/offline/pending");
 const { boardListLoader, boardsLoader, boardViewLoader, forgetMe } =
   await import("./loaders");
+const { arriveAt } = await import("../boardAfterSignIn");
 const { fetchBoard } = await import("@/board/fetch");
 const { refreshFailure } = await import("@/utils/apiFetch");
 
@@ -121,6 +130,27 @@ describe("opening a board", () => {
     expect((await loadBoard(me.id, "b1"))?.cards).toEqual(onServer.cards);
   });
 
+  it("left by someone else, opens the boards of who signed in there", async () => {
+    answer = () => new Response(null, { status: 403 });
+    const status = () =>
+      load().then(
+        () => 200,
+        (error) => error.headers?.get("Location") ?? error.init.status,
+      );
+    arriveAt("b1", "someone-else");
+    expect(await status()).toBe("/boards");
+    // Only then: a board they ask for themselves says why it doesn't open.
+    expect(await status()).toBe(403);
+    arriveAt("b1", me.id);
+    expect(await status()).toBe(403);
+    arriveAt("b1", null);
+    expect(await status()).toBe(403);
+    // And one they were invited to opens.
+    answer = () => Response.json(onServer);
+    arriveAt("b1", "someone-else");
+    expect(await status()).toBe(200);
+  });
+
   it("with an Offline copy, shows it without asking the server", async () => {
     await createCopy(me.id);
     await saveBoard(me.id, saved);
@@ -129,6 +159,59 @@ describe("opening a board", () => {
     expect(board.name).toBe("Old name");
     expect(board.cards).toEqual(saved.cards);
     expect(boardReads()).toEqual([]);
+  });
+
+  // As an earlier version could leave it.
+  describe("with an Offline copy that lacks its cards", () => {
+    const list = {
+      boards: ["b1", "b2"].map((id) => ({
+        id,
+        name: id,
+        description: "",
+        owner: me.id,
+        favorite: true,
+        taskCount: 0,
+        doneCount: 0,
+      })),
+      teamBoards: [],
+    };
+    beforeEach(async () => {
+      await createCopy(me.id);
+      await saveMe(me);
+      setActiveUser(me.id);
+      await saveList(me.id, list);
+      await saveBoard(me.id, { ...saved, id: "b2" });
+      await saveBoard(me.id, { ...saved, cards: undefined as never });
+      await addPending({
+        type: "createTask",
+        boardId: "b1",
+        cardId: "c2",
+        taskId: "t2",
+        name: "Waiting",
+      });
+    });
+
+    it("loads it from the server, with what waits, and saves it", async () => {
+      answer = (url) =>
+        url.endsWith("/changes")
+          ? new Response(null, { status: 503 })
+          : Response.json(onServer);
+      const board = await load();
+      expect(board.cards[1].tasks).toMatchObject([{ id: "t2" }]);
+      expect((await loadBoard(me.id, "b1"))?.cards).toEqual(board.cards);
+      expect(await loadPending(me.id)).toHaveLength(1);
+    });
+
+    it("says offline that it isn't available, lists the others, and keeps what waits", async () => {
+      network.onLine = false;
+      await expect(load()).rejects.toMatchObject({ data: "board offline" });
+      const shown = await boardListLoader(loaderArguments());
+      expect(shown.boards.map(({ id }) => id)).toEqual(["b2"]);
+      expect(shown.offline?.missing).toBe(true);
+      const { favorites } = await boardsLoader(loaderArguments());
+      expect(favorites.map(({ id }) => id)).toEqual(["b2"]);
+      expect(await loadPending(me.id)).toHaveLength(1);
+    });
   });
 
   it("lays Pending changes on top of the server's board", async () => {
@@ -270,6 +353,24 @@ describe("a board list the server answers with an error", () => {
     await boardListLoader(loaderArguments());
     answer = () => refreshFailure(new Response(null, { status: 500 }));
     expect((await boardListLoader(loaderArguments())).failed).toBe("session");
+  });
+
+  it("leads to sign-in for a 401, and back to the board asked for", async () => {
+    answer = () => new Response(null, { status: 401 });
+    const boardId = "0b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69";
+    for (const [id, location] of [
+      [boardId, `/login?board=${boardId}`],
+      ["//evil.example", "/login"],
+    ]) {
+      const args = {
+        ...loaderArguments(`/boards/${id}`),
+        params: { boardId: id },
+      };
+      for (const loader of [boardsLoader, boardViewLoader]) {
+        const thrown = await loader(args).catch((error: unknown) => error);
+        expect((thrown as Response).headers.get("Location")).toBe(location);
+      }
+    }
   });
 
   it("leads to sign-in for a 401, with or without a list", async () => {
@@ -442,6 +543,16 @@ describe("a guest", () => {
   it("is told a board that isn't theirs isn't found", async () => {
     await makeGuestBoard();
     await expect(load()).rejects.toMatchObject({ init: { status: 404 } });
+
+    // One that someone invited them to, by the link in the mail.
+    const boardId = "0b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69";
+    const invited = await boardViewLoader({
+      ...loaderArguments(),
+      params: { boardId },
+    }).catch((error: unknown) => error);
+    expect((invited as Response).headers.get("Location")).toBe(
+      `/login?board=${boardId}`,
+    );
     expect(requests).toEqual([]);
   });
 

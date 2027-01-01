@@ -15,13 +15,14 @@ import (
 )
 
 // addMember makes the invitee a member, or leaves the membership they have as it
-// is, and answers 200. The write itself checks that the board exists (else 404)
-// and that the inviter is still a member (else 403): someone removed while their
-// invitation is under way could otherwise let themselves back in.
-func (h *Handler) addMember(ctx context.Context, boardID, inviterID string, invitee auth.User) (int, error) {
+// is, and answers 200 and whether it added them. The write itself checks that the
+// board exists (else 404) and that the inviter is still a member (else 403):
+// someone removed while their invitation is under way could otherwise let
+// themselves back in.
+func (h *Handler) addMember(ctx context.Context, boardID, inviterID string, invitee auth.User) (added bool, status int, err error) {
 	// Nobody can give themselves a membership: they have one, or just lost it.
 	if invitee.ID == inviterID {
-		return http.StatusOK, nil
+		return false, http.StatusOK, nil
 	}
 	exists := func(sk string) types.TransactWriteItem {
 		return types.TransactWriteItem{ConditionCheck: &types.ConditionCheck{
@@ -35,7 +36,7 @@ func (h *Handler) addMember(ctx context.Context, boardID, inviterID string, invi
 	membership["Email"] = &types.AttributeValueMemberS{Value: invitee.Email}
 	membership["Order"] = &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UnixMilli(), 10)}
 
-	err := h.writeMembership(ctx,
+	err = h.writeMembership(ctx,
 		exists("META"),
 		exists("MEMBER#"+inviterID),
 		types.TransactWriteItem{Put: &types.Put{
@@ -45,7 +46,7 @@ func (h *Handler) addMember(ctx context.Context, boardID, inviterID string, invi
 		}},
 	)
 	if !failedCondition(err) {
-		return http.StatusOK, err
+		return err == nil, http.StatusOK, err
 	}
 	// The reasons are in the order of the items. The last is that the invitee is
 	// a member already.
@@ -53,8 +54,8 @@ func (h *Handler) addMember(ctx context.Context, boardID, inviterID string, invi
 	errors.As(err, &canceled)
 	for i, status := range []int{http.StatusNotFound, http.StatusForbidden} {
 		if aws.ToString(canceled.CancellationReasons[i].Code) == "ConditionalCheckFailed" {
-			return status, nil
+			return false, status, nil
 		}
 	}
-	return http.StatusOK, nil
+	return false, http.StatusOK, nil
 }

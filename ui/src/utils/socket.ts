@@ -63,7 +63,12 @@ type Room = {
 
 const rooms = new Map<string, Room>();
 const changeHandlers = new Set<(change: BoardChange) => void>();
-const updatedHandlers = new Set<() => void>();
+// What of a board's header changed.
+export type BoardDetail = { name?: string; description?: string };
+
+const updatedHandlers = new Set<
+  (boardId: string, changed: BoardDetail) => void
+>();
 const deletedHandlers = new Set<(boardId: string, owner: string) => void>();
 const removedHandlers = new Set<(boardId: string, owner: string) => void>();
 const memberRemovedHandlers = new Set<
@@ -176,7 +181,10 @@ function open(room: Room) {
       room.early?.push(message.change);
       changeHandlers.forEach((handler) => handler(message.change));
     } else if (message.type === "board") {
-      updatedHandlers.forEach((handler) => handler());
+      missEarly(room);
+      updatedHandlers.forEach((handler) =>
+        handler(room.boardId, message.board),
+      );
     } else if (message.type === "presence") {
       room.presenceSeen++;
       setPeople(room, message.people ?? []);
@@ -186,6 +194,7 @@ function open(room: Room) {
       if (message.member === room.owner) {
         removedHandlers.forEach((handler) => handler(room.boardId, room.owner));
       } else {
+        missEarly(room);
         memberRemovedHandlers.forEach((handler) =>
           handler(room.boardId, message.member),
         );
@@ -360,6 +369,12 @@ function joinEarly(boardId: string, owner: string) {
   return done;
 }
 
+// The early changes are those to cards. Anything else that arrives before the
+// board is open would be missed: without them, it loads again once it is.
+function missEarly(room: Room) {
+  room.early = null;
+}
+
 const on =
   <A extends unknown[]>(handlers: Set<(...args: A) => void>) =>
   (handler: (...args: A) => void) => {
@@ -394,7 +409,7 @@ export const socket = {
   onChange: on(changeHandlers),
 
   // Calls back when a teammate renames the board or changes its
-  // description.
+  // description, with what changed.
   onUpdated: on(updatedHandlers),
 
   // Calls back when the board was deleted, with whose session it was open in.

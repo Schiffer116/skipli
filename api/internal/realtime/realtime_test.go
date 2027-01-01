@@ -97,6 +97,9 @@ type fakeGateway struct {
 	sent map[string][]string
 	// closed are the connections the API closed.
 	closed []string
+	// closing, when set, runs ahead of every attempt to close a connection and
+	// may make it fail.
+	closing func(connectionID string) error
 	// fail makes pushes to these connections fail; block, when set, holds
 	// every push until it is closed, after announcing it on arrived.
 	fail    map[string]bool
@@ -122,6 +125,11 @@ func (g *fakeGateway) PostToConnection(_ context.Context, in *apigatewaymanageme
 }
 
 func (g *fakeGateway) DeleteConnection(_ context.Context, in *apigatewaymanagementapi.DeleteConnectionInput, _ ...func(*apigatewaymanagementapi.Options)) (*apigatewaymanagementapi.DeleteConnectionOutput, error) {
+	if g.closing != nil {
+		if err := g.closing(*in.ConnectionId); err != nil {
+			return nil, err
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.closed = append(g.closed, *in.ConnectionId)

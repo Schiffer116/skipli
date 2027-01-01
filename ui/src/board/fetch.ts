@@ -22,11 +22,15 @@ export const isGone = (error: unknown) => {
 // Pending changes to it on top (the server doesn't have those yet), and
 // keeps the result in the Offline copy. A board that's gone, or no longer
 // theirs, leaves the Offline copy; that answer, like any other failure, is
-// thrown as loaders throw it.
+// thrown as loaders throw it. One that is no longer wanted once it arrives, as a
+// later one was asked for, is neither kept nor returned (signal).
 export async function fetchBoard(
   userId: string,
   boardId: string,
-  { answerWithin }: { answerWithin?: number } = {},
+  {
+    signal,
+    answerWithin,
+  }: { signal?: AbortSignal; answerWithin?: number } = {},
 ): Promise<FetchedBoard> {
   const res = await apiFetch(`/api/boards/${encodeURIComponent(boardId)}`, {
     owner: userId,
@@ -43,6 +47,7 @@ export async function fetchBoard(
     (board, { change }) => withChange(board, change),
     fetched,
   );
+  signal?.throwIfAborted();
   // The device may be full. The board was loaded all the same.
   await saveBoard(userId, board).catch(() => {});
   return board;

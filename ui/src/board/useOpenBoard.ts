@@ -9,8 +9,8 @@ import { openBoard } from "./board";
 import { fetchBoard, isGone, type FetchedBoard } from "./fetch";
 
 // The open board's cards and the way to change them, for as long as the
-// board stays open. Each time its socket opens, the whole board loads again
-// (once no longer held, during a drag): the cards show here, and the rest is
+// board stays open. Each time its socket opens, or a teammate renames the board,
+// the whole board loads again (once no longer held, during a drag): the cards show here, and the rest is
 // passed to onFresh, or "gone" when the board was deleted or is no longer
 // this person's.
 export default function useOpenBoard(
@@ -34,12 +34,14 @@ export default function useOpenBoard(
       userId,
       boardId,
       loaded,
-      async () => {
+      async (signal) => {
         const session = sessionSignal();
         try {
           const fresh = await fetchBoard(userId, boardId, {
+            signal,
             answerWithin: ANSWER_LIMIT,
           });
+          signal.throwIfAborted();
           onFresh(fresh);
           return fresh.cards;
         } catch (error) {

@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	cip "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 )
 
 // Call is one request the fake received, keyed by operation name such as
@@ -56,6 +57,10 @@ func Handler(respond Respond) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		target := req.Header.Get("X-Amz-Target")
 		_, op, _ := strings.Cut(target, ".")
+		// SES names its operations by path instead.
+		if req.URL.Path == "/v2/email/outbound-emails" {
+			op = "SendEmail"
+		}
 
 		var body map[string]any
 		raw, _ := io.ReadAll(req.Body)
@@ -91,6 +96,15 @@ func (s *Server) Calls(ops ...string) []Call {
 
 func (s *Server) DynamoDB() *dynamodb.Client {
 	return dynamodb.New(dynamodb.Options{
+		Region:           "us-east-1",
+		BaseEndpoint:     aws.String(s.srv.URL),
+		Credentials:      aws.AnonymousCredentials{},
+		RetryMaxAttempts: 1,
+	})
+}
+
+func (s *Server) SES() *sesv2.Client {
+	return sesv2.New(sesv2.Options{
 		Region:           "us-east-1",
 		BaseEndpoint:     aws.String(s.srv.URL),
 		Credentials:      aws.AnonymousCredentials{},

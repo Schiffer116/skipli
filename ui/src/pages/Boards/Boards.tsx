@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Outlet, useLoaderData } from "react-router";
 
 import { GUEST } from "@/offline/guest";
@@ -23,6 +23,16 @@ function Boards({
 }) {
   const [favorites, setFavorites] = useState(loaderData.favorites);
   const [me, setMe] = useState(loaderData.me);
+
+  const renameFavorite = useCallback(
+    (id: string, name: string) =>
+      setFavorites((favorites) =>
+        favorites.some((f) => f.id === id && f.name !== name)
+          ? favorites.map((f) => (f.id === id ? { ...f, name } : f))
+          : favorites,
+      ),
+    [],
+  );
 
   const toggleFavorite = async (board: Favorite) => {
     const old = favorites;
@@ -63,7 +73,14 @@ function Boards({
       {/* The page takes whatever height the header and banner leave. */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         <Outlet
-          context={{ me, favorites, toggleFavorite } satisfies FavoritesContext}
+          context={
+            {
+              me,
+              favorites,
+              toggleFavorite,
+              renameFavorite,
+            } satisfies FavoritesContext
+          }
         />
       </div>
     </div>

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -209,7 +210,7 @@ func str(v any) string {
 var supported = map[string][]string{
 	"GetItem":            {"Key", "ProjectionExpression", "ConsistentRead"},
 	"BatchGetItem":       {"RequestItems"},
-	"PutItem":            {"Item", "ConditionExpression"},
+	"PutItem":            {"Item", "ConditionExpression", "ReturnValuesOnConditionCheckFailure"},
 	"UpdateItem":         {"Key", "ConditionExpression", "UpdateExpression"},
 	"DeleteItem":         {"Key", "ConditionExpression"},
 	"Query":              {"IndexName", "KeyConditionExpression", "FilterExpression", "ProjectionExpression", "ConsistentRead", "ExclusiveStartKey"},
@@ -270,6 +271,9 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 		}
 		t.countWrite(w, after, 1)
 		if !t.holds(w) {
+			if body["ReturnValuesOnConditionCheckFailure"] == "ALL_OLD" {
+				conditionFailed["Item"] = t.get(w.target())
+			}
 			return 400, conditionFailed
 		}
 		t.store(w, after)
@@ -410,6 +414,12 @@ func (t *Table) outcome(w write) (map[string]any, error) {
 		if !strings.HasPrefix(update, "SET ") {
 			return nil, fmt.Errorf("unsupported update %q", update)
 		}
+		update, add, _ := strings.Cut(update, " ADD ")
+		if name, value, ok := strings.Cut(strings.TrimSpace(add), " "); ok {
+			name = resolve(name, names)
+			sum := number(before[name]) + number(values[value])
+			after[name] = map[string]any{"N": strconv.FormatFloat(sum, 'f', -1, 64)}
+		}
 		for _, clause := range strings.Split(strings.TrimPrefix(update, "SET "), ",") {
 			m := setClause.FindStringSubmatch(clause)
 			if m == nil {
@@ -454,6 +464,14 @@ func partitionKey(key string, cond any, names, values map[string]any) string {
 	panic(fmt.Sprintf("awsfake: no partition key in %q", s))
 }
 
+// number is the value of a number attribute, or 0 when there is none.
+func number(v any) float64 {
+	attribute, _ := v.(map[string]any)
+	s, _ := attribute["N"].(string)
+	n, _ := strconv.ParseFloat(s, 64)
+	return n
+}
+
 func resolve(name string, names map[string]any) string {
 	if strings.HasPrefix(name, "#") {
 		return names[name].(string)
@@ -464,6 +482,7 @@ func resolve(name string, names map[string]any) string {
 var (
 	exists     = regexp.MustCompile(`^attribute_(not_)?exists\s*\(\s*(\S+?)\s*\)$`)
 	equals     = regexp.MustCompile(`^(\S+)\s*=\s*(:\S+)$`)
+	less       = regexp.MustCompile(`^(\S+)\s*(<=?)\s*(:\S+)$`)
 	beginsWith = regexp.MustCompile(`^begins_with\s*\(\s*(\S+?)\s*,\s*(:\S+?)\s*\)$`)
 )
 
@@ -474,6 +493,9 @@ func eval(item map[string]any, expr any, names, values map[string]any) bool {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return true
+	}
+	if parts := split(s, " OR "); len(parts) > 1 {
+		return slices.ContainsFunc(parts, func(part string) bool { return eval(item, part, names, values) })
 	}
 	if parts := splitAnd(s); len(parts) > 1 {
 		for _, part := range parts {
@@ -493,6 +515,11 @@ func eval(item map[string]any, expr any, names, values map[string]any) bool {
 	if m := equals.FindStringSubmatch(s); m != nil {
 		v, ok := item[resolve(m[1], names)]
 		return ok && reflect.DeepEqual(v, values[m[2]])
+	}
+	if m := less.FindStringSubmatch(s); m != nil {
+		v, ok := item[resolve(m[1], names)]
+		a, b := number(v), number(values[m[3]])
+		return ok && (a < b || a == b && m[2] == "<=")
 	}
 	if m := beginsWith.FindStringSubmatch(s); m != nil {
 		return strings.HasPrefix(str(item[resolve(m[1], names)]), str(values[m[2]]))
@@ -518,7 +545,10 @@ func closes(s string) int {
 }
 
 // splitAnd splits s at the ANDs outside parentheses.
-func splitAnd(s string) []string {
+func splitAnd(s string) []string { return split(s, " AND ") }
+
+// split splits s at each separator outside parentheses.
+func split(s, separator string) []string {
 	var parts []string
 	depth, start := 0, 0
 	for i := 0; i < len(s); i++ {
@@ -528,9 +558,9 @@ func splitAnd(s string) []string {
 		case ')':
 			depth--
 		}
-		if depth == 0 && strings.HasPrefix(s[i:], " AND ") {
+		if depth == 0 && strings.HasPrefix(s[i:], separator) {
 			parts = append(parts, s[start:i])
-			start = i + len(" AND ")
+			start = i + len(separator)
 		}
 	}
 	return append(parts, s[start:])

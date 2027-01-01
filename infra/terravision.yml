@@ -35,6 +35,7 @@ disconnect:
     - aws_lambda_function.skipli
   aws_sesv2_email_identity.domain:
     - aws_cognito_user_pool.cognito
+    - aws_lambda_function.skipli
 
 connect:
   tv_aws_users.users:
@@ -52,6 +53,7 @@ connect:
     - aws_dynamodb_table.skipli
     - aws_cognito_user_pool.cognito
     - aws_apigatewayv2_api.realtime: Broadcast changes
+    - aws_sesv2_email_identity.domain: Invitation emails
   aws_cognito_user_pool.cognito:
     - aws_sesv2_email_identity.domain: Sign-in emails
 
