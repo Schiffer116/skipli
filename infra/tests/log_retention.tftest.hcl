@@ -61,6 +61,10 @@ run "existing_group" {
     error_message = "The logs of a group that exists must be deleted after 30 days."
   }
   assert {
+    condition     = aws_cloudwatch_log_group.api.skip_destroy
+    error_message = "The group and its logs must stay when it leaves the configuration."
+  }
+  assert {
     condition     = aws_cloudwatch_log_group.api.tags_all == tomap({ Owner = "before" })
     error_message = "A group that exists must be imported, not created again."
   }

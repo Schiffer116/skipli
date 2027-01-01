@@ -174,6 +174,9 @@ resource "aws_cloudwatch_log_group" "api" {
   name              = local.api_log_group_name
   retention_in_days = 30
 
+  # Undoing this, or deploying an older release, leaves the group and its logs.
+  skip_destroy = true
+
   # An existing group keeps its tags, so that only the retention changes.
   lifecycle {
     ignore_changes = [tags, tags_all]
