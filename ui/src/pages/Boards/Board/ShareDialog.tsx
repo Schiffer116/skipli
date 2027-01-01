@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { fetchBoard } from "@/board/fetch";
-import { removeMember } from "@/board/membership";
+import { isJustInvited, removeMember } from "@/board/membership";
 import { updateBoard } from "@/offline/copy";
 import { useOffline } from "@/offline/network";
 import { apiFetch } from "@/utils/apiFetch";
@@ -27,10 +27,6 @@ import { LeaveBoardButton, RemoveMemberButton } from "./MembershipButtons";
 // member can invite, and only the owner can edit or delete the board, or remove
 // someone else. Everyone but the owner can leave.
 const canInvite = () => true;
-
-// Someone just invited is listed with their address as id, until the board loads
-// again.
-const isJustInvited = ({ id, email }: Member) => id === email;
 
 export default function ShareDialog({
   boardId,

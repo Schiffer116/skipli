@@ -1,6 +1,11 @@
 import { forgetBoard } from "@/offline/copy";
 import { pending } from "@/offline/pending";
+import type { Member } from "@/pages/Boards/loaders";
 import { apiFetch } from "@/utils/apiFetch";
+
+// Someone just invited is listed with their address as id, until the board loads
+// again.
+export const isJustInvited = ({ id, email }: Member) => id === email;
 
 const requestRemoval = (userId: string, boardId: string, memberId: string) =>
   apiFetch(
