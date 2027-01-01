@@ -27,6 +27,9 @@ type Settings struct {
 	TableMaximumWrites    int    `json:"table_maximum_write_units"`
 	TableWarmReadUnits    *int   `json:"table_warm_read_units"`
 	TableWarmWriteUnits   *int   `json:"table_warm_write_units"`
+	// UnchangedShare is the assumed share of board opens by a browser that
+	// holds the board as it is. Benchmarks before January 2027 have none.
+	UnchangedShare *float64 `json:"unchanged_share"`
 }
 
 // Step is one request rate held for a while, a line of steps.jsonl or, without
@@ -40,12 +43,16 @@ type Step struct {
 	Requests    float64 `json:"requests"`
 	Unsent      float64 `json:"unsent"`
 	FailedShare float64 `json:"failed_share"`
-	P50         float64 `json:"p50"`
-	P95         float64 `json:"p95"`
-	P99         float64 `json:"p99"`
-	Started     int64   `json:"started"`
-	Ended       int64   `json:"ended"`
-	Passed      bool    `json:"passed"`
+	// NotModifiedShare is the share of board opens answered with 304. It and
+	// ReceivedBytes are missing before January 2027.
+	NotModifiedShare *float64 `json:"not_modified_share"`
+	ReceivedBytes    *float64 `json:"received_bytes"`
+	P50              float64  `json:"p50"`
+	P95              float64  `json:"p95"`
+	P99              float64  `json:"p99"`
+	Started          int64    `json:"started"`
+	Ended            int64    `json:"ended"`
+	Passed           bool     `json:"passed"`
 }
 
 // Environment is what was observed outside the load generator.

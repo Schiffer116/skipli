@@ -141,3 +141,39 @@ func TestLocalRelayTellsPresenceOnConnectAndDisconnect(t *testing.T) {
 		t.Fatalf("got %v %v, want presence after a tab closed", got, err)
 	}
 }
+
+// A server runs for weeks: it must keep nothing of a board that nobody has open
+// any more.
+func TestLocalRelayForgetsABoardWhenTheLastConnectionCloses(t *testing.T) {
+	f := setup(t)
+	srv := httptest.NewServer(f.handler.ServeLocal(GatewayLimits))
+	t.Cleanup(srv.Close)
+	rooms := func() int {
+		f.handler.mu.Lock()
+		defer f.handler.mu.Unlock()
+		return len(f.handler.rooms)
+	}
+	connections := func() int {
+		f.handler.mu.Lock()
+		defer f.handler.mu.Unlock()
+		return len(f.handler.rooms["b1"])
+	}
+
+	first, second := f.dial(t, srv.URL), f.dial(t, srv.URL)
+	second.Close(websocket.StatusNormalClosure, "")
+	for deadline := time.Now().Add(5 * time.Second); connections() != 1; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("holds %d connections, want the one still open", connections())
+		}
+	}
+	if got := rooms(); got != 1 {
+		t.Fatalf("holds %d boards, want the one still open", got)
+	}
+
+	first.Close(websocket.StatusNormalClosure, "")
+	for deadline := time.Now().Add(5 * time.Second); rooms() != 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("holds %d boards after the last connection closed, want none", rooms())
+		}
+	}
+}

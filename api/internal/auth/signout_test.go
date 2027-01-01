@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
 )
@@ -133,5 +136,32 @@ func TestRefreshKeepsALegacySession(t *testing.T) {
 	}
 	if len(cleared(rec)) != 0 {
 		t.Errorf("cleared %v, want the legacy refresh token kept", cleared(rec))
+	}
+}
+
+// Cognito accepts the call but never answers: the browser still has to be told
+// to drop its cookies, well before the Lambda is stopped after 3 seconds.
+func TestSignOutClearsCookiesWhenCognitoDoesNotAnswer(t *testing.T) {
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	// Lets the server close: it waits for the call it is answering.
+	testOver := make(chan struct{})
+	time.AfterFunc(4*time.Second, func() { close(testOver) })
+
+	started := time.Now()
+	_, rec := signOut(t, []*http.Cookie{{Name: "refresh_token", Value: "r1-secret"}}, func() (int, any) {
+		<-testOver
+		return 200, map[string]any{}
+	})
+
+	if took := time.Since(started); took > 2*time.Second {
+		t.Errorf("signing out took %v", took)
+	}
+	if rec.Code != http.StatusNoContent || !cleared(rec)["id_token /api"] || !cleared(rec)["refresh_token /api/auth"] {
+		t.Errorf("got %d with cleared %v, want 204 and cookies cleared", rec.Code, cleared(rec))
+	}
+	if !strings.Contains(logged.String(), "failed to revoke refresh token") || strings.Contains(logged.String(), "secret") {
+		t.Errorf("logged %q, want the failure without the token", logged.String())
 	}
 }

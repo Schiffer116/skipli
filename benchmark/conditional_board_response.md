@@ -1,16 +1,16 @@
 # Sending a board only when it changed
 
-Approved on 30 December 2026. The API change is built (`api/internal/board/entity_tag.go`); the Benchmark change is not.
+Approved on 30 December 2026. The API change is built (`api/internal/board/entity_tag.go`) and deployed to Development; the Benchmark sends `If-None-Match` too. The read units are those since #59, which checks membership in the board's own Query.
 
 ## Recommendation
 
 **Answer 304 when a hash of the finished response matches the one the browser holds. Do not build a stored version now.**
 
-Now that responses are compressed, a stored version costs more in DynamoDB writes than it saves in reads: the Benchmark makes 24 edits per 100 board opens, and a version pays only below about 9. The hash saves the same data, adds no database units, and needs no migration and no change to the app.
+Now that responses are compressed, a stored version costs more in DynamoDB writes than it saves in reads: the Benchmark makes 24 edits per 100 board opens, and a version pays only below about 7. The hash saves the same data, adds no database units, and needs no migration and no change to the app.
 
 ## The design
 
-**Server.** `GET /boards/{id}` runs `RequireMember` and reads the board as today. It hashes the JSON (SHA-256, about 9 µs for 14 KB on a development machine) and sends:
+**Server.** `GET /boards/{id}` reads the board as before, in one Query that also shows whether the caller is a member. For a member it hashes the JSON (SHA-256, about 9 µs for 14 KB on a development machine) and sends:
 
 - `ETag: W/"<hash>"`. It is weak because the gzip and plain bodies share it.
 - `Cache-Control: private, no-cache`: the browser may keep the body, but must ask before each use.
@@ -21,7 +21,7 @@ If `If-None-Match` names the same hash, the answer is 304 with those headers and
 
 Older app versions benefit too. skipli-cli sends no `If-None-Match`, so it always gets the whole board.
 
-**CloudFront and API Gateway.** Caching is disabled for `/api/*` and all viewer headers but Host are forwarded. AWS's documentation conflicts on `If-None-Match`, so it was tested on Development on 30 December 2026: API Gateway refuses requests with more than about 10 KB of headers (431, with its own request id). An 11 KB `If-None-Match` sent through CloudFront gets that refusal, with and without a cookie, just as an 11 KB unrelated header does, and a 6 KB one passes. So CloudFront forwards the header. The remaining step, from API Gateway to the Lambda, is checked after deployment.
+**CloudFront and API Gateway.** Caching is disabled for `/api/*` and all viewer headers but Host are forwarded. AWS's documentation conflicts on `If-None-Match`, so it was tested on Development on 30 December 2026: API Gateway refuses requests with more than about 10 KB of headers (431, with its own request id). An 11 KB `If-None-Match` sent through CloudFront gets that refusal, with and without a cookie, just as an 11 KB unrelated header does, and a 6 KB one passes. So CloudFront forwards the header. API Gateway passes it on to the Lambda: since the deployment on 31 December 2026, Development answers 304 to the hash it gave.
 
 If the header were ever lost, copying it to another name in a CloudFront function is **not proven safe**: the server would answer 304 to a request that CloudFront considers unconditional. That would first have to be tested on Development, with cookies.
 
@@ -37,24 +37,26 @@ If the header were ever lost, copying it to another name in a CloudFront functio
 
 ## Units and cost
 
-All figures are **estimates**, on demand, at the prices in `prices.json` and $0.072 per GB. An open costs 3.5 read units: access check 0.5, board 2.5, one member's name 0.5. The mix then gives 3.04 per request; 3.15 was measured. In the mix, 78% of requests open a board and 19% edit. **80% of opens find the board unchanged** (49 opens to 12 edits), if each edit falls between two opens and the browser still holds the board.
+All figures are **estimates**, on demand, at the prices in `prices.json` and $0.072 per GB. An open costs 3 read units: board 2.5, one member's name 0.5. Before #59 a separate access check added 0.5. The mix then gives 2.65 read and 0.19 write units per request (`optimization_log.md`), which no run on AWS has confirmed yet. In the mix, 78% of requests open a board and 19% edit. **80% of opens find the board unchanged** (49 opens to 12 edits), if each edit falls between two opens and the browser still holds the board.
 
-| | Today | Hash | Stored version |
+| | Without either | Hash | Stored version |
 |---|---|---|---|
-| Read units, unchanged / changed open | 3.5 / 3.5 | 3.5 / 3.5 | 1.5 / 9 |
+| Read units, unchanged / changed open | 3 / 3 | 3 / 3 | 1.5 / 9 |
 | Write units per edit | 1 | 1 | 4 |
-| Read / write units per request | 3.15 / 0.20 | 3.15 / 0.20 | 2.76 / 0.77 |
-| At 250,000 requests/s: DynamoDB, $/hour | 479 | 479 | about 760 |
+| Read / write units per request | 2.65 / 0.19 | 2.65 / 0.19 | 2.65 / 0.76 |
+| At 250,000 requests/s: DynamoDB, $/hour | 416 | 416 | about 745 |
 | Data sent, $/hour | 73 to 227 | 15 to 45 | 15 to 45 |
-| **Change from today, $/hour** | | **-59 to -181** | **+103 to +225** |
+| **Change, $/hour** | | **-59 to -181** | **+148 to +271** |
+
+The stored version must check access by itself (0.5) before its version check (1), as it does not read the board. So at 80% unchanged it saves no read units at all since #59.
 
 The data range is a 50-task board compressed to 1.5 KB (the Benchmark's repetitive text) or 4.5 KB (generated text with varied words). The capacity report's $700 per hour predates compression.
 
 **Share of unchanged opens needed to pay off:**
 
 - Hash: any.
-- Stored version, against today: about 91% with 4.5 KB boards; never with 1.5 KB boards.
-- Stored version, against the hash: never at this rate of edits; it wins below about 9 edits per 100 opens.
+- Stored version, against neither: about 96% with 4.5 KB boards; never with 1.5 KB boards.
+- Stored version, against the hash: never at this rate of edits; it wins below about 7 edits per 100 opens.
 
 ## If edits prove rare: the stored version
 
@@ -78,7 +80,7 @@ It would replace the hash behind the same `ETag`.
 
 ## Risks
 
-- `If-None-Match` could still be lost on the way to the Lambda. The result is today's behaviour, not a wrong answer.
+- `If-None-Match` could be lost on the way to the Lambda after a change of infrastructure. The board is then sent whole, which is not a wrong answer.
 - What the browser keeps can outlive a session. This is not new: Chromium already keeps `/api/boards/{id}`, `/api/boards` and `/api/me` today. Sign-out and a successful sign-in now answer `Clear-Site-Data: "cache"`, which deletes all three; the sign-in covers an account change without sign-out and a sign-out made offline. The service worker's copy of the app stays. Clearing added about 3 ms to an answer with nothing kept, 0.14 s with 1,000 answers kept and 0.45 s with 4,000 (Chromium 155). Firefox 94 to 137 and Safari before 17 ignore the header, and Chromium's support is listed as partial. Another person still gets 403 from the server.
 - Browsers may discard the body, and real use may differ from the Benchmark's 80%.
 - DynamoDB remains the largest cost. Only caching (capacity report, change 3) would reduce it.
@@ -91,8 +93,8 @@ It would replace the hash behind the same `ETag`.
 ## Pull requests
 
 1. **API:** hash, 304 and headers, the header that clears at sign-out and sign-in, and tests.
-2. **Benchmark:** `workload.js` sends `If-None-Match`; record data sent and the share of 304 answers; correct the capacity report's data cost.
-3. **Stored version**, only if real use shows fewer than about 9 edits per 100 opens: first every write advances it, then, once that is deployed everywhere, the check uses it.
+2. **Benchmark:** `workload.js` sends `If-None-Match` with every board open, for a board that is unchanged in 80% of them (`unchangedShare` in `api/internal/workload/settings.json`, which `compare_revisions.sh` uses too). The report states the share of 304 answers and the data received per request.
+3. **Stored version**, only if real use shows fewer than about 7 edits per 100 opens: first every write advances it, then, once that is deployed everywhere, the check uses it.
 
 ## Decisions of the user, 30 December 2026
 

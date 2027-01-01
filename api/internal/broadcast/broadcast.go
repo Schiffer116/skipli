@@ -49,11 +49,6 @@ type Broadcaster interface {
 	Broadcast(ctx context.Context, boardID string, message Message)
 }
 
-// Discard drops every message.
-type Discard struct{}
-
-func (Discard) Broadcast(context.Context, string, Message) {}
-
 // Roster says who has a board open right now: one Person each, however many
 // tabs they have it open in. With nobody there the list is empty, not nil.
 type Roster interface {

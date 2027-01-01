@@ -71,24 +71,7 @@ export type Change =
   // Deletes the tasks done on screen when it was made, and only those.
   | { type: "cleanUp"; boardId: string; taskIds: string[] };
 
-// A Board change: one edit to the cards or tasks of a board.
-export type BoardChange = Extract<
-  Change,
-  {
-    type:
-      | "createCard"
-      | "updateCard"
-      | "deleteCard"
-      | "moveCard"
-      | "createTask"
-      | "updateTask"
-      | "deleteTask"
-      | "moveTask"
-      | "cleanUp";
-  }
->;
-
-const boardChanges = new Set<Change["type"]>([
+const boardChangeTypes = [
   "createCard",
   "updateCard",
   "deleteCard",
@@ -98,7 +81,15 @@ const boardChanges = new Set<Change["type"]>([
   "deleteTask",
   "moveTask",
   "cleanUp",
-]);
+] as const;
+
+// A Board change: one edit to the cards or tasks of a board.
+export type BoardChange = Extract<
+  Change,
+  { type: (typeof boardChangeTypes)[number] }
+>;
+
+const boardChanges = new Set<Change["type"]>(boardChangeTypes);
 
 export const isBoardChange = (change: Change): change is BoardChange =>
   boardChanges.has(change.type);

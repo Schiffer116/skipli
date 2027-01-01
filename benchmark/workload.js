@@ -7,6 +7,7 @@
 import { fail } from "k6";
 import exec from "k6/execution";
 import http from "k6/http";
+import { Rate } from "k6/metrics";
 
 const words = (list) => (list || "").split(" ").filter(Boolean);
 const SERVER_URLS = words(__ENV.SERVER_URLS);
@@ -17,6 +18,8 @@ const RATE = Number(__ENV.RATE);
 const STEP_SECONDS = Number(__ENV.STEP_SECONDS || 60);
 const PROFILE_SECONDS = Math.min(Number(__ENV.PROFILE_SECONDS || 20), STEP_SECONDS);
 const USER_COUNT = Number(__ENV.USER_COUNT);
+// Of the board opens, those by a browser that holds the board as it is.
+const UNCHANGED_SHARE = Number(__ENV.UNCHANGED_SHARE);
 const COGNITO_URL =
   __ENV.COGNITO_URL || "https://cognito-idp.us-east-1.amazonaws.com/";
 
@@ -33,6 +36,8 @@ const LIST_SHARE = 1 / 63;
 const EDIT_SHARE = 12 / 63;
 
 const measured = "{scenario:measure}";
+// The board opens answered with 304, so without the board.
+const notModified = new Rate("board_opens_not_modified");
 const unsentLimit = Math.max(1, RATE * STEP_SECONDS * 0.01);
 
 export const options =
@@ -77,6 +82,8 @@ export const options =
           // still waiting for an answer.
           [`dropped_iterations${measured}`]: [`count<=${unsentLimit}`],
           [`http_reqs${measured}`]: ["count>0"],
+          // Never exceeded: k6 only sums up a scenario that has a limit.
+          [`data_received${measured}`]: ["count>=0"],
         },
       };
 
@@ -90,6 +97,12 @@ const cardId = (board, card) => identifier("b", board, card);
 const taskId = (board, task) => identifier("c", board, task);
 const cardOf = (task) => Math.floor(task / TASKS_PER_CARD);
 const random = (n) => Math.floor(Math.random() * n);
+
+// k6's users share nothing while they run, so none could know that another has
+// just edited a board. Therefore each user's first board is never edited once
+// seeded, and its entity tag holds for the whole step; edits go to the others.
+const unchangedBoard = (user) => user;
+const editedBoard = (user) => user + USER_COUNT * (1 + random(BOARDS_PER_USER - 1));
 
 function description() {
   return `${Math.random()} `.padEnd(DESCRIPTION_LENGTH, "description ");
@@ -143,11 +156,34 @@ function signIn(user) {
 
 export function setup() {
   const tokens = Array.from({ length: USER_COUNT }, (_, user) => signIn(user));
-  return { tokens, started: Date.now() };
+  const tags = PHASE === "seed" ? [] : entityTags(tokens);
+  return { tokens, tags, started: Date.now() };
 }
 
 // The servers share one table, so any of them can answer any request.
 const serverFor = (request) => SERVER_URLS[request % SERVER_URLS.length];
+
+function entityTags(tokens) {
+  return http.batch(tokens.map((token, user) => [
+    "GET", `${serverFor(user)}/api/boards/${boardId(unchangedBoard(user))}`, null, parameters(token, "entity tag"),
+  ])).map((response) => {
+    if (response.status !== 200 || !response.headers.Etag) {
+      fail(`a board to be held answered ${response.status}, entity tag ${response.headers.Etag}`);
+    }
+    return response.headers.Etag;
+  });
+}
+
+// Opens a board that the browser has opened before, as it is or as it was
+// before an edit. Either way the browser names the version it holds.
+function openBoard(server, user, token, tag) {
+  const unchanged = Math.random() < UNCHANGED_SHARE;
+  const board = unchanged ? unchangedBoard(user) : editedBoard(user);
+  const request = parameters(token, "open board");
+  request.headers["If-None-Match"] = unchanged ? tag : 'W/"outdated"';
+  const response = http.get(`${server}/api/boards/${boardId(board)}`, request);
+  notModified.add(response.status === 304);
+}
 
 // Sends one request per board at a time, as creates on one board conflict.
 function forEachBoard(tokens, path, body, expected) {
@@ -184,22 +220,23 @@ function seed(tokens) {
   }
 }
 
-export default function ({ tokens }) {
+export default function ({ tokens, tags }) {
   if (PHASE === "seed") return seed(tokens);
 
   const server = serverFor(exec.scenario.iterationInTest);
-  const board = random(USER_COUNT * BOARDS_PER_USER);
-  const token = tokens[board % USER_COUNT];
+  const user = random(USER_COUNT);
+  const token = tokens[user];
   const choice = Math.random();
   if (choice < PROFILE_SHARE) {
     http.get(`${server}/api/me`, parameters(token, "profile"));
   } else if (choice < PROFILE_SHARE + LIST_SHARE) {
     http.get(`${server}/api/boards`, parameters(token, "board list"));
   } else if (choice < PROFILE_SHARE + LIST_SHARE + EDIT_SHARE) {
+    const board = editedBoard(user);
     const change = updateTask(board, random(CARDS_PER_BOARD * TASKS_PER_CARD));
     http.post(`${server}/api/boards/${boardId(board)}/changes`, JSON.stringify(change), parameters(token, "edit task"));
   } else {
-    http.get(`${server}/api/boards/${boardId(board)}`, parameters(token, "open board"));
+    openBoard(server, user, token, tags[user]);
   }
 }
 
@@ -225,6 +262,8 @@ export function handleSummary(data) {
       requests: values("http_reqs").count ?? 0,
       unsent: values("dropped_iterations").count ?? 0,
       failed_share: values("http_req_failed").rate ?? 0,
+      not_modified_share: data.metrics.board_opens_not_modified?.values.rate,
+      received_bytes: values("data_received").count,
       p50: duration.med,
       p95: duration["p(95)"],
       p99: duration["p(99)"],

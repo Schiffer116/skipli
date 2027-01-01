@@ -75,7 +75,9 @@ func (t *recordedTable) RoundTrip(r *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-type noBroadcast struct{ broadcast.Discard }
+type noBroadcast struct{}
+
+func (noBroadcast) Broadcast(context.Context, string, broadcast.Message) {}
 
 func (noBroadcast) Present(context.Context, string) []broadcast.Person { return nil }
 

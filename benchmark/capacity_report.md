@@ -45,7 +45,7 @@ Straight-line estimates from the second run, at Thailand prices retrieved in Dec
 | DynamoDB, on demand | 479 | The same units |
 | Data sent to users | about 700 | About 10,000 GB per hour at $0.072 per GB |
 
-The data figure is calculated, not measured: about 14 KB for a board of 50 tasks, uncompressed.
+The data figure is calculated, not measured: about 14 KB for a board of 50 tasks, uncompressed. Responses have been compressed since, and an unchanged board is no longer sent: `conditional_board_response.md` now estimates $15 to $45 per hour for data, and $416 for DynamoDB on demand.
 
 Limits that would be reached first:
 

@@ -144,6 +144,11 @@ resource "aws_instance" "server" {
   tags = { Name = "skipli-benchmark-server-${count.index + 1}" }
 }
 
+locals {
+  # The same assumption as in benchmark/compare_revisions.sh.
+  unchanged_share = jsondecode(file("${path.module}/../../api/internal/workload/settings.json")).unchangedShare.realistic
+}
+
 resource "aws_instance" "load_generator" {
   ami                    = data.aws_ssm_parameter.amazon_linux.insecure_value
   instance_type          = var.load_generator_instance_type
@@ -162,6 +167,7 @@ resource "aws_instance" "load_generator" {
     hold_seconds        = var.hold_seconds
     profile_seconds     = var.profile_seconds
     user_count          = local.user_count
+    unchanged_share     = local.unchanged_share
     password_parameter  = aws_ssm_parameter.user_password.name
     user_pool_client_id = aws_cognito_user_pool_client.benchmark.id
   })

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -584,8 +585,7 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if err := h.deleteItems(ctx, expression.NewBuilder().
-		WithKeyCondition(expression.Key("PK").Equal(expression.Value(id)))); err != nil {
+	if err := h.deleteItems(ctx, id, board.Owner); err != nil {
 		log.Printf("failed to delete board: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -595,8 +595,15 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) deleteItems(ctx context.Context, builder expression.Builder) error {
-	expr, err := builder.Build()
+// deleteItems deletes everything a board has. It isn't atomic, but one that
+// fails partway can be repeated: the board item and its owner's membership go
+// last, together, as without either the owner could neither find the board nor
+// delete it again. The other memberships go first, so that nobody is shown, or
+// changes, a board with parts missing.
+func (h *Handler) deleteItems(ctx context.Context, boardID, ownerID string) error {
+	expr, err := expression.NewBuilder().
+		WithKeyCondition(expression.Key("PK").Equal(expression.Value(boardID))).
+		Build()
 	if err != nil {
 		return err
 	}
@@ -605,38 +612,56 @@ func (h *Handler) deleteItems(ctx context.Context, builder expression.Builder) e
 		ExpressionAttributeNames:  expr.Names(),
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
-		FilterExpression:          expr.Filter(),
+		// An item written a moment ago would otherwise be missed and stay in the
+		// table without a board.
+		ConsistentRead: aws.Bool(true),
 	})
 
-	var deletes []types.WriteRequest
+	ownerSK := "MEMBER#" + ownerID
+	var members, deletes []types.WriteRequest
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return err
 		}
-		for _, item := range page.Items {
-			deletes = append(deletes, types.WriteRequest{
-				DeleteRequest: &types.DeleteRequest{Key: map[string]types.AttributeValue{
-					"PK": item["PK"],
-					"SK": item["SK"],
-				}},
-			})
-		}
-	}
-
-	for len(deletes) > 0 {
-		batch := deletes[:min(25, len(deletes))]
-		deletes = deletes[len(batch):]
-
-		out, err := h.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
-			RequestItems: map[string][]types.WriteRequest{h.table: batch},
-		})
-		if err != nil {
+		var keys []struct{ SK string }
+		if err := attributevalue.UnmarshalListOfMaps(page.Items, &keys); err != nil {
 			return err
 		}
-		deletes = append(deletes, out.UnprocessedItems[h.table]...)
+		for _, key := range keys {
+			request := types.WriteRequest{DeleteRequest: &types.DeleteRequest{Key: access.Key(boardID, key.SK)}}
+			switch {
+			case key.SK == "META" || key.SK == ownerSK:
+			case strings.HasPrefix(key.SK, "MEMBER#"):
+				members = append(members, request)
+			default:
+				deletes = append(deletes, request)
+			}
+		}
 	}
-	return nil
+
+	for _, requests := range [][]types.WriteRequest{members, deletes} {
+		for len(requests) > 0 {
+			batch := requests[:min(25, len(requests))]
+			requests = requests[len(batch):]
+
+			out, err := h.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
+				RequestItems: map[string][]types.WriteRequest{h.table: batch},
+			})
+			if err != nil {
+				return err
+			}
+			requests = append(requests, out.UnprocessedItems[h.table]...)
+		}
+	}
+
+	_, err = h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{Delete: &types.Delete{TableName: aws.String(h.table), Key: access.Key(boardID, ownerSK)}},
+			{Delete: &types.Delete{TableName: aws.String(h.table), Key: access.Key(boardID, "META")}},
+		},
+	})
+	return err
 }
 
 // PutBoardRequest carries only the fields changed, so a rename and a

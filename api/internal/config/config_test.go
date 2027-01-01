@@ -58,3 +58,21 @@ func TestHTTPClientReusesConnectionsUnderLoad(t *testing.T) {
 		t.Errorf("opened %d connections for two bursts of %d requests, want about %d", got, burst, burst)
 	}
 }
+
+func TestHTTPClientPingsOnlyOnAServer(t *testing.T) {
+	for _, c := range []struct {
+		name, runtimeAPI string
+		pings            bool
+	}{
+		{"server", "", true},
+		{"Lambda", "127.0.0.1:9001", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("AWS_LAMBDA_RUNTIME_API", c.runtimeAPI)
+			http2 := newHTTPClient().GetTransport().HTTP2
+			if got := http2 != nil && http2.SendPingTimeout > 0; got != c.pings {
+				t.Errorf("pings: %v, want %v", got, c.pings)
+			}
+		})
+	}
+}

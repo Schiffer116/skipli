@@ -46,6 +46,7 @@ export REQUEST_RATE=${request_rate}
 export HOLD_SECONDS=${hold_seconds}
 export PROFILE_SECONDS=${profile_seconds}
 export USER_COUNT=${user_count}
+export UNCHANGED_SHARE=${unchanged_share}
 USER_PASSWORD=$(aws ssm get-parameter --name "${password_parameter}" --with-decryption \
   --query Parameter.Value --output text)
 export USER_PASSWORD
