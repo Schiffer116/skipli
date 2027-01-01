@@ -334,3 +334,46 @@ The mean of the eight stretches rests on one slow measurement of 96 ms before th
 change. p95 and p99 depend on a few very large boards, and on which of them happen
 to meet. Processor time was about 4% less at 700 requests/s, beside the 6.6% at full
 load.
+
+## Kept: collect garbage from 1,200 MiB, as an overloaded server runs out of memory
+
+Two API processes restarted in the AWS run of 2026-12-31, each as an overloading
+step began. One server had 99% of its memory in use two seconds before. **That it
+ran out of memory is very likely, not proven:** the log of its operating system was
+not kept.
+
+Locally it is proven. A c7g.medium leaves some 1,528 MiB (1,602 MB) to the API, by
+an estimate from the memory in use while idle in that run. With that as the limit
+of its control group, up to 2,400 requests at once and a new connection for each
+person in every burst of 7 seconds, Linux killed the API for lack of memory:
+
+| Build and boards | Limit of Go | Result |
+|---|---|---|
+| 565c57d as on AWS, realistic | 1,500 MiB | killed in burst 4 |
+| the same without profiling | 1,500 MiB | killed in burst 3 |
+| 1cfbad7, realistic | 1,500 MiB | killed in burst 11 |
+| 565c57d, all boards of 50 tasks, with and without profiling | 1,500 MiB | 12 bursts, peak 1,512 and 1,529 MB |
+| 1cfbad7, realistic | 1,200 MiB | 12 bursts, peak 1,295 MB |
+| 53d4623 with this change, realistic | 1,200 MiB | 12 bursts, peak 1,318 MB |
+
+The AWS run had boards of 50 tasks, which did not crash here. Buffers of a real
+network may make the difference; that is a guess. One run each.
+
+Go counts only its own memory, and may exceed the limit for a moment. Buffers of
+connections and other memory of the system come on top. 1,500 MiB is 1,573 MB, so
+30 MB were left for all of that; now it is 344 MB.
+
+The cost, against 53d4623:
+
+| | Requests/s | Processor time | p95 | Peak memory |
+|---|---|---|---|---|
+| Realistic traffic, 6 measurements each | 1,156 -> 1,159 | 766 -> 763 us | 57 -> 57 ms | 381 -> 375 MB |
+| With 10,000 more WebSockets, 12 each | 968 -> 937 (-3%, p=0.04) | 954 -> 985 us (p=0.2) | 69 -> 67 ms | 1,364 -> 1,107 MB |
+
+A comparison of 6 with the 10,000 WebSockets gave -9% requests/s and +7% processor
+time, one of 5 no difference. So with that many people on one server expect to lose
+a few percent, as their WebSockets leave less room for garbage.
+
+Fewer requests at once do not lower the memory: 128 instead of 2,400, with the limit
+of 1,500 MiB, peaked at 1,530 MB. But 491 instead of some 345 requests/s were
+answered, with a p95 of 0.2 instead of 4 seconds.
