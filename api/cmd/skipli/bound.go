@@ -29,18 +29,16 @@ func boundRequests(maximum int, next http.Handler) http.Handler {
 	})
 }
 
-// leavingWriter calls leave once the connection is taken over for a WebSocket.
+// leavingWriter calls leave when the connection is taken over for a WebSocket. That
+// is before the browser is told, which may send its next request at once.
 type leavingWriter struct {
 	http.ResponseWriter
 	leave func()
 }
 
 func (w *leavingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, buffer, err := http.NewResponseController(w.ResponseWriter).Hijack()
-	if err == nil {
-		w.leave()
-	}
-	return conn, buffer, err
+	w.leave()
+	return http.NewResponseController(w.ResponseWriter).Hijack()
 }
 
 func (w *leavingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
