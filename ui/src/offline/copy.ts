@@ -298,12 +298,21 @@ export async function saveList(userId: string, list: BoardList) {
   await tx.done;
 }
 
+// An earlier version could save a board without its cards, when the board
+// loaded while a rename or favorite of it waited. That counts as no copy, so
+// the board comes from the server again, which saves it whole.
+const isWhole = (board: SavedBoard | undefined): board is SavedBoard =>
+  Array.isArray(board?.cards);
+
 export async function loadBoard(userId: string, boardId: string) {
-  return (await opened(userId))?.get("boards", boardId);
+  const board = await (await opened(userId))?.get("boards", boardId);
+  return isWhole(board) ? board : undefined;
 }
 
 export async function loadBoards(userId: string) {
-  return (await (await opened(userId))?.getAll("boards")) ?? [];
+  return ((await (await opened(userId))?.getAll("boards")) ?? []).filter(
+    isWhole,
+  );
 }
 
 export async function saveBoard(
@@ -402,7 +411,7 @@ async function queueIn(
     await boards.delete(change.boardId);
   } else if ("boardId" in change) {
     const board = await boards.get(change.boardId);
-    if (board) await boards.put(withChange(board, change));
+    if (isWhole(board)) await boards.put(withChange(board, change));
   }
 }
 
