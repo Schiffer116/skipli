@@ -360,12 +360,15 @@ func TestOpenWebSocketsHoldNoMemoryForBodies(t *testing.T) {
 			t.Errorf("with the WebSockets open, a body of 1 MiB gets %d, %v; want 200", got, err)
 		}
 
-		// None of the body has to arrive for the refusal.
-		for _, body := range []string{"Content-Length: 1\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\n"} {
-			conn, begun := connect(), time.Now()
-			go fmt.Fprint(conn, upgrade+body)
-			if got, err := status(conn); err != nil || got != http.StatusBadRequest || time.Since(begun) != 0 {
-				t.Errorf("with %q it gets %d, %v after %v; want 400 at once", body, got, err, time.Since(begun))
+		// None of the body has to arrive for the refusal. The library takes the
+		// long s for an s.
+		for _, request := range []string{upgrade, strings.Replace(upgrade, "WebSocket", "web\u017focket", 1)} {
+			for _, body := range []string{"Content-Length: 1\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\n"} {
+				conn, begun := connect(), time.Now()
+				go fmt.Fprint(conn, request+body)
+				if got, err := status(conn); err != nil || got != http.StatusBadRequest || time.Since(begun) != 0 {
+					t.Errorf("%q gets %d, %v after %v; want 400 at once", request+body, got, err, time.Since(begun))
+				}
 			}
 		}
 	})
