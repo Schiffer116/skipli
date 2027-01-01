@@ -20,7 +20,7 @@ import (
 // removeMember ends someone's membership: the owner can remove anyone else, and
 // everyone else only themselves. It can be repeated, which also finishes one
 // that failed partway. So it doesn't ask that the caller is still a member, and
-// someone who never was may "leave" too, which changes nothing.
+// someone who never was may "leave" too, which writes nothing and tells nobody.
 func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 	boardID, memberID := req.PathValue("id"), req.PathValue("memberId")
@@ -56,7 +56,10 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 
 	// From here on it is finished even if the caller is gone.
 	ctx = context.WithoutCancel(ctx)
-	err = h.deleteMembership(ctx, boardID, owner.Value, memberID)
+	isMember, err := access.IsMember(ctx, h.db, h.table, boardID, memberID)
+	if err == nil && isMember {
+		err = h.deleteMembership(ctx, boardID, owner.Value, memberID)
+	}
 	if failedCondition(err) {
 		http.NotFound(w, req)
 		return
@@ -66,37 +69,44 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "failed to remove member", http.StatusInternalServerError)
 		return
 	}
-	if err := h.broadcaster.Disconnect(ctx, boardID, memberID); err != nil {
-		log.Printf("failed to disconnect removed member: %v", err)
+	// Without a membership too, for what a failed attempt left connected.
+	disconnectErr := h.broadcaster.Disconnect(ctx, boardID, memberID)
+	// Even if that failed: the next attempt finds no membership and tells nobody.
+	if isMember {
+		h.broadcaster.Broadcast(ctx, boardID, broadcast.Message{Type: broadcast.MemberRemoved, Member: memberID})
+	}
+	if disconnectErr != nil {
+		log.Printf("failed to disconnect removed member: %v", disconnectErr)
 		http.Error(w, "failed to disconnect the removed member, try again", http.StatusInternalServerError)
 		return
 	}
-	h.broadcaster.Broadcast(ctx, boardID, broadcast.Message{Type: broadcast.MemberRemoved, Member: memberID})
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// maxRemovalAttempts bounds how often a removal that meets another write of the
-// same items, such as the same removal, is tried.
-const maxRemovalAttempts = 5
-
 // deleteMembership deletes a membership that isn't the owner's, provided the
 // board still has that owner. One that doesn't exist counts as deleted.
 func (h *Handler) deleteMembership(ctx context.Context, boardID, ownerID, memberID string) error {
+	return h.writeMembership(ctx,
+		types.TransactWriteItem{ConditionCheck: &types.ConditionCheck{
+			TableName:                 aws.String(h.table),
+			Key:                       access.Key(boardID, "META"),
+			ConditionExpression:       aws.String("#owner = :owner"),
+			ExpressionAttributeNames:  map[string]string{"#owner": "Owner"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{":owner": &types.AttributeValueMemberS{Value: ownerID}},
+		}},
+		types.TransactWriteItem{Delete: &types.Delete{TableName: aws.String(h.table), Key: access.Key(boardID, "MEMBER#"+memberID)}},
+	)
+}
+
+// maxMembershipAttempts bounds how often a membership write that meets another
+// write of the same items, such as the same removal, is tried.
+const maxMembershipAttempts = 5
+
+func (h *Handler) writeMembership(ctx context.Context, items ...types.TransactWriteItem) error {
 	for attempt := 1; ; attempt++ {
-		_, err := h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
-			TransactItems: []types.TransactWriteItem{
-				{ConditionCheck: &types.ConditionCheck{
-					TableName:                 aws.String(h.table),
-					Key:                       access.Key(boardID, "META"),
-					ConditionExpression:       aws.String("#owner = :owner"),
-					ExpressionAttributeNames:  map[string]string{"#owner": "Owner"},
-					ExpressionAttributeValues: map[string]types.AttributeValue{":owner": &types.AttributeValueMemberS{Value: ownerID}},
-				}},
-				{Delete: &types.Delete{TableName: aws.String(h.table), Key: access.Key(boardID, "MEMBER#"+memberID)}},
-			},
-		})
-		if attempt == maxRemovalAttempts || !canceledFor(err, "TransactionConflict") {
+		_, err := h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
+		if attempt == maxMembershipAttempts || !canceledFor(err, "TransactionConflict") {
 			return err
 		}
 		time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)

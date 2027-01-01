@@ -24,6 +24,7 @@ type removalFixture struct {
 	key        *rsa.PrivateKey
 	table      *awsfake.Table
 	respond    awsfake.Respond // replaces the table's answers
+	onCall     func()          // runs ahead of every call to the table or Cognito
 	broadcasts *recordedBroadcasts
 	router     http.Handler
 }
@@ -44,6 +45,9 @@ func newRemovalFixture(t *testing.T) *removalFixture {
 	f.table.Put(item(map[string]any{"PK": "b1", "SK": "CARD#c1", "ID": "c1", "Name": "Made by u-member", "Description": "", "Order": 1000}))
 
 	fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
+		if f.onCall != nil {
+			f.onCall()
+		}
 		if op == "AdminCreateUser" {
 			email := body["Username"].(string)
 			return 200, map[string]any{"User": map[string]any{"Attributes": []any{
@@ -102,7 +106,8 @@ func TestWhoMayRemoveWhom(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newRemovalFixture(t)
 			// Twice, as repeating it must give the same answer.
-			for range 2 {
+			for attempt := range 2 {
+				_, written := f.table.Units()
 				if got := f.remove(c.user, c.member); got != c.want {
 					t.Fatalf("got %d, want %d", got, c.want)
 				}
@@ -110,9 +115,18 @@ func TestWhoMayRemoveWhom(t *testing.T) {
 				if got := f.keys(); !slices.Equal(got, want) {
 					t.Errorf("the table has %v, want %v", got, want)
 				}
-				told := []string{"b1 disconnect " + c.member, "b1 memberRemoved"}
-				if c.want != 204 {
-					told = nil
+				// Without a membership to end, nobody is told and nothing is
+				// written, but WebSockets left over are still closed.
+				ended := c.removed != "" && attempt == 0
+				var told []string
+				if c.want == 204 {
+					told = append(told, "b1 disconnect "+c.member)
+				}
+				if ended {
+					told = append(told, "b1 memberRemoved")
+				}
+				if _, now := f.table.Units(); (now > written) != ended {
+					t.Errorf("used %v write units, but ended a membership: %t", now-written, ended)
 				}
 				if got := f.broadcasts.take(); !slices.Equal(got, told) {
 					t.Errorf("told %v, want %v", got, told)
@@ -228,12 +242,15 @@ func TestRemovalThatCannotDisconnectFailsAndCanBeRepeated(t *testing.T) {
 	if got := f.remove("u-owner", "u-member"); got != 500 {
 		t.Errorf("got %d, want 500", got)
 	}
+	// The repetition finds no membership, so the board is told now.
+	if got, want := f.broadcasts.take(), []string{"b1 disconnect u-member", "b1 memberRemoved"}; !slices.Equal(got, want) {
+		t.Errorf("told %v, want %v", got, want)
+	}
 	f.broadcasts.disconnectFails = false
-	f.broadcasts.take()
 	if got := f.remove("u-owner", "u-member"); got != 204 {
 		t.Errorf("repeated, got %d, want 204", got)
 	}
-	if got := f.broadcasts.take(); len(got) != 2 {
-		t.Errorf("repeated, told %v, want the disconnection and the broadcast", got)
+	if got, want := f.broadcasts.take(), []string{"b1 disconnect u-member"}; !slices.Equal(got, want) {
+		t.Errorf("repeated, told %v, want %v", got, want)
 	}
 }

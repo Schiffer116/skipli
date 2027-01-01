@@ -175,3 +175,14 @@ func TestTableCountsFailedWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestTableRefusesATransactionThatNamesAnItemTwice(t *testing.T) {
+	task := map[string]any{"PK": s("b1"), "SK": s("TASK#1")}
+	status, _ := newTestTable().Respond("TransactWriteItems", map[string]any{"TransactItems": []any{
+		map[string]any{"ConditionCheck": map[string]any{"Key": task, "ConditionExpression": "attribute_exists(PK)"}},
+		map[string]any{"Put": map[string]any{"Item": task}},
+	}})
+	if status != 400 {
+		t.Errorf("answered %d", status)
+	}
+}

@@ -509,6 +509,12 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 	id := req.PathValue("id")
 
+	inviter, ok := auth.UserFromContext(ctx)
+	if !ok {
+		http.Error(w, "missing user in context", http.StatusInternalServerError)
+		return
+	}
+
 	var r InviteRequest
 	if err := json.NewDecoder(req.Body).Decode(&r); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -533,21 +539,14 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	_, err = h.db.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: aws.String(h.table),
-		Item: map[string]types.AttributeValue{
-			"PK":     &types.AttributeValueMemberS{Value: id},
-			"SK":     &types.AttributeValueMemberS{Value: "MEMBER#" + invitee.ID},
-			"Member": &types.AttributeValueMemberS{Value: invitee.ID},
-			"Email":  &types.AttributeValueMemberS{Value: invitee.Email},
-			"Order":  &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UnixMilli(), 10)},
-		},
-		ConditionExpression: aws.String("attribute_not_exists(PK)"),
-	})
-	var alreadyMember *types.ConditionalCheckFailedException
-	if err != nil && !errors.As(err, &alreadyMember) {
+	status, err := h.addMember(ctx, id, inviter.ID, invitee)
+	if err != nil {
 		log.Printf("failed to invite member: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if status != http.StatusOK {
+		http.Error(w, http.StatusText(status), status)
 		return
 	}
 
