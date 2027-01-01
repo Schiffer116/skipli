@@ -3,8 +3,10 @@
 //
 // Online they load from the server and keep what they load in the Offline
 // copy; offline (the browser says so), or when the server doesn't answer at
-// all, they read the Offline copy instead. A guest is always offline: they
-// only ever read their Offline copy, and never ask the server anything.
+// all, they read the Offline copy instead. If it answers the board list with
+// an error, the list in the Offline copy shows, marked as failed. A guest is
+// always offline: they only ever read their Offline copy, and never ask the
+// server anything.
 import {
   data,
   redirect,
@@ -30,6 +32,7 @@ import {
   openCopy,
   saveList,
   saveMe,
+  type SavedBoard,
 } from "@/offline/copy";
 import {
   activeUser,
@@ -90,6 +93,25 @@ async function readBoardList(userId: string, res: Response) {
   );
   await saveList(userId, list);
   return list;
+}
+
+// Asks the server for the board list. If it answers with an error, the list
+// this device last saw is better than nothing, so that is returned instead,
+// marked as failed. Without one, the error is thrown as loaders throw it. Only
+// a 401 means that nobody is signed in.
+async function fetchBoardList(
+  userId: string,
+): Promise<BoardList & { failed?: true }> {
+  const res = await apiFetch("/api/boards");
+  if (!res.ok && res.status !== 401) {
+    const list = await loadList(userId);
+    if (list) {
+      const { boards, teamBoards } = list;
+      return { boards, teamBoards, failed: true };
+    }
+  }
+  throwIfNotOk(res);
+  return readBoardList(userId, res);
 }
 
 // Loads from the server, or from the Offline copy when offline or when the
@@ -219,10 +241,7 @@ async function loadBoardsLayout() {
   const me = await getMe();
   return serverOrCopy(
     async () => {
-      const res = await apiFetch("/api/boards");
-      throwIfNotOk(res);
-
-      const list = await readBoardList(me.id, res);
+      const list = await fetchBoardList(me.id);
       boardsLoadedOffline = false;
       return { me, favorites: favoritesOf(list) };
     },
@@ -251,6 +270,9 @@ export type BoardListData = BoardList & {
     savedAt: Record<string, number>;
     missing: boolean;
   };
+  // The server answered with an error, so these are the boards as last seen
+  // on this device.
+  failed?: true;
 };
 
 async function loadBoardList(): Promise<BoardListData> {
@@ -265,12 +287,33 @@ export const boardListLoader = whileSignedIn(loadBoardList);
 
 async function serverBoardList(userId: string): Promise<BoardListData> {
   await pending().send();
-  const res = await apiFetch("/api/boards");
+  const list = await fetchBoardList(userId);
+  if (!list.failed) return list;
 
-  if (!res.ok) {
-    throw redirect("/login");
-  }
-  return readBoardList(userId, res);
+  const copies = copiesById(await loadBoards(userId));
+  const latest = (board: Board) => asSaved(board, copies.get(board.id));
+  return {
+    boards: list.boards.map(latest),
+    teamBoards: list.teamBoards.map(latest),
+    failed: true,
+  };
+}
+
+const copiesById = (saved: SavedBoard[]) =>
+  new Map(saved.map((board) => [board.id, board]));
+
+// A listed board as its own copy has it, if it was opened on this device: its
+// task counts come from the saved cards, which may be newer than the list.
+function asSaved(board: Board, copy: SavedBoard | undefined): Board {
+  if (!copy) return board;
+  const tasks = copy.cards.flatMap((card) => card.tasks);
+  return {
+    ...board,
+    name: copy.name,
+    description: copy.description,
+    taskCount: tasks.length,
+    doneCount: tasks.filter((task) => task.status === "done").length,
+  };
 }
 
 async function offlineBoardList(userId: string): Promise<BoardListData> {
@@ -278,25 +321,13 @@ async function offlineBoardList(userId: string): Promise<BoardListData> {
     loadList(userId),
     loadBoards(userId),
   ]);
-  const byId = new Map(saved.map((board) => [board.id, board]));
+  const copies = copiesById(saved);
 
-  // Only boards opened on this device are here; their task counts come from
-  // the saved cards, which may be newer than the list.
+  // Only boards opened on this device can be opened offline.
   const available = (boards: Board[]) =>
-    boards.flatMap((board) => {
-      const copy = byId.get(board.id);
-      if (!copy) return [];
-      const tasks = copy.cards.flatMap((card) => card.tasks);
-      return [
-        {
-          ...board,
-          name: copy.name,
-          description: copy.description,
-          taskCount: tasks.length,
-          doneCount: tasks.filter((task) => task.status === "done").length,
-        },
-      ];
-    });
+    boards
+      .filter((board) => copies.has(board.id))
+      .map((board) => asSaved(board, copies.get(board.id)));
 
   const boards = available(list?.boards ?? []);
   const teamBoards = available(list?.teamBoards ?? []);

@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { CircleAlert, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLoaderData, useRevalidator } from "react-router";
 
@@ -55,6 +55,7 @@ function BoardList({ loaderData }: { loaderData: BoardListData }) {
 
   return (
     <div className="flex flex-col gap-10 px-10 py-8">
+      {loaderData.failed && <LoadingFailed />}
       <div className="flex flex-col gap-4">
         <h1 className="text-2xl font-bold">Your boards</h1>
         <SortableBoards
@@ -98,6 +99,30 @@ function BoardList({ loaderData }: { loaderData: BoardListData }) {
           kept on this device.
         </p>
       )}
+    </div>
+  );
+}
+
+function LoadingFailed() {
+  const { revalidate, state } = useRevalidator();
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-2 text-sm"
+    >
+      <CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden />
+      <p className="min-w-0">
+        Your boards couldn't be loaded. This is how they were when last seen on
+        this device.
+      </p>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={state !== "idle"}
+        onClick={() => void revalidate()}
+      >
+        Try again
+      </Button>
     </div>
   );
 }

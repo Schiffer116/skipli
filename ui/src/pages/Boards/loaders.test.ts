@@ -192,11 +192,63 @@ describe("online with no answer from the server", () => {
       offline: { missing: false },
     });
   });
+});
 
-  it("still shows a server error as one", async () => {
-    reachable = true;
+describe("a board list the server answers with an error", () => {
+  const listed = {
+    boards: [
+      { id: "b1", name: "Board", owner: me.id, favorite: true, taskCount: 9 },
+      { id: "b2", name: "Never opened", owner: me.id, taskCount: 4 },
+    ],
+    teamBoards: [],
+  };
+
+  it.each([403, 429, 500, 503])(
+    "%i is that error, not sign-in, with no list on this device",
+    async (status) => {
+      answer = () => new Response(null, { status });
+      for (const loader of [boardsLoader, boardListLoader]) {
+        await expect(loader()).rejects.toMatchObject({ init: { status } });
+      }
+    },
+  );
+
+  it("shows the list last seen on this device, as failed", async () => {
+    answer = () => Response.json(listed);
+    await boardListLoader();
+    await saveBoard(me.id, saved);
+
     answer = () => new Response(null, { status: 500 });
-    await expect(boardListLoader()).rejects.toBeDefined();
+    expect((await boardsLoader()).favorites).toMatchObject([{ id: "b1" }]);
+    const list = await boardListLoader();
+    // The opened board as its own copy has it, and the other one too: online,
+    // it can still be opened.
+    expect(list).toMatchObject({
+      failed: true,
+      boards: [
+        { id: "b1", name: "Old name", taskCount: 0 },
+        { id: "b2", name: "Never opened", taskCount: 4 },
+      ],
+    });
+    expect(list.offline).toBeUndefined();
+
+    answer = () => Response.json(listed);
+    expect((await boardListLoader()).failed).toBeUndefined();
+  });
+
+  it("leads to sign-in for a 401, with or without a list", async () => {
+    const signIn = async () => {
+      for (const loader of [boardsLoader, boardListLoader]) {
+        const thrown = await loader().catch((error: unknown) => error);
+        expect((thrown as Response).headers.get("Location")).toBe("/login");
+      }
+    };
+    answer = () => new Response(null, { status: 401 });
+    await signIn();
+    answer = () => Response.json(listed);
+    await boardListLoader();
+    answer = () => new Response(null, { status: 401 });
+    await signIn();
   });
 });
 
