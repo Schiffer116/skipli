@@ -22,6 +22,9 @@ func (e *apiError) Error() string { return e.Message }
 
 var errSignedOut = errors.New("signed out: run `skipli-cli login <email>` again")
 
+// accessCookie is what opening the private link sets (infra/private_access.tf).
+const accessCookie = "__Host-private-access"
+
 // client calls the HTTP API with the stored Session's cookies. A 401 gets
 // one refresh and one retry; nothing else is retried.
 type client struct {
@@ -29,6 +32,8 @@ type client struct {
 	http *http.Client
 	path string // the session file
 	sess session
+	// accessKey lets this device into a private Environment.
+	accessKey string
 }
 
 func (c *client) send(ctx context.Context, method, path string, body any, headers http.Header, cookies ...*http.Cookie) (*http.Response, []byte, error) {
@@ -52,6 +57,9 @@ func (c *client) send(ctx context.Context, method, path string, body any, header
 	}
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
+	}
+	if c.accessKey != "" {
+		req.AddCookie(&http.Cookie{Name: accessCookie, Value: c.accessKey})
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

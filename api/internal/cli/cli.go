@@ -164,6 +164,10 @@ func run(ctx context.Context, o Options) error {
 		return err
 	}
 	e.client = &client{base: base, http: o.HTTPClient, path: path, sess: sess}
+	// Only Development is private. The key goes nowhere else.
+	if envKey == "dev" {
+		e.client.accessKey = o.Getenv("SKIPLI_ACCESS_KEY")
+	}
 	return cmd.run(ctx, e, &args{pos: pos, fs: fs})
 }
 

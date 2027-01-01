@@ -4,6 +4,7 @@ title: Skipli on AWS
 # Plumbing that clutters the picture without changing the request flow
 remove:
   - archive_file.*
+  - random_password.*
   - aws_iam_*
   - aws_cloudwatch_log_group.*
   - aws_lambda_permission.*
@@ -40,7 +41,7 @@ connect:
     - aws_route53_zone.dns: DNS
     - aws_cloudfront_distribution.skipli: HTTPS
   aws_cloudfront_distribution.skipli:
-    - aws_s3_bucket.skipli: "/* UI"
+    - aws_s3_bucket.state: "/* UI"
     - aws_apigatewayv2_api.skipli: "/api/*"
     - aws_apigatewayv2_api.realtime: "/api/ws"
   aws_apigatewayv2_api.skipli:
@@ -59,7 +60,7 @@ update:
     label: Route 53
   aws_cloudfront_distribution.skipli:
     label: CloudFront
-  aws_s3_bucket.skipli:
+  aws_s3_bucket.state:
     label: S3 (UI)
   aws_apigatewayv2_api.skipli:
     label: HTTP API

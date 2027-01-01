@@ -173,14 +173,14 @@ resource "aws_lambda_function" "skipli" {
   memory_size = 512
 
   environment {
-    variables = {
+    variables = merge({
       USER_POOL_ID        = aws_cognito_user_pool.skipli.id
       USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.skipli.id
       TABLE_NAME          = aws_dynamodb_table.skipli.name
       BOARD_DECODER       = var.board_decoder
       # Where the HTTP handlers push what they save to a board's WebSockets.
       REALTIME_ENDPOINT = replace(aws_apigatewayv2_stage.realtime.invoke_url, "wss://", "https://")
-    }
+    }, var.public_access ? {} : { ORIGIN_SECRET = random_password.origin_secret[0].result })
   }
 }
 
