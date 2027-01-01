@@ -377,3 +377,43 @@ a few percent, as their WebSockets leave less room for garbage.
 Fewer requests at once do not lower the memory: 128 instead of 2,400, with the limit
 of 1,500 MiB, peaked at 1,530 MB. But 491 instead of some 345 requests/s were
 answered, with a p95 of 0.2 instead of 4 seconds.
+
+## Kept: at most 128 requests at once on a server
+
+An overloaded server took on everything, so everyone waited for seconds and it
+answered fewer requests than it can. Above 128 in progress it now answers 503 with
+`Retry-After: 1` at once. An open WebSocket counts only until it is connected, and
+`GET /api/health` never.
+
+12 seconds at each rate, from up to 2,400 people at once, each waiting for their
+answer; one run each. An open whose WebSocket or `/presence` was refused still counts
+as answered, and is less work than a whole one, so at 2,000 and above the bound gains
+less than the table shows:
+
+| Offered | Bound | Answered per second | p95 | Refused requests | Opens without live updates |
+|---|---|---|---|---|---|
+| 800/s | none | 793 | 79 ms | 0 | 0 |
+| | 128 | 795 | 68 ms | 0 | 0 |
+| 1,000/s | none | 983 | 400 ms | 0 | 0 |
+| | 128, two runs | 954, 962 | 148, 123 ms | 4%, 2% | 792, 422 |
+| | 256 | 977 | 183 ms | 0.5% | 74 |
+| | 512 | 953 | 416 ms | 1% | 119 |
+| 2,000/s | none | 816 | 1,995 ms | none, 13,042 not sent | 0 |
+| | 128 | 1,216 | 178 ms | 9,233 | 8,425 |
+| | 256 | 1,216 | 340 ms | 9,097 | 9,118 |
+| | 512 | 1,191 | 727 ms | 8,975 | 9,143 |
+| 4,000/s | none | 748 | 2,414 ms | none, 37,613 not sent | 0 |
+| | 128 | 1,303 | 186 ms | 32,163 | 11,873 |
+| | 256 | 1,237 | 396 ms | 32,806 | 11,441 |
+| | 512 | 1,221 | 799 ms | 32,732 | 11,495 |
+| 8,000/s | 128 | 1,190 | 209 ms | 81,519 | 11,182 |
+
+A 503 costs 25 us of processor time, about 3% of an answer: 1,000 refusals a second
+take 2.5% of the core.
+
+**The price:** close to what the server can do at most, 1,000/s here, a short crowd is
+refused that used to wait and still be answered within 500 ms. With under 1% of
+errors allowed, the Capacity that a Benchmark finds may be a little lower. 256 refuses
+fewer, but the real server is slower than this laptop, so 256 at once would take it
+beyond 500 ms. At normal traffic nothing changes: 1,151 -> 1,163 requests/s, 761 ->
+771 us, p95 55 -> 54 ms, 6 measurements each, none of it beyond the noise.
