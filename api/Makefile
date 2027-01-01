@@ -23,7 +23,7 @@ install-cli:
 # The second run keeps the other way to read a board working (BOARD_DECODER).
 test:
 	go test ./...
-	BOARD_DECODER=sdk go test ./internal/board ./internal/server
+	BOARD_DECODER=sdk go test -count=1 ./internal/board ./internal/server
 
 fmt:
 	go fmt ./...
