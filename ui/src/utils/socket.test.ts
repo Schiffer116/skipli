@@ -168,6 +168,34 @@ describe("a board's socket", () => {
     expect(deleted).toHaveBeenCalledWith("b1", "alice");
   });
 
+  it("tells this person's removal from someone else's", () => {
+    const removed = vi.fn();
+    const memberRemoved = vi.fn();
+    socket.onRemoved(removed);
+    socket.onMemberRemoved(memberRemoved);
+    join("b1");
+    last().accept();
+
+    last().reply({ type: "memberRemoved", member: "bob" });
+    expect(memberRemoved.mock.calls).toEqual([["b1", "bob"]]);
+    expect(removed).not.toHaveBeenCalled();
+    last().reply({ type: "memberRemoved", member: "alice" });
+    expect(memberRemoved).toHaveBeenCalledOnce();
+    expect(removed.mock.calls).toEqual([["b1", "alice"]]);
+  });
+
+  it("says that this person was removed when it finds out on reconnecting", async () => {
+    const removed = vi.fn();
+    socket.onRemoved(removed);
+    join("b1");
+    last().accept();
+    boardStatus = 403;
+    last().close();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(removed.mock.calls).toEqual([["b1", "alice"]]);
+    expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
   it("pings every few minutes so API Gateway doesn't close it as idle", async () => {
     join("b1");
     last().accept();
@@ -637,7 +665,13 @@ describe("the heartbeat", () => {
   it.each([
     ["the server closed the connection", (ws: FakeWebSocket) => ws.close()],
     ["the connection fell silent", () => show("visible")],
-  ])("opens no other for someone removed when %s", async (_, end) => {
+  ])("opens no other for someone removed when %s, and says so", async (_, end) => {
+    const removed = vi.fn(() => {
+      // By then nothing of the board is left open.
+      expect(ws.readyState).toBe(3);
+      expect(socket.presentAt("b1")).toEqual([]);
+    });
+    socket.onRemoved(removed);
     const ws = await openQuietly();
     boardStatus = 403;
     end(ws);
@@ -648,6 +682,7 @@ describe("the heartbeat", () => {
     expect(FakeWebSocket.all).toHaveLength(1);
     expect(ws.readyState).toBe(3);
     expect(socket.presentAt("b1")).toEqual([]);
+    expect(removed.mock.calls).toEqual([["b1", "alice"]]);
   });
 
   it("never replaces a socket whose server answers no ping, as older ones", async () => {

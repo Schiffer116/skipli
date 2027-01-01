@@ -58,7 +58,7 @@ function describe(error: unknown): ErrorCopy {
           status: 403,
           title: "You don't have access",
           message:
-            "You aren't a member of this board. Ask its owner to invite you.",
+            "You aren't a member of this board, or no longer are. Its owner can invite you.",
           Icon: ShieldAlert,
           retryable: false,
         };

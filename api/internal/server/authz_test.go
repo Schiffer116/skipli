@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -118,12 +119,24 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type recordedBroadcasts struct {
 	mu   sync.Mutex
 	sent []string
+	// disconnectFails makes Disconnect fail.
+	disconnectFails bool
 }
 
 func (r *recordedBroadcasts) Broadcast(_ context.Context, boardID string, m broadcast.Message) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sent = append(r.sent, boardID+" "+m.Type)
+}
+
+func (r *recordedBroadcasts) Disconnect(_ context.Context, boardID, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, boardID+" disconnect "+userID)
+	if r.disconnectFails {
+		return errors.New("unreachable")
+	}
+	return nil
 }
 
 func (r *recordedBroadcasts) Present(context.Context, string) []broadcast.Person {
@@ -221,6 +234,7 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 		{"PUT", "/api/boards/{board}/favorite", `{"favorite":true}`, 204, 403},
 		{"POST", "/api/boards/{board}/invite", `{"email":"invitee@example.com"}`, 204, 403},
 		{"DELETE", "/api/boards/{board}", "", 204, 403},
+		{"DELETE", "/api/boards/{board}/members/u-other", "", 204, 403},
 	}
 
 	// Every kind of Board change is taken from members only.

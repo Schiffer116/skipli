@@ -95,6 +95,8 @@ func fakeTable(t *testing.T) *awsfake.Server {
 type fakeGateway struct {
 	mu   sync.Mutex
 	sent map[string][]string
+	// closed are the connections the API closed.
+	closed []string
 	// fail makes pushes to these connections fail; block, when set, holds
 	// every push until it is closed, after announcing it on arrived.
 	fail    map[string]bool
@@ -117,6 +119,13 @@ func (g *fakeGateway) PostToConnection(_ context.Context, in *apigatewaymanageme
 	defer g.mu.Unlock()
 	g.sent[*in.ConnectionId] = append(g.sent[*in.ConnectionId], string(in.Data))
 	return &apigatewaymanagementapi.PostToConnectionOutput{}, nil
+}
+
+func (g *fakeGateway) DeleteConnection(_ context.Context, in *apigatewaymanagementapi.DeleteConnectionInput, _ ...func(*apigatewaymanagementapi.Options)) (*apigatewaymanagementapi.DeleteConnectionOutput, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = append(g.closed, *in.ConnectionId)
+	return &apigatewaymanagementapi.DeleteConnectionOutput{}, nil
 }
 
 type fixture struct {

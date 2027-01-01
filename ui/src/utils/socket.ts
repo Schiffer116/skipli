@@ -50,6 +50,10 @@ const rooms = new Map<string, Room>();
 const changeHandlers = new Set<(change: BoardChange) => void>();
 const updatedHandlers = new Set<() => void>();
 const deletedHandlers = new Set<(boardId: string, owner: string) => void>();
+const removedHandlers = new Set<(boardId: string, owner: string) => void>();
+const memberRemovedHandlers = new Set<
+  (boardId: string, memberId: string) => void
+>();
 const openHandlers = new Set<(boardId: string) => void>();
 const presenceHandlers = new Set<(boardId: string, people: Person[]) => void>();
 
@@ -131,6 +135,14 @@ function open(room: Room) {
       setPeople(room, message.people ?? []);
     } else if (message.type === "deleted") {
       deletedHandlers.forEach((handler) => handler(room.boardId, room.owner));
+    } else if (message.type === "memberRemoved") {
+      if (message.member === room.owner) {
+        removedHandlers.forEach((handler) => handler(room.boardId, room.owner));
+      } else {
+        memberRemovedHandlers.forEach((handler) =>
+          handler(room.boardId, message.member),
+        );
+      }
     }
   };
 
@@ -213,6 +225,8 @@ async function reconnect(room: Room) {
     room.retry.settled();
     release(room);
     setPeople(room, []);
+    // Removed while this socket was down.
+    removedHandlers.forEach((handler) => handler(room.boardId, room.owner));
   } else {
     room.retry.later();
   }
@@ -311,6 +325,13 @@ export const socket = {
 
   // Calls back when the board was deleted, with whose session it was open in.
   onDeleted: on(deletedHandlers),
+
+  // Calls back when the person whose session a board is open in is no longer a
+  // member of it, with who that is.
+  onRemoved: on(removedHandlers),
+
+  // Calls back when someone else is no longer a member of the board.
+  onMemberRemoved: on(memberRemovedHandlers),
 
   // Calls back whenever a board's socket opens, the first time or after a
   // drop. Whatever was saved while it wasn't open was never sent, so this

@@ -79,6 +79,8 @@ type noBroadcast struct{}
 
 func (noBroadcast) Broadcast(context.Context, string, broadcast.Message) {}
 
+func (noBroadcast) Disconnect(context.Context, string, string) error { return nil }
+
 func (noBroadcast) Present(context.Context, string) []broadcast.Person { return nil }
 
 // processorTime is unlike elapsed time in that other programs on the same core
