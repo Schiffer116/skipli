@@ -37,7 +37,8 @@ type slot[V any] struct {
 const slotBytes = 250
 
 // NewMap makes a Map for up to limit bytes, as counted by size. What a value may
-// still add to itself after Replace has to be in its size from the start.
+// still add to itself after Replace has to be in its size from the start. Once it
+// turns out to be less, the size may say so: each Get counts it again.
 func NewMap[V any](limit int64, size func(V) int64) *Map[V] {
 	return &Map[V]{limit: limit, size: size, byKey: map[string]*list.Element{}, recency: list.New()}
 }
@@ -54,6 +55,7 @@ func (m *Map[V]) Get(_ context.Context, key string) (Held[V], error) {
 		return Held[V]{Withheld: s.withheld()}, nil
 	}
 	m.recency.MoveToFront(element)
+	m.weigh(s, m.size(s.value))
 	return Held[V]{Value: s.value, Version: s.version, Present: true}, nil
 }
 
@@ -74,8 +76,7 @@ func (m *Map[V]) Replace(_ context.Context, key string, from Version, value V) (
 		return false, nil
 	}
 	s.value, s.present = value, true
-	s.bytes += bytes
-	m.bytes += bytes
+	m.weigh(s, bytes)
 	m.recency.MoveToFront(element)
 	m.evict()
 	return true, nil
@@ -117,9 +118,14 @@ func (m *Map[V]) clear(s *slot[V]) {
 	var none V
 	m.latest++
 	s.value, s.present, s.version = none, false, m.latest
-	bare := slotBytes + int64(len(s.key))
-	m.bytes -= s.bytes - bare
-	s.bytes = bare
+	m.weigh(s, 0)
+}
+
+// weigh counts a slot with a value of so many bytes.
+func (m *Map[V]) weigh(s *slot[V], value int64) {
+	bytes := slotBytes + int64(len(s.key)) + value
+	m.bytes += bytes - s.bytes
+	s.bytes = bytes
 }
 
 // evict lets go of keys until the limit is kept. The one in front is in use, and

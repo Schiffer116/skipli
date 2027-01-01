@@ -42,6 +42,14 @@ type Card struct {
 // work, for the same result.
 type piece struct{ made atomic.Pointer[[]byte] }
 
+// size is how long the piece is, or may become.
+func (p *piece) size(text []byte) int {
+	if made := p.made.Load(); made != nil {
+		return len(*made)
+	}
+	return len(text)
+}
+
 func (p *piece) of(text []byte) []byte {
 	if made := p.made.Load(); made != nil {
 		return *made
@@ -105,8 +113,8 @@ func (c *Card) decode() board.Card {
 }
 
 // Size is about how many bytes of memory a copy takes at most, with all that it may
-// remember later. A compressed text is hardly ever longer than the text, and mostly
-// a quarter of it.
+// remember later. So a card that isn't compressed yet counts as if that saved
+// nothing.
 func (c *Copy) Size() int64 {
 	const perBoard, perMember, perCard = 700, 200, 160
 	const longestName = 200 // 50 characters of up to 4 bytes
@@ -116,7 +124,7 @@ func (c *Copy) Size() int64 {
 		size += perMember + longestName + len(m.Email)
 	}
 	for _, card := range c.Cards {
-		size += perCard + 2*len(card.Text)
+		size += perCard + len(card.Text) + card.compressed.size(card.Text)
 	}
 	return int64(size)
 }

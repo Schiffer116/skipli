@@ -1,42 +1,29 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log"
 	"math/rand/v2"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-// syncedBuffer is a log that many write to.
-type syncedBuffer struct {
-	mu   sync.Mutex
-	text bytes.Buffer
+// warnings are the lines since the last time that say that something is wrong.
+func (l *logLines) warnings(t *testing.T) string {
+	t.Helper()
+	var all strings.Builder
+	for _, line := range l.take(t, "") {
+		if line["level"] != "INFO" {
+			fmt.Fprintln(&all, line)
+		}
+	}
+	return all.String()
 }
 
-func (b *syncedBuffer) Write(line []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.text.Write(line)
-}
-
-// take gives back what was logged since the last time.
-func (b *syncedBuffer) take() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	defer b.text.Reset()
-	return b.text.String()
-}
-
-func newCheckFixture(t *testing.T) (*memoryFixture, *syncedBuffer) {
-	logged := &syncedBuffer{}
-	log.SetOutput(logged)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+func newCheckFixture(t *testing.T) (*memoryFixture, *logLines) {
+	logged := collectLog(t)
 	f := newFixture(t, boardCopies{newCopies("map"), true})
 	f.seed("b1")
 	return f, logged
@@ -55,7 +42,7 @@ func TestCheckingFindsNoDifferenceOfItsOwn(t *testing.T) {
 		}
 		f.compare("b1", a.name)
 		f.compare("b1", a.name)
-		if text := logged.take(); text != "" {
+		if text := logged.warnings(t); text != "" {
 			t.Fatalf("after %s logged %s", a.name, text)
 		}
 	}
@@ -77,7 +64,7 @@ func TestCheckingFindsNoDifferenceWhileManyEdit(t *testing.T) {
 		})
 	}
 	all.Wait()
-	if text := logged.take(); text != "" {
+	if text := logged.warnings(t); text != "" {
 		t.Errorf("logged %s", text)
 	}
 }
@@ -98,7 +85,7 @@ func TestCheckingAnswersFromTheTableAndLogsWhatOthersWrote(t *testing.T) {
 			}
 			f.compare("b1", "a write of someone else")
 			f.compare("b1", "a write of someone else")
-			text := logged.take()
+			text := logged.warnings(t)
 			if got := strings.Count(text, differs); got != want {
 				t.Errorf("logged %d differences, want %d: %s", got, want, text)
 			}
@@ -156,7 +143,21 @@ func TestCheckingWaitsForAnEditThatIsBeingSaved(t *testing.T) {
 	})
 	f.do(change("u-member", "b1", `"type":"updateCard","cardId":"c1","name":"Edited"`))
 	<-opened
-	if text := logged.take(); text != "" {
+	if text := logged.warnings(t); text != "" {
 		t.Errorf("logged %s", text)
+	}
+}
+
+func TestADifferenceIsLoggedWithTheIdsOfItsRequest(t *testing.T) {
+	const id = "3b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69"
+	f, logged := newCheckFixture(t)
+	f.seed(id)
+	f.do(open("u-member", id))
+	f.request(context.Background(), f.plain, change("u-member", id, `"type":"updateCard","cardId":"c1","name":"Edited"`))
+	logged.take(t, "")
+	f.do(open("u-other", id))
+	lines := logged.take(t, "the memory of a board differs from the table")
+	if len(lines) != 1 || lines[0]["board_id"] != id || lines[0]["user_id"] != "u-other" || lines[0]["request_id"] == nil || lines[0]["difference"] != "card c1" {
+		t.Errorf("logged %v", lines)
 	}
 }

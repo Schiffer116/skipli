@@ -3,7 +3,6 @@ package board
 import (
 	"cmp"
 	"context"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // Whole is everything the app shows for an open board, in one read: the
@@ -60,7 +60,18 @@ func NewReader(db *dynamodb.Client, table string, decoder Decoder) *Reader {
 // userID is a member. Like access.Check, it answers 200 with the board for a
 // member, 403 for anyone else, and 404 when the board doesn't exist. A
 // consistent read sees every write already accepted, for twice the read units.
-func (r *Reader) Read(ctx context.Context, boardID, userID string, consistent bool) (whole Whole, status int, err error) {
+func (r *Reader) Read(ctx context.Context, boardID, userID string, consistent bool) (Whole, int, error) {
+	return r.read(ctx, boardID, func(sk string) bool { return sk == "MEMBER#"+userID }, consistent)
+}
+
+// ReadForAll is Read for whoever asks: who may see the board is then for the
+// caller to decide, by its members.
+func (r *Reader) ReadForAll(ctx context.Context, boardID string, consistent bool) (Whole, int, error) {
+	return r.read(ctx, boardID, func(string) bool { return true }, consistent)
+}
+
+// read gives back the board if one of its members' sort keys is admitted.
+func (r *Reader) read(ctx context.Context, boardID string, admits func(sk string) bool, consistent bool) (whole Whole, status int, err error) {
 	expr, err := expression.NewBuilder().
 		WithKeyCondition(expression.Key("PK").Equal(expression.Value(boardID))).
 		Build()
@@ -91,7 +102,7 @@ func (r *Reader) Read(ctx context.Context, boardID, userID string, consistent bo
 				whole.ID, whole.Owner, whole.Name, whole.Description = item.ID, item.Owner, item.Name, item.Description
 			case strings.HasPrefix(sk, "MEMBER#"):
 				whole.Members = append(whole.Members, Member{ID: item.Member, Email: item.Email})
-				member = member || sk == "MEMBER#"+userID
+				member = member || admits(sk)
 			case strings.HasPrefix(sk, "CARD#"):
 				cards = append(cards, Card{ID: item.ID, Name: item.Name, Description: item.Description, Tasks: []Task{}, Order: item.Order})
 			case strings.HasPrefix(sk, "TASK#"):
@@ -170,7 +181,7 @@ func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
 	answer, status, err := h.boards.Open(req.Context(), req.PathValue("id"), user.ID, h.names)
 	if err != nil {
 		// The caller may not be a member, so the detail is only logged.
-		log.Printf("failed to read board: %v", err)
+		requestlog.Error(req.Context(), "failed to read board", err)
 		http.Error(w, "failed to read board", http.StatusInternalServerError)
 		return
 	}

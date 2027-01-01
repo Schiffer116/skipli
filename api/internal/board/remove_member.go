@@ -3,7 +3,6 @@ package board
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"slices"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // removeMember ends someone's membership: the owner can remove anyone else, and
@@ -36,7 +36,7 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 		Key:       access.Key(boardID, "META"),
 	})
 	if err != nil {
-		log.Printf("failed to get board: %v", err)
+		requestlog.Error(ctx, "failed to get board", err)
 		http.Error(w, "failed to get board", http.StatusInternalServerError)
 		return
 	}
@@ -78,7 +78,7 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("failed to remove member: %v", err)
+		requestlog.Error(ctx, "failed to remove member", err)
 		http.Error(w, "failed to remove member", failureStatus(err))
 		return
 	}
@@ -89,7 +89,7 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 		h.broadcaster.Broadcast(ctx, boardID, broadcast.Message{Type: broadcast.MemberRemoved, Member: memberID})
 	}
 	if disconnectErr != nil {
-		log.Printf("failed to disconnect removed member: %v", disconnectErr)
+		requestlog.Error(ctx, "failed to disconnect removed member", disconnectErr)
 		http.Error(w, "failed to disconnect the removed member, try again", http.StatusInternalServerError)
 		return
 	}

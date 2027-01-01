@@ -5,8 +5,6 @@ package invitation
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,11 +16,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	sestypes "github.com/aws/aws-sdk-go-v2/service/sesv2/types"
-	"github.com/aws/smithy-go"
 
 	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/profile"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const (
@@ -115,18 +113,27 @@ func (m *Mailer) Send(ctx context.Context, inviter auth.User, boardID, to string
 	defer cancel()
 
 	if err := m.send(ctx, inviter, boardID, to); err != nil {
-		log.Printf("invitation mail not sent: %s", reason(err))
+		logUnsent(ctx, err)
 		return false
 	}
 	return true
 }
 
-var (
-	errNoBoard  = errors.New("the board is gone")
-	errCooldown = errors.New("the address was mailed recently")
-	errDaily    = errors.New("the inviter reached the daily limit")
-	errAppDaily = errors.New("the app reached the daily limit")
+const (
+	errNoBoard  requestlog.Reason = "the board is gone"
+	errCooldown requestlog.Reason = "the address was mailed recently"
+	errDaily    requestlog.Reason = "the inviter reached the daily limit"
+	errAppDaily requestlog.Reason = "the app reached the daily limit"
 )
+
+// logUnsent is a warning unless the mail was held back for one person alone.
+func logUnsent(ctx context.Context, err error) {
+	write := requestlog.Warn
+	if errors.Is(err, errNoBoard) || errors.Is(err, errCooldown) || errors.Is(err, errDaily) {
+		write = requestlog.Info
+	}
+	write(ctx, "invitation mail not sent", err)
+}
 
 func (m *Mailer) send(ctx context.Context, inviter auth.User, boardID, to string) error {
 	inviterName, boardName, err := m.names(ctx, inviter, boardID)
@@ -146,7 +153,7 @@ func (m *Mailer) send(ctx context.Context, inviter auth.User, boardID, to string
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelLimit)
 		defer cancel()
 		if cancelErr := m.cooldown.Cancel(ctx, to); cancelErr != nil {
-			log.Printf("failed to cancel invitation cooldown: %s", reason(cancelErr))
+			requestlog.Warn(ctx, "failed to cancel invitation cooldown", cancelErr)
 		}
 		return err
 	}
@@ -214,7 +221,7 @@ func (m *Mailer) countToday(ctx context.Context, inviterEmail string) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelLimit)
 		defer cancel()
 		if undoErr := m.add(ctx, inviter, now, -1, DailyLimit+1); undoErr != nil {
-			log.Printf("failed to give back an invitation mail: %s", reason(undoErr))
+			requestlog.Warn(ctx, "failed to give back an invitation mail", undoErr)
 		}
 	}
 	return err
@@ -245,21 +252,4 @@ func (m *Mailer) add(ctx context.Context, key map[string]types.AttributeValue, n
 		},
 	})
 	return err
-}
-
-// reason is an error for the log without what AWS says about it, which can name
-// an address.
-func reason(err error) string {
-	var api smithy.APIError
-	switch {
-	case errors.Is(err, errNoBoard), errors.Is(err, errCooldown), errors.Is(err, errDaily), errors.Is(err, errAppDaily):
-		return err.Error()
-	case errors.As(err, &api):
-		return api.ErrorCode()
-	case errors.Is(err, context.DeadlineExceeded):
-		return "out of time"
-	case errors.Is(err, context.Canceled):
-		return "the request was cancelled"
-	}
-	return fmt.Sprintf("%T", err)
 }

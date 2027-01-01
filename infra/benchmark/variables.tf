@@ -78,6 +78,17 @@ variable "profile_seconds" {
   }
 }
 
+variable "request_log_share" {
+  description = "Share of the successful requests that each server logs. Slow requests, refusals, warnings and errors are always logged."
+  type        = number
+  default     = 0.001
+
+  validation {
+    condition     = var.request_log_share >= 0 && var.request_log_share <= 1
+    error_message = "Must be from 0 to 1."
+  }
+}
+
 variable "table_maximum_read_units" {
   description = "Read units per second above which the table refuses requests, which bounds its cost."
   type        = number

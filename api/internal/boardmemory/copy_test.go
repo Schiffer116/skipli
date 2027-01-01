@@ -17,6 +17,7 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/board"
 	"github.com/Schiffer116/skipli/api/internal/boardchange"
+	"github.com/Schiffer116/skipli/api/internal/copystore"
 )
 
 // A store outside the process would have to keep a copy as bytes.
@@ -217,10 +218,30 @@ func TestSizeIsNearTheMemoryTaken(t *testing.T) {
 		}
 		taken, size := (heap()-before)/c.boards, copies[0].Size()
 		t.Logf("%d members, %d cards of %d tasks: takes %d bytes, estimated as %d", c.members, c.cards, c.tasks, taken, size)
-		if size < taken*9/10 || size > taken*2 {
+		if size < taken*9/10 || size > taken*3/2+500 {
 			t.Errorf("%d members, %d cards of %d tasks: takes %d bytes, estimated as %d", c.members, c.cards, c.tasks, taken, size)
 		}
 		runtime.KeepAlive(copies)
+	}
+}
+
+func TestTheLimitCountsWhatACopyHasBecome(t *testing.T) {
+	store := copystore.NewMap(64<<20, (*Copy).Size)
+	from, _ := store.Drop(t.Context(), "b1", 0)
+	c := newCopy(example(6, 30))
+	store.Replace(t.Context(), "b1", from, c)
+	reserved := store.Bytes()
+	c.answer([]string{"Ann", "Bea"}).Compressed()
+	store.Get(t.Context(), "b1")
+	compressed := 0
+	for _, card := range c.Cards {
+		compressed += len(card.Text) - len(card.compressed.of(card.Text))
+	}
+	if got := reserved - store.Bytes(); got != int64(compressed) || got <= 0 {
+		t.Errorf("counts %d bytes less than reserved, want %d", got, compressed)
+	}
+	if store.Drop(t.Context(), "b1", 0); store.Bytes() > 1_000 {
+		t.Errorf("still counts %d bytes of a board that is gone", store.Bytes())
 	}
 }
 

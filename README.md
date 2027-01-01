@@ -129,6 +129,25 @@ profile `lambda-role` unless `AWS_PROFILE` is set.
 
 `CLAUDE.md` describes how agents test end to end against Development.
 
+### Log
+
+The API writes one line for each request: the route, status, duration, the ids of
+the person, board, change and request, and how long AWS took with how many calls
+and retries. WebSockets, broadcasts and the start have lines of their own. On a
+terminal it is text, otherwise JSON. It never holds email addresses, names, texts
+or tokens: log an error with `requestlog.Error` or `requestlog.Warn`, which write
+its kind and not its text. A test sends marked values to every route and fails if
+one appears.
+
+- `ERROR`: a person was failed by us, such as any 5xx.
+- `WARN`: it went on, but not as meant, such as a call that AWS refused at first.
+- `INFO`: the normal record, also of a refusal (4xx).
+
+`LOG_LEVEL` is `info` by default, and `debug` on a terminal. `REQUEST_LOG_SHARE`,
+such as `0.001`, logs only that share of the successful requests, for a server
+under full load. Slow requests (from 1 s), refusals, warnings and errors are always
+logged.
+
 ## Tests
 
 ```bash
@@ -281,7 +300,7 @@ board_decoder = "sdk"
 
 ```bash
 aws logs filter-log-events --log-group-name /aws/lambda/SkipliAPI \
-  --filter-pattern '"board decoder"' --start-time "$(date -d '15 minutes ago' +%s000)" \
+  --filter-pattern '{ $.msg = "started" }' --start-time "$(date -d '15 minutes ago' +%s000)" \
   --query 'events[].message' --output text
 ```
 
@@ -299,11 +318,11 @@ each time. This is off everywhere, and can't be switched on for the Lambda.
 | `BOARD_MEMORY_LIMIT` | how many MiB of boards to keep, 350 by default. The ones unused the longest go first |
 
 `check` keeps the boards too, but answers from the table and logs where the two
-differ (`differs from the table`). It is no faster than `off`, and opening a board
-costs twice the read units, as it reads consistently. It shows whether the
-memory can be trusted, and may run with Development's table:
-`BOARD_MEMORY=check make -C api run`. What somebody else writes there is logged as a
-difference as well.
+differ (`differs from the table`). It shows whether the memory can be trusted, and may
+run with Development's table: `BOARD_MEMORY=check make -C api run`. What somebody else
+writes there is logged as a difference as well. It is for Development and tests, not for
+a busy server: an open costs twice the read units, as it reads consistently, and people
+who open the same board wait for each other, as do its edits.
 
 **With `on` the server has to be the only one that writes to its table.** If a Lambda or
 another server writes too, people are shown old boards. So never switch it on with
