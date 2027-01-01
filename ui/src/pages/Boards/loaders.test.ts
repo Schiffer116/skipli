@@ -82,6 +82,7 @@ const { GUEST } = await import("@/offline/guest");
 const { make, pending } = await import("@/offline/pending");
 const { boardListLoader, boardsLoader, boardViewLoader, forgetMe } =
   await import("./loaders");
+const { arriveAt } = await import("../boardAfterSignIn");
 const { fetchBoard } = await import("@/board/fetch");
 const { refreshFailure } = await import("@/utils/apiFetch");
 
@@ -119,6 +120,27 @@ describe("opening a board", () => {
     expect(board.cards).toEqual(onServer.cards);
     expect(boardReads()).toEqual(["/api/boards/b1"]);
     expect((await loadBoard(me.id, "b1"))?.cards).toEqual(onServer.cards);
+  });
+
+  it("left by someone else, opens the boards of who signed in there", async () => {
+    answer = () => new Response(null, { status: 403 });
+    const status = () =>
+      load().then(
+        () => 200,
+        (error) => error.headers?.get("Location") ?? error.init.status,
+      );
+    arriveAt("b1", "someone-else");
+    expect(await status()).toBe("/boards");
+    // Only then: a board they ask for themselves says why it doesn't open.
+    expect(await status()).toBe(403);
+    arriveAt("b1", me.id);
+    expect(await status()).toBe(403);
+    arriveAt("b1", null);
+    expect(await status()).toBe(403);
+    // And one they were invited to opens.
+    answer = () => Response.json(onServer);
+    arriveAt("b1", "someone-else");
+    expect(await status()).toBe(200);
   });
 
   it("with an Offline copy, shows it without asking the server", async () => {

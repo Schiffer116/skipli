@@ -23,3 +23,17 @@ export function keepBoard(boardId: string | null) {
 }
 
 export const keptBoard = () => valid(sessionStorage.getItem(PARAMETER));
+
+// The board opened by signing in, and who was signed in here before.
+let arrival: { boardId: string; before: string | null } | null = null;
+
+export function arriveAt(boardId: string, before: string | null) {
+  arrival = { boardId, before };
+}
+
+// Whose board this tab may have been left on, for the first time it loads.
+export function takeArrival(boardId: string) {
+  const before = arrival?.boardId === boardId ? arrival.before : null;
+  arrival = null;
+  return before;
+}

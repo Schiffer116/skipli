@@ -17,7 +17,7 @@ import {
 import { throwIfNotOk } from "@/utils/throwIfNotOk";
 import { isUnreachable } from "@/utils/unreachable";
 
-import { SIGN_IN, signInAddress } from "../boardAfterSignIn";
+import { SIGN_IN, signInAddress, takeArrival } from "../boardAfterSignIn";
 import type { Board } from "./BoardList/BoardList";
 import {
   apiFetch,
@@ -389,6 +389,7 @@ async function loadBoardView({
   params,
 }: LoaderFunctionArgs): Promise<BoardViewData> {
   const boardId = params.boardId!;
+  const before = takeArrival(boardId);
   // The board's socket opens alongside loading it (someone was signed in
   // here, so it likely will), so it may already be carrying changes when
   // the board is read, and nothing saved meanwhile can be missed.
@@ -429,7 +430,15 @@ async function loadBoardView({
     );
   } catch (error) {
     leaveEarly();
+    // Someone else's session ended on their board, and this person signed in
+    // there. One they were invited to has opened.
+    const isSomeoneElses = before !== null && before !== signedIn?.userId;
+    if (isSomeoneElses && isForbidden(error)) throw redirect("/boards");
     throw error;
   }
 }
+
+const isForbidden = (error: unknown) =>
+  (error as { init?: ResponseInit } | null)?.init?.status === 403;
+
 export const boardViewLoader = whileSignedIn(loadBoardView);

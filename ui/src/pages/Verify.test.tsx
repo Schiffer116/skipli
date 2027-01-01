@@ -14,6 +14,7 @@ import Verify from "./Verify";
 Object.defineProperty(navigator, "locks", { value: locks });
 
 vi.mock("@/offline/session", () => ({
+  activeUser: () => null,
   guestState: () => null,
   setActiveUser: vi.fn(),
   setSignOutPending: vi.fn(),

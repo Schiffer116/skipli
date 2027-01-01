@@ -8,13 +8,19 @@ import { Link, useNavigate } from "react-router";
 import AuthShell from "@/components/AuthShell";
 import { stopPending } from "@/offline/pending";
 import {
+  activeUser,
   guestState,
   setActiveUser,
   setGuestState,
   setSignOutPending,
 } from "@/offline/session";
 import { requestSessionCookies } from "@/utils/sessionCookies";
-import { keepBoard, keptBoard, signInAddress } from "./boardAfterSignIn";
+import {
+  arriveAt,
+  keepBoard,
+  keptBoard,
+  signInAddress,
+} from "./boardAfterSignIn";
 import { forgetMe } from "./Boards/loaders";
 import { sendCode } from "./sendCode";
 
@@ -78,6 +84,7 @@ export default function Verify() {
 
     setSubmitting(true);
     setError(null);
+    const before = activeUser();
     try {
       // Waits for a sign-out under way, which would end the new session.
       const res = await requestSessionCookies(async (signal) => {
@@ -122,6 +129,7 @@ export default function Verify() {
       forgetMe();
       const board = keptBoard();
       keepBoard(null);
+      if (board) arriveAt(board, before);
       navigate(board ? `/boards/${board}` : "/boards");
     } catch {
       fail({
