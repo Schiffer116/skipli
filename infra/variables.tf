@@ -96,3 +96,20 @@ variable "hosted_zone" {
   type        = string
   default     = "schifferarchitecture.com"
 }
+
+variable "private_link_version" {
+  description = "Create a private link, which lets a device into this environment while public_access is false. Another number makes a new link and shuts out every device that used the old one."
+  type        = number
+  default     = null
+}
+
+variable "public_access" {
+  description = "Whether anyone on the internet may use this environment. If false, only devices that have opened the private link are answered."
+  type        = bool
+  default     = true
+
+  validation {
+    condition     = var.public_access || var.private_link_version != null
+    error_message = "public_access can be false only with private_link_version set, or nobody could reach the site."
+  }
+}

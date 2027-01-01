@@ -69,6 +69,14 @@ it("says when someone was a member already", async () => {
   );
 });
 
+it("says that someone was mailed whose removal it had not heard of", async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(emailSent(true));
+  await invite([me, { id: "u2", email: "you@example.com", name: "You" }]);
+  expect((await screen.findByRole("status")).textContent).toMatch(
+    /^We emailed/,
+  );
+});
+
 it("says nothing of getting in when inviting fails", async () => {
   vi.mocked(apiFetch).mockResolvedValueOnce(
     new Response(null, { status: 400 }),

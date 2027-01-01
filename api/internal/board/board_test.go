@@ -16,6 +16,8 @@ type noBroadcast struct{}
 
 func (noBroadcast) Broadcast(context.Context, string, broadcast.Message) {}
 
+func (noBroadcast) Disconnect(context.Context, string, string) error { return nil }
+
 func newInviteTest(t *testing.T) (*awsfake.Server, *Handler) {
 	fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
 		switch op {

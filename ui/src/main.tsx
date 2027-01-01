@@ -22,6 +22,7 @@ import {
   forgetBoard,
   onDeletedElsewhere,
 } from "@/offline/copy";
+import { isLeaving } from "@/board/membership";
 import { stopPending } from "@/offline/pending";
 import { endSession } from "@/offline/session";
 import { socket } from "@/utils/socket";
@@ -91,6 +92,15 @@ socket.onDeleted((boardId, userId) => {
   void forgetBoard(userId, boardId);
   toast("This board was deleted");
   void router.navigate("/boards");
+});
+
+// This person is no longer a member of the open board: forget the device's copy,
+// and load the page again, which says so and leads to their boards.
+socket.onRemoved((boardId, userId) => {
+  if (isLeaving(boardId)) return;
+  void forgetBoard(userId, boardId)
+    .catch(() => {})
+    .then(() => router.revalidate());
 });
 
 // Another tab signed out, or moved a guest's boards into an account: the

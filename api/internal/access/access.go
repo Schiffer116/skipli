@@ -14,7 +14,7 @@ import (
 // Check answers 200 for a member of the board, 403 for anyone else, and 404
 // when the board doesn't exist.
 func Check(ctx context.Context, db *dynamodb.Client, table, boardID, userID string) (int, error) {
-	member, err := exists(ctx, db, table, boardID, "MEMBER#"+userID)
+	member, err := exists(ctx, db, table, boardID, "MEMBER#"+userID, false)
 	if err != nil {
 		return 0, err
 	}
@@ -28,7 +28,7 @@ func Check(ctx context.Context, db *dynamodb.Client, table, boardID, userID stri
 // board doesn't exist. Members are deleted along with their board, so this
 // read only happens for callers who are about to be turned away.
 func missing(ctx context.Context, db *dynamodb.Client, table, boardID string) (int, error) {
-	found, err := exists(ctx, db, table, boardID, "META")
+	found, err := exists(ctx, db, table, boardID, "META", false)
 	if err != nil {
 		return 0, err
 	}
@@ -38,11 +38,18 @@ func missing(ctx context.Context, db *dynamodb.Client, table, boardID string) (i
 	return http.StatusForbidden, nil
 }
 
-func exists(ctx context.Context, db *dynamodb.Client, table, pk, sk string) (bool, error) {
+// IsMember says whether someone is a member of the board at this moment. Check
+// may miss a change of the last moment, for half the read units.
+func IsMember(ctx context.Context, db *dynamodb.Client, table, boardID, userID string) (bool, error) {
+	return exists(ctx, db, table, boardID, "MEMBER#"+userID, true)
+}
+
+func exists(ctx context.Context, db *dynamodb.Client, table, pk, sk string, consistent bool) (bool, error) {
 	out, err := db.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:            aws.String(table),
 		Key:                  Key(pk, sk),
 		ProjectionExpression: aws.String("PK"),
+		ConsistentRead:       aws.Bool(consistent),
 	})
 	if err != nil {
 		return false, err

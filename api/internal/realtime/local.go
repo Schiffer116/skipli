@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
 )
 
@@ -72,7 +73,6 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	}
 	h.rooms[boardID][conn] = person
 	h.mu.Unlock()
-	h.sendPresence(ctx, boardID, "")
 	defer func() {
 		h.mu.Lock()
 		delete(h.rooms[boardID], conn)
@@ -82,6 +82,13 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		h.mu.Unlock()
 		h.sendPresence(context.WithoutCancel(ctx), boardID, "")
 	}()
+	// As in connect: someone removed meanwhile is found by disconnectLocal or here.
+	if member, err := access.IsMember(ctx, h.db, h.table, boardID, user.ID); err != nil || !member {
+		log.Printf("closed a board socket: still a member: %t, %v", member, err)
+		conn.Close(websocket.StatusPolicyViolation, "Not a member")
+		return
+	}
+	h.sendPresence(ctx, boardID, "")
 
 	// API Gateway closes a connection that's idle or at the end of its
 	// lifetime with 1001 Going Away. A read that times out would drop the
@@ -97,11 +104,16 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	idle := time.AfterFunc(limits.Idle, goAway(fmt.Sprintf("closed a board socket idle for %v", limits.Idle)))
 	defer idle.Stop()
 	for {
-		// What the app sends is only a keepalive, so it's read and dropped.
-		if _, _, err := conn.Read(ctx); err != nil {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
 			return
 		}
 		idle.Reset(limits.Idle)
+		if isPing(data) {
+			answering, cancel := context.WithTimeout(ctx, broadcastTimeout)
+			conn.Write(answering, websocket.MessageText, pong)
+			cancel()
+		}
 	}
 }
 
@@ -116,6 +128,30 @@ func (h *Handler) broadcastLocal(ctx context.Context, boardID string, data []byt
 	var wg sync.WaitGroup
 	for _, peer := range peers {
 		wg.Go(func() { peer.Write(ctx, websocket.MessageText, data) })
+	}
+	wg.Wait()
+}
+
+// disconnectLocal takes someone's connections out of the board's, then sends
+// them a last message and closes them.
+func (h *Handler) disconnectLocal(ctx context.Context, boardID, userID string, data []byte) {
+	h.mu.Lock()
+	var theirs []*websocket.Conn
+	for conn, person := range h.rooms[boardID] {
+		if person.ID == userID {
+			theirs = append(theirs, conn)
+			delete(h.rooms[boardID], conn)
+		}
+	}
+	h.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, conn := range theirs {
+		wg.Go(func() {
+			conn.Write(ctx, websocket.MessageText, data)
+			// It waits for the app to close its end, which may take seconds.
+			go conn.Close(websocket.StatusPolicyViolation, "Not a member")
+		})
 	}
 	wg.Wait()
 }

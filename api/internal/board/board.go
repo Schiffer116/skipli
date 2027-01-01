@@ -55,6 +55,7 @@ func (h *Handler) RegisterRoutes(router *http.ServeMux) {
 	router.HandleFunc("PUT /boards/{id}/favorite", h.member(h.favorite))
 	router.HandleFunc("POST /boards/{id}/invite", h.member(h.invite))
 	router.HandleFunc("DELETE /boards/{id}", h.member(h.delete))
+	router.HandleFunc("DELETE /boards/{id}/members/{memberId}", h.tokens.RequireAuth(h.removeMember))
 }
 
 func (h *Handler) member(next http.HandlerFunc) http.HandlerFunc {
@@ -284,12 +285,16 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	favorites := map[string]bool{}
 	favoriteOrders := map[string]float64{}
 	for _, item := range items {
-		if item.SK == "META" {
-			memberBoards = append(memberBoards, item.Board)
-		} else {
+		if item.SK != "META" {
 			orders[item.PK] = item.Order
 			favorites[item.PK] = item.IsFavorite
 			favoriteOrders[item.PK] = item.FavoriteAt
+		}
+	}
+	for _, item := range items {
+		// The index may still name a board that the caller has just left.
+		if _, member := orders[item.PK]; member && item.SK == "META" {
+			memberBoards = append(memberBoards, item.Board)
 		}
 	}
 	for i := range memberBoards {
@@ -541,25 +546,18 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	_, err = h.db.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: aws.String(h.table),
-		Item: map[string]types.AttributeValue{
-			"PK":     &types.AttributeValueMemberS{Value: id},
-			"SK":     &types.AttributeValueMemberS{Value: "MEMBER#" + invitee.ID},
-			"Member": &types.AttributeValueMemberS{Value: invitee.ID},
-			"Email":  &types.AttributeValueMemberS{Value: invitee.Email},
-			"Order":  &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UnixMilli(), 10)},
-		},
-		ConditionExpression: aws.String("attribute_not_exists(PK)"),
-	})
-	var alreadyMember *types.ConditionalCheckFailedException
-	if err != nil && !errors.As(err, &alreadyMember) {
+	added, status, err := h.addMember(ctx, id, user.ID, invitee)
+	if err != nil {
 		log.Printf("failed to invite member: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if status != http.StatusOK {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
 
-	sent := err == nil && h.invitations.Send(ctx, user, id, invitee.Email)
+	sent := added && h.invitations.Send(ctx, user, id, invitee.Email)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(InviteResponse{EmailSent: sent})
 }

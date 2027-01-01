@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Users } from "lucide-react";
 
 import UserAvatar from "@/components/UserAvatar";
@@ -12,15 +12,20 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { fetchBoard } from "@/board/fetch";
+import { isJustInvited, removeMember } from "@/board/membership";
 import { updateBoard } from "@/offline/copy";
 import { useOffline } from "@/offline/network";
 import { apiFetch } from "@/utils/apiFetch";
+import { socket } from "@/utils/socket";
 
 import { useMe } from "../favorites";
 import type { Member } from "../loaders";
+import { LeaveBoardButton, RemoveMemberButton } from "./MembershipButtons";
 
 // Who may do what, in one place for roles to slot into later: today every
-// member can invite, and only the owner can edit or delete the board.
+// member can invite, and only the owner can edit or delete the board, or remove
+// someone else. Everyone but the owner can leave.
 const canInvite = () => true;
 
 type Invited = { address: string; news: "sent" | "not sent" | "member" };
@@ -63,6 +68,51 @@ export default function ShareDialog({
   // Whom was invited last and how they get to know, while the dialog is open.
   const [invited, setInvited] = useState<Invited | null>(null);
 
+  // Who left or was removed, here or elsewhere.
+  useEffect(
+    () =>
+      socket.onMemberRemoved(async (from, memberId) => {
+        if (from !== boardId) return;
+        let listed = members;
+        if (members.some(isJustInvited)) {
+          const board = await fetchBoard(me.id, boardId).catch(() => null);
+          listed = board?.members ?? members;
+        }
+        const left = listed.filter((member) => member.id !== memberId);
+        setMembers(left);
+        // Shown in the Offline copy too.
+        void updateBoard(me.id, boardId, { members: left });
+      }),
+    [boardId, me.id, members],
+  );
+
+  // Not once they have been removed again.
+  const newlyInvited =
+    invited &&
+    members.some(
+      ({ email }) => email.toLowerCase() === invited.address.toLowerCase(),
+    );
+
+  const remove = async (member: Member) => {
+    let id: string | undefined = member.id;
+    if (isJustInvited(member)) {
+      const address = member.email.toLowerCase();
+      try {
+        const board = await fetchBoard(me.id, boardId);
+        id = board.members.find(({ email }) => email === address)?.id;
+      } catch {
+        return false;
+      }
+    }
+    // Without an id they have left already.
+    if (id && !(await removeMember(me.id, boardId, id))) return false;
+    const without = (members: Member[]) =>
+      members.filter((other) => other.id !== member.id && other.id !== id);
+    setMembers(without);
+    void updateBoard(me.id, boardId, { members: without(members) });
+    return true;
+  };
+
   const invite = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const address = email.trim();
@@ -90,7 +140,7 @@ export default function ShareDialog({
         .catch(() => ({}));
       setInvited({
         address,
-        news: isMember ? "member" : answer.emailSent ? "sent" : "not sent",
+        news: answer.emailSent ? "sent" : isMember ? "member" : "not sent",
       });
     } catch {
       setFailed(true);
@@ -147,7 +197,7 @@ export default function ShareDialog({
                 Inviting needs a connection
               </p>
             )}
-            {invited && (
+            {newlyInvited && (
               <p role="status" className="text-xs break-words">
                 {newsOf(invited)}
               </p>
@@ -159,7 +209,8 @@ export default function ShareDialog({
             )}
           </form>
         )}
-        <section aria-label="People with access">
+        {/* A long address is cut off rather than making the dialog wider. */}
+        <section aria-label="People with access" className="min-w-0">
           <h3 className="mb-2 text-sm font-semibold">People with access</h3>
           <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
             {members.map((member) => (
@@ -185,9 +236,25 @@ export default function ShareDialog({
                     Owner
                   </span>
                 )}
+                {me.id === owner && member.id !== owner && (
+                  <RemoveMemberButton
+                    member={member}
+                    boardName={name}
+                    onRemove={() => remove(member)}
+                  />
+                )}
+                {member.id === me.id && member.id !== owner && (
+                  <LeaveBoardButton boardId={boardId} boardName={name} />
+                )}
               </li>
             ))}
           </ul>
+          {offline && (me.id !== owner || members.length > 1) && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {me.id === owner ? "Removing people" : "Leaving the board"} needs
+              a connection
+            </p>
+          )}
         </section>
       </DialogContent>
     </Dialog>

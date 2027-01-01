@@ -85,6 +85,44 @@ If you don't know who invited you, you can ignore this email.
 	}
 }
 
+// Nobody has been mailed yet, so no limit holds these mails back.
+func TestInvitingAMemberSendsNoMail(t *testing.T) {
+	s := newBoardServer(t)
+	s.addMember("u-friend")
+	for _, member := range []string{"friend@example.com", "member@example.com"} {
+		if s.invite(member) || len(s.mails()) != 0 {
+			t.Errorf("inviting %s, a member already, sent %d mails", member, len(s.mails()))
+		}
+	}
+}
+
+func TestInvitingARemovedPersonAgainMailsThemOnceTheHourIsOver(t *testing.T) {
+	s := newBoardServer(t)
+	remove := func() {
+		t.Helper()
+		if rec := s.send("u-member", "DELETE", boardPath+"/members/u-friend", "", nil); rec.Code != http.StatusNoContent || s.isMember("friend@example.com") {
+			t.Fatalf("removal answered %d, and still a member: %t", rec.Code, s.isMember("friend@example.com"))
+		}
+	}
+	if !s.invite("friend@example.com") {
+		t.Fatal("no mail was sent")
+	}
+	remove()
+	if s.invite("friend@example.com") || !s.isMember("friend@example.com") {
+		t.Error("within the hour, want a member without a mail")
+	}
+	remove()
+	for _, held := range s.table.Items() {
+		if fmt.Sprint(held["SK"]) == "map[S:INVITATION_COOLDOWN]" {
+			held["ExpiresAt"] = map[string]any{"N": "1"}
+			s.table.Put(held)
+		}
+	}
+	if !s.invite("friend@example.com") || len(s.mails()) != 2 {
+		t.Errorf("after the hour, sent %d mails in all, want 2", len(s.mails()))
+	}
+}
+
 func TestInvitationMailsAreLimited(t *testing.T) {
 	s := newBoardServer(t)
 	if !s.invite("friend@example.com") || s.invite("friend@example.com") {
@@ -166,8 +204,8 @@ func TestInvitationUnits(t *testing.T) {
 	read, write := s.table.Units()
 	s.invite("friend@example.com")
 	readAfter, writeAfter := s.table.Units()
-	if read, write = readAfter-read, writeAfter-write; read != 1.5 || write != 4 {
-		t.Errorf("used %v read and %v write units, want 1.5 and 4", read, write)
+	if read, write = readAfter-read, writeAfter-write; read != 1.5 || write != 9 {
+		t.Errorf("used %v read and %v write units, want 1.5 and 9", read, write)
 	}
 }
 

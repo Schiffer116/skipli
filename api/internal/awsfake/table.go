@@ -318,7 +318,12 @@ func (t *Table) Respond(op string, body map[string]any) (int, any) {
 			}
 		}
 		outcomes := make([]map[string]any, len(writes))
+		targets := map[string]bool{}
 		for i, w := range writes {
+			if targets[indexKey(w.target())] {
+				return 400, map[string]any{"__type": "ValidationException", "message": "Transaction request cannot include multiple operations on one item"}
+			}
+			targets[indexKey(w.target())] = true
 			var err error
 			if outcomes[i], err = t.outcome(w); err != nil {
 				return 400, map[string]any{"__type": "ValidationException", "message": err.Error()}

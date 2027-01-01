@@ -95,6 +95,8 @@ func fakeTable(t *testing.T) *awsfake.Server {
 type fakeGateway struct {
 	mu   sync.Mutex
 	sent map[string][]string
+	// closed are the connections the API closed.
+	closed []string
 	// fail makes pushes to these connections fail; block, when set, holds
 	// every push until it is closed, after announcing it on arrived.
 	fail    map[string]bool
@@ -117,6 +119,13 @@ func (g *fakeGateway) PostToConnection(_ context.Context, in *apigatewaymanageme
 	defer g.mu.Unlock()
 	g.sent[*in.ConnectionId] = append(g.sent[*in.ConnectionId], string(in.Data))
 	return &apigatewaymanagementapi.PostToConnectionOutput{}, nil
+}
+
+func (g *fakeGateway) DeleteConnection(_ context.Context, in *apigatewaymanagementapi.DeleteConnectionInput, _ ...func(*apigatewaymanagementapi.Options)) (*apigatewaymanagementapi.DeleteConnectionOutput, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = append(g.closed, *in.ConnectionId)
+	return &apigatewaymanagementapi.DeleteConnectionOutput{}, nil
 }
 
 type fixture struct {
@@ -225,13 +234,38 @@ func handle(f *fixture, route, connection string, headers map[string]string, boa
 	return res.StatusCode, err
 }
 
-func TestPingOnlyKeepsTheConnectionOpen(t *testing.T) {
-	f := setup(t)
-	if code, err := handle(f, "$default", "conn-member", nil, ""); err != nil || code != 200 {
-		t.Errorf("ping answered %d %v", code, err)
+func TestPingIsAnsweredOnItsConnectionOnly(t *testing.T) {
+	for body, want := range map[string]map[string][]string{
+		`{"action":"ping"}`: {"conn-member": {`{"type":"pong"}`}},
+		`{"action":"x"}`:    {},
+		`ping`:              {},
+		"":                  {},
+	} {
+		f := setup(t)
+		res, err := f.handler.Handle(context.Background(), events.APIGatewayWebsocketProxyRequest{
+			Body:           body,
+			RequestContext: events.APIGatewayWebsocketProxyRequestContext{RouteKey: "$default", ConnectionID: "conn-member"},
+		})
+		if err != nil || res.StatusCode != 200 {
+			t.Errorf("%q answered %d %v", body, res.StatusCode, err)
+		}
+		if !maps.EqualFunc(f.gateway.sent, want, slices.Equal) {
+			t.Errorf("%q sent %v, want %v", body, f.gateway.sent, want)
+		}
+		if calls := f.db.Calls(); len(calls) != 0 {
+			t.Errorf("%q reached the table: %v", body, calls)
+		}
 	}
-	if calls := f.db.Calls(); len(calls) != 0 {
-		t.Errorf("ping reached the table: %v", calls)
+}
+
+func TestPingOfAClosedConnectionIsNoFailure(t *testing.T) {
+	f := setup(t)
+	res, err := f.handler.Handle(context.Background(), events.APIGatewayWebsocketProxyRequest{
+		Body:           `{"action":"ping"}`,
+		RequestContext: events.APIGatewayWebsocketProxyRequestContext{RouteKey: "$default", ConnectionID: "conn-gone"},
+	})
+	if err != nil || res.StatusCode != 200 {
+		t.Errorf("answered %d %v", res.StatusCode, err)
 	}
 }
 

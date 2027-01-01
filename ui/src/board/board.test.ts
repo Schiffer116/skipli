@@ -23,6 +23,7 @@ vi.mock("@/utils/apiFetch", async (original) => ({
 const network = { onLine: true };
 vi.stubGlobal("navigator", network);
 vi.stubGlobal("window", new EventTarget());
+vi.stubGlobal("document", new EventTarget());
 
 const { createCopy, deleteCopy, loadBoard, loadPending, saveBoard } =
   await import("@/offline/copy");
@@ -314,6 +315,107 @@ describe("when the socket opens", () => {
     socket.open("b2");
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("a reload that fails", () => {
+  // The board is loaded again at once when its socket opens, and that fails.
+  const refuse = async (error: unknown = { init: { status: 503 } }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    serverCards = [{ ...loaded[0], tasks: [task("missed")] } as CardType];
+    reload.mockRejectedValue(error);
+    socket.openedAt = 100;
+    socket.open("b1");
+    await reloads(1);
+  };
+  const free = () => reload.mockImplementation(async () => serverCards);
+  // Real time has to pass for the device's storage.
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const reloads = async (count: number) => {
+    for (let n = 0; n < 20; n++) await settle();
+    expect(reload).toHaveBeenCalledTimes(count);
+  };
+  const back = () => window.dispatchEvent(new Event("focus"));
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    free();
+  });
+
+  it("is tried again after growing waits, until the board is up to date", async () => {
+    await refuse();
+    vi.advanceTimersByTime(1_999);
+    await reloads(1);
+    vi.advanceTimersByTime(1);
+    await reloads(2);
+    vi.advanceTimersByTime(3_999);
+    await reloads(2);
+    free();
+    vi.advanceTimersByTime(1);
+    await reloads(3);
+    expect(taskIds(board.cards())).toEqual(["missed"]);
+    vi.advanceTimersByTime(60_000);
+    back();
+    await reloads(3);
+  });
+
+  it("is tried at once when the person returns", async () => {
+    await refuse();
+    free();
+    back();
+    await reloads(2);
+    expect(taskIds(board.cards())).toEqual(["missed"]);
+  });
+
+  it("is tried again later when changes keep overtaking it", async () => {
+    await refuse();
+    reload.mockImplementation(async () => {
+      const answer = serverCards;
+      socket.receive(createTask(crypto.randomUUID()));
+      return answer;
+    });
+    vi.advanceTimersByTime(2_000);
+    await reloads(1 + 3);
+    expect(taskIds(board.cards())).not.toContain("missed");
+    free();
+    vi.advanceTimersByTime(4_000);
+    await reloads(1 + 3 + 1);
+    expect(taskIds(board.cards())).toEqual(["missed"]);
+  });
+
+  it.each([
+    ["was deleted", 404],
+    ["is no longer theirs", 403],
+  ])("isn't tried again when the board %s", async (_, status) => {
+    await refuse({ init: { status } });
+    vi.advanceTimersByTime(60_000);
+    back();
+    await reloads(1);
+  });
+
+  it("waits for the person to return while someone else is signed in", async () => {
+    await refuse(new Response(null, { status: 302 }));
+    vi.advanceTimersByTime(60_000);
+    await reloads(1);
+    back();
+    await reloads(2);
+  });
+
+  it("is left to the socket's opening while that is closed", async () => {
+    await refuse();
+    socket.openedAt = undefined;
+    vi.advanceTimersByTime(60_000);
+    await reloads(1);
+  });
+
+  it("isn't tried again once the board is closed", async () => {
+    await refuse();
+    stop();
+    vi.advanceTimersByTime(60_000);
+    back();
+    await reloads(1);
   });
 });
 

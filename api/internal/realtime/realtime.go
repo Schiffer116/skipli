@@ -45,6 +45,7 @@ const fanOut = 16
 // Gateway sends to API Gateway connections; tests stand in for it.
 type Gateway interface {
 	PostToConnection(context.Context, *apigatewaymanagementapi.PostToConnectionInput, ...func(*apigatewaymanagementapi.Options)) (*apigatewaymanagementapi.PostToConnectionOutput, error)
+	DeleteConnection(context.Context, *apigatewaymanagementapi.DeleteConnectionInput, ...func(*apigatewaymanagementapi.Options)) (*apigatewaymanagementapi.DeleteConnectionOutput, error)
 }
 
 type Handler struct {
@@ -92,15 +93,43 @@ func boardKey(boardID string) string     { return "CONNS#" + boardID }
 func connKey(connectionID string) string { return "CONN#" + connectionID }
 
 // Handle serves the board WebSocket API Gateway: members connect, and the
-// app pings to keep an idle connection open. Nothing else is accepted.
+// app pings to keep an idle connection open and to learn whether it still
+// works. Nothing else is accepted.
 func (h *Handler) Handle(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
 	switch req.RequestContext.RouteKey {
 	case "$connect":
 		return status(h.connect(ctx, req)), nil
 	case "$disconnect":
 		h.disconnect(ctx, req.RequestContext.ConnectionID)
+	case "$default":
+		if isPing([]byte(req.Body)) {
+			h.answerPing(ctx, req.RequestContext.ConnectionID)
+		}
 	}
 	return status(http.StatusOK), nil
+}
+
+func isPing(data []byte) bool {
+	var message struct{ Action string }
+	return json.Unmarshal(data, &message) == nil && message.Action == "ping"
+}
+
+var pong = []byte(`{"type":"` + broadcast.Pong + `"}`)
+
+// answerPing posts the answer as broadcasts are, as what this Lambda returns for
+// a message does not reach the app.
+func (h *Handler) answerPing(ctx context.Context, connectionID string) {
+	if h.gateway == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
+	defer cancel()
+	if _, err := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{
+		ConnectionId: aws.String(connectionID),
+		Data:         pong,
+	}); err != nil {
+		log.Printf("failed to answer a ping of %s: %v", connectionID, err)
+	}
 }
 
 func status(code int) events.APIGatewayProxyResponse {
@@ -157,6 +186,18 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 			log.Printf("failed to store connection: %v", err)
 			return http.StatusInternalServerError
 		}
+	}
+	// Someone removed since admit read the membership: Disconnect either found
+	// the record just stored, or had already run, and then this finds them gone.
+	member, err := access.IsMember(ctx, h.db, h.table, boardID, user.ID)
+	if err != nil || !member {
+		h.forget(ctx, boardID, id)
+		h.forgetBoardOf(ctx, id)
+		if err != nil {
+			log.Printf("failed to check membership again: %v", err)
+			return http.StatusInternalServerError
+		}
+		return http.StatusForbidden
 	}
 	// A connection can't be posted to until $connect has answered, so the
 	// newcomer reads who is here with Present instead.
@@ -230,13 +271,74 @@ func (h *Handler) disconnect(ctx context.Context, connectionID string) {
 		return
 	}
 	h.forget(ctx, board.Value, connectionID)
-	h.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(h.table), Key: access.Key(connKey(connectionID), "BOARD")})
+	h.forgetBoardOf(ctx, connectionID)
 	h.sendPresence(ctx, board.Value, connectionID)
 }
 
-func (h *Handler) forget(ctx context.Context, boardID, connectionID string) {
-	if _, err := h.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(h.table), Key: access.Key(boardKey(boardID), connectionID)}); err != nil {
+// forget deletes a connection's record under its board, so that nothing sent to
+// the board reaches it any more.
+func (h *Handler) forget(ctx context.Context, boardID, connectionID string) error {
+	_, err := h.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(h.table), Key: access.Key(boardKey(boardID), connectionID)})
+	if err != nil {
 		log.Printf("failed to forget connection: %v", err)
+	}
+	return err
+}
+
+// forgetBoardOf deletes the record of which board a connection is on.
+func (h *Handler) forgetBoardOf(ctx context.Context, connectionID string) {
+	h.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(h.table), Key: access.Key(connKey(connectionID), "BOARD")})
+}
+
+// Disconnect ends the connections of someone whose membership has been deleted.
+// The others hear of it once API Gateway reports each as closed (disconnect).
+func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error {
+	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
+	defer cancel()
+
+	data, err := json.Marshal(broadcast.Message{Type: broadcast.MemberRemoved, Member: userID})
+	if err != nil {
+		return err
+	}
+	h.disconnectLocal(ctx, boardID, userID, data)
+	if h.gateway == nil {
+		return nil
+	}
+
+	// Read consistently, to miss none that connect has just stored.
+	conns, err := h.listConnections(ctx, boardID, true)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	var closing sync.WaitGroup
+	for _, conn := range conns {
+		if conn.UserID != userID {
+			continue
+		}
+		if err := h.forget(ctx, boardID, conn.ID); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		closing.Go(func() { h.closeGateway(ctx, conn.ID, data) })
+	}
+	closing.Wait()
+	return errors.Join(failures...)
+}
+
+// closeGateway sends a connection its last message and closes it. API Gateway
+// may close it before the message is out: the app then learns of the removal as
+// it tries to reconnect. Nothing else is sent to it by now, so a failure is only
+// logged.
+func (h *Handler) closeGateway(ctx context.Context, connectionID string, data []byte) {
+	id := aws.String(connectionID)
+	_, sent := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{ConnectionId: id, Data: data})
+	_, closed := h.gateway.DeleteConnection(ctx, &apigatewaymanagementapi.DeleteConnectionInput{ConnectionId: id})
+	for _, err := range []error{sent, closed} {
+		var gone *gwtypes.GoneException
+		if err != nil && !errors.As(err, &gone) {
+			log.Printf("failed to close %s: %v", connectionID, err)
+		}
 	}
 }
 
@@ -299,14 +401,21 @@ type connection struct {
 // connections lists the board's connections in the table, or those found
 // before a failure.
 func (h *Handler) connections(ctx context.Context, boardID string) []connection {
+	conns, err := h.listConnections(ctx, boardID, false)
+	if err != nil {
+		log.Printf("failed to list connections: %v", err)
+	}
+	return conns
+}
+
+func (h *Handler) listConnections(ctx context.Context, boardID string, consistent bool) ([]connection, error) {
 	expr, err := expression.NewBuilder().WithKeyCondition(
 		expression.Key("PK").Equal(expression.Value(boardKey(boardID))),
 	).WithProjection(expression.NamesList(
 		expression.Name("SK"), expression.Name("UserID"), expression.Name("UserName"), expression.Name("Email"),
 	)).Build()
 	if err != nil {
-		log.Printf("failed to build query expression: %v", err)
-		return nil
+		return nil, err
 	}
 
 	var conns []connection
@@ -316,21 +425,20 @@ func (h *Handler) connections(ctx context.Context, boardID string) []connection 
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
 		ProjectionExpression:      expr.Projection(),
+		ConsistentRead:            aws.Bool(consistent),
 	})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			log.Printf("failed to list connections: %v", err)
-			return conns
+			return conns, err
 		}
 		var found []connection
 		if err := attributevalue.UnmarshalListOfMaps(page.Items, &found); err != nil {
-			log.Printf("failed to decode connections: %v", err)
-			return conns
+			return conns, err
 		}
 		conns = append(conns, found...)
 	}
-	return conns
+	return conns, nil
 }
 
 func (h *Handler) broadcastGateway(ctx context.Context, boardID string, data []byte, except string) {
