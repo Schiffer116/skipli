@@ -36,6 +36,7 @@ Environment=PORT=3000
 Environment=TABLE_NAME=${table_name}
 Environment=USER_POOL_ID=${user_pool_id}
 Environment=USER_POOL_CLIENT_ID=${user_pool_client_id}
+Environment=REQUEST_LOG_SHARE=${request_log_share}
 %{ if profiling ~}
 Environment=PROFILE_ADDRESS=:6060
 Environment=PROFILE_DIRECTORY=/opt/skipli/profiles
