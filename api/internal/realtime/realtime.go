@@ -298,8 +298,10 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 	return errors.Join(failures...)
 }
 
-// closeGateway sends a connection its last message and closes it. Nothing else
-// is sent to it by now, so a failure is only logged.
+// closeGateway sends a connection its last message and closes it. API Gateway
+// may close it before the message is out: the app then learns of the removal as
+// it tries to reconnect. Nothing else is sent to it by now, so a failure is only
+// logged.
 func (h *Handler) closeGateway(ctx context.Context, connectionID string, data []byte) {
 	id := aws.String(connectionID)
 	_, sent := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{ConnectionId: id, Data: data})
