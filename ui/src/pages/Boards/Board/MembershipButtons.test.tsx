@@ -108,6 +108,9 @@ it("removes someone once confirmed, by keyboard", async () => {
   expect(removals()).toEqual([["/api/boards/b1/members/u2", "u1"]]);
   expect(people()).toEqual(["Ann (you)", "Cy"]);
   expect(updateBoard).toHaveBeenCalledWith("u1", "b1", { members: [ann, cy] });
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole("dialog")),
+  );
 });
 
 it("says when removing fails, and can be tried again", async () => {
@@ -180,9 +183,24 @@ it.each([
 
 it("takes out who left or was removed elsewhere", async () => {
   await openDialog();
-  act(() => tellRemoved("b2", "u2"));
+  await act(async () => tellRemoved("b2", "u2"));
   expect(people()).toEqual(["Ann (you)", "Bo", "Cy"]);
-  act(() => tellRemoved("b1", "u2"));
+  await act(async () => tellRemoved("b1", "u2"));
   expect(people()).toEqual(["Ann (you)", "Cy"]);
   expect(updateBoard).toHaveBeenCalledWith("u1", "b1", { members: [ann, cy] });
+});
+
+it("takes out someone who leaves soon after being invited here", async () => {
+  const user = await openDialog([ann, cy]);
+  await user.type(
+    screen.getByLabelText("Email address"),
+    "bo@example.com{Enter}",
+  );
+  expect(people()).toEqual(["Ann (you)", "Cy", "bo"]);
+  // The read may be a moment out of date.
+  vi.mocked(apiFetch).mockResolvedValueOnce(
+    Response.json({ id: "b1", members: [ann, bo, cy], cards: [] }),
+  );
+  await act(async () => tellRemoved("b1", "u2"));
+  await vi.waitFor(() => expect(people()).toEqual(["Ann (you)", "Cy"]));
 });

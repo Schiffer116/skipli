@@ -28,6 +28,10 @@ import { LeaveBoardButton, RemoveMemberButton } from "./MembershipButtons";
 // someone else. Everyone but the owner can leave.
 const canInvite = () => true;
 
+// Someone just invited is listed with their address as id, until the board loads
+// again.
+const isJustInvited = ({ id, email }: Member) => id === email;
+
 export default function ShareDialog({
   boardId,
   name,
@@ -53,23 +57,28 @@ export default function ShareDialog({
   const [failed, setFailed] = useState(false);
   const [inviting, setInviting] = useState(false);
 
-  // Shown in the Offline copy too.
-  useEffect(() => {
-    const remove = (from: string, memberId: string) => {
-      if (from !== boardId) return;
-      const left = members.filter((member) => member.id !== memberId);
-      if (left.length === members.length) return;
-      setMembers(left);
-      void updateBoard(me.id, boardId, { members: left });
-    };
-    return socket.onMemberRemoved(remove);
-  }, [boardId, me.id, members]);
+  // Who left or was removed, here or elsewhere.
+  useEffect(
+    () =>
+      socket.onMemberRemoved(async (from, memberId) => {
+        if (from !== boardId) return;
+        let listed = members;
+        if (members.some(isJustInvited)) {
+          const board = await fetchBoard(me.id, boardId).catch(() => null);
+          listed = board?.members ?? members;
+        }
+        const left = listed.filter((member) => member.id !== memberId);
+        setMembers(left);
+        // Shown in the Offline copy too.
+        void updateBoard(me.id, boardId, { members: left });
+      }),
+    [boardId, me.id, members],
+  );
 
   const remove = async (member: Member) => {
     let id: string | undefined = member.id;
-    // Someone just invited is listed by address until the board loads again.
-    if (id === member.email) {
-      const address = id.toLowerCase();
+    if (isJustInvited(member)) {
+      const address = member.email.toLowerCase();
       try {
         const board = await fetchBoard(me.id, boardId);
         id = board.members.find(({ email }) => email === address)?.id;
@@ -165,7 +174,8 @@ export default function ShareDialog({
             )}
           </form>
         )}
-        <section aria-label="People with access">
+        {/* A long address is cut off rather than making the dialog wider. */}
+        <section aria-label="People with access" className="min-w-0">
           <h3 className="mb-2 text-sm font-semibold">People with access</h3>
           <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
             {members.map((member) => (

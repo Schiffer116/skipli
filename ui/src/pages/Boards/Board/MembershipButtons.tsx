@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useNavigate, useRevalidator } from "react-router";
 import { Loader2, UserMinus } from "lucide-react";
 
@@ -101,6 +101,9 @@ function ConfirmedAction({
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [failed, setFailed] = useState(false);
+  // The dialog this button is in. It takes the focus if the button is gone.
+  const button = useRef<HTMLButtonElement>(null);
+  const around = useRef<HTMLElement>(null);
 
   const confirm = async () => {
     setWorking(true);
@@ -116,14 +119,21 @@ function ConfirmedAction({
       open={open}
       onOpenChange={(open) => {
         if (working) return;
+        around.current = button.current?.closest("[role=dialog]") ?? null;
         setOpen(open);
         setFailed(false);
       }}
     >
-      <AlertDialogTrigger asChild disabled={offline}>
+      <AlertDialogTrigger asChild ref={button} disabled={offline}>
         {trigger}
       </AlertDialogTrigger>
-      <AlertDialogContent>
+      <AlertDialogContent
+        onCloseAutoFocus={(e) => {
+          if (button.current) return;
+          e.preventDefault();
+          around.current?.focus();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle className="break-words min-w-0">
             {title}
