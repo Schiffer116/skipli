@@ -313,17 +313,28 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 	if err != nil {
 		return err
 	}
-	var failures []error
+	failures := make([]error, len(conns))
 	var closing sync.WaitGroup
-	for _, conn := range conns {
+	for i, conn := range conns {
 		if conn.UserID != userID {
 			continue
 		}
-		if err := h.forget(ctx, boardID, conn.ID); err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		closing.Go(func() { h.closeGateway(ctx, conn.ID, data) })
+		closing.Go(func() {
+			// Closed first, as that works while the table refuses writes too. A
+			// connection that couldn't be closed stays listed, for the next attempt.
+			closed, err := h.closeGateway(ctx, conn.ID, data)
+			if err != nil {
+				failures[i] = err
+				return
+			}
+			// One that is closed is also forgotten by disconnect. One that was only
+			// "gone" may still open.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgetLimit)
+			defer cancel()
+			if err := h.forget(ctx, boardID, conn.ID); err != nil && !closed {
+				failures[i] = err
+			}
+		})
 	}
 	closing.Wait()
 	return errors.Join(failures...)
@@ -338,32 +349,35 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 const (
 	openingLimit = time.Second
 	closingPause = 100 * time.Millisecond
+	// forgetLimit is the time to forget a connection, also once the rest is used up.
+	forgetLimit = 200 * time.Millisecond
 )
 
 // closeGateway sends a connection its last message and closes it, as soon as it
 // is open. API Gateway may close it before the message is out: the app then
-// learns of the removal as it tries to reconnect. Nothing else is sent to it by
-// now, so a failure is only logged.
-func (h *Handler) closeGateway(ctx context.Context, connectionID string, data []byte) {
+// learns of the removal as it tries to reconnect. closed is false, without an
+// error, for one that stayed "gone".
+func (h *Handler) closeGateway(ctx context.Context, connectionID string, data []byte) (closed bool, err error) {
 	id := aws.String(connectionID)
 	giveUp := time.Now().Add(openingLimit)
 	for {
 		_, sent := h.gateway.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{ConnectionId: id, Data: data})
-		_, closed := h.gateway.DeleteConnection(ctx, &apigatewaymanagementapi.DeleteConnectionInput{ConnectionId: id})
-		if closed != nil && time.Now().Add(closingPause).Before(giveUp) {
+		_, err := h.gateway.DeleteConnection(ctx, &apigatewaymanagementapi.DeleteConnectionInput{ConnectionId: id})
+		if err != nil && time.Now().Add(closingPause).Before(giveUp) {
 			select {
 			case <-time.After(closingPause):
 				continue
 			case <-ctx.Done():
 			}
 		}
-		for _, err := range []error{sent, closed} {
-			var gone *gwtypes.GoneException
-			if err != nil && !errors.As(err, &gone) {
-				log.Printf("failed to close %s: %v", connectionID, err)
-			}
+		var gone *gwtypes.GoneException
+		if sent != nil && !errors.As(sent, &gone) {
+			log.Printf("failed to tell %s of the removal: %v", connectionID, sent)
 		}
-		return
+		if errors.As(err, &gone) {
+			return false, nil
+		}
+		return err == nil, err
 	}
 }
 
