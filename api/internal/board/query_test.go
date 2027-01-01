@@ -43,7 +43,7 @@ func TestReadRetriesAThrottledQuery(t *testing.T) {
 			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
 		}),
 	})
-	h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, nil)
+	h := NewHandler(db, "Skipli", nil, nil, profile.NewStore(db, "Skipli"), nil, nil, testDecoder)
 
 	whole, status, err := h.read(context.Background(), "b1", "u1")
 	if err != nil || status != http.StatusOK || whole.Name != `Zoë "quoted" 🎉` {
