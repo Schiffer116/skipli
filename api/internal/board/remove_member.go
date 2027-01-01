@@ -60,17 +60,26 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 	}
 	// From here on it is finished even if the caller is gone.
 	ctx = context.WithoutCancel(ctx)
-	isMember, err := access.IsMember(ctx, h.db, h.table, boardID, memberID)
-	if err == nil && isMember {
-		err = h.deleteMembership(ctx, boardID, owner.Value, memberID)
-	}
-	if failedCondition(err) {
+	isMember, changedHands := false, false
+	err = h.boards.Exclusive(ctx, boardID, func(ctx context.Context) (err error) {
+		ctx, cancel := Saving(ctx)
+		defer cancel()
+		isMember, err = access.IsMember(ctx, h.db, h.table, boardID, memberID)
+		if err == nil && isMember {
+			err = h.deleteMembership(ctx, boardID, owner.Value, memberID)
+		}
+		if changedHands = failedCondition(err); changedHands {
+			return nil
+		}
+		return err
+	})
+	if changedHands {
 		http.NotFound(w, req)
 		return
 	}
 	if err != nil {
 		log.Printf("failed to remove member: %v", err)
-		http.Error(w, "failed to remove member", http.StatusInternalServerError)
+		http.Error(w, "failed to remove member", failureStatus(err))
 		return
 	}
 	// Without a membership too, for what a failed attempt left connected.

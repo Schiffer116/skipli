@@ -18,6 +18,7 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/board"
+	"github.com/Schiffer116/skipli/api/internal/boardmemory"
 	"github.com/Schiffer116/skipli/api/internal/invitation"
 )
 
@@ -33,6 +34,9 @@ type Config struct {
 	Tokens     *auth.TokenVerifier
 	// BoardDecoder decodes a board when it is opened.
 	BoardDecoder board.Decoder
+	// BoardMemoryLimit is how many bytes of boards a server keeps in memory, or
+	// 0 for none.
+	BoardMemoryLimit int64
 	// InvitationMailer is nil where EMAIL_FROM and APP_URL aren't both set, as
 	// on a Server Deployment: invitations then work without a mail.
 	InvitationMailer *invitation.Mailer
@@ -56,6 +60,14 @@ func Load() Config {
 		log.Fatalf("BOARD_DECODER: %v", err)
 	}
 	log.Printf("board decoder: %s", decoder)
+
+	memoryLimit, err := boardmemory.ParseLimit(os.Getenv("BOARD_MEMORY"), os.Getenv("BOARD_MEMORY_LIMIT"), os.Getenv("AWS_LAMBDA_RUNTIME_API") != "")
+	if err != nil {
+		log.Fatalf("BOARD_MEMORY: %v", err)
+	}
+	if memoryLimit > 0 {
+		log.Printf("board memory: on, up to %d MiB; nothing else may write to the table %s, or people are shown old boards", memoryLimit>>20, table)
+	}
 
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(newHTTPClient()))
 	if err != nil {
@@ -81,6 +93,7 @@ func Load() Config {
 		PoolRegion:       poolRegion,
 		Tokens:           tokens,
 		BoardDecoder:     decoder,
+		BoardMemoryLimit: memoryLimit,
 		InvitationMailer: invitation.NewMailer(ses, db, table, os.Getenv("EMAIL_FROM"), os.Getenv("APP_URL")),
 	}
 }

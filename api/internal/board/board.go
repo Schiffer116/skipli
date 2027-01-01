@@ -35,14 +35,20 @@ type Handler struct {
 	profiles       *profile.Store
 	canReceiveMail func(context.Context, string) bool
 	broadcaster    broadcast.Broadcaster
-	decoder        Decoder
+	boards         Boards
 	invitations    *invitation.Mailer
 }
 
 // NewHandler builds the board routes. canReceiveMail vets invite addresses
 // before a user is created for them; production passes auth.CanReceiveMail.
 func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, users *auth.Directory, profiles *profile.Store, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, decoder Decoder, invitations *invitation.Mailer) *Handler {
-	return &Handler{db: db, table: table, tokens: tokens, users: users, profiles: profiles, canReceiveMail: canReceiveMail, broadcaster: broadcaster, decoder: decoder, invitations: invitations}
+	return &Handler{db: db, table: table, tokens: tokens, users: users, profiles: profiles, canReceiveMail: canReceiveMail, broadcaster: broadcaster, boards: tableOnly{NewReader(db, table, decoder)}, invitations: invitations}
+}
+
+// KeepIn has the handler open and write boards through memory.
+func (h *Handler) KeepIn(memory Boards) *Handler {
+	h.boards = memory
+	return h
 }
 
 func (h *Handler) RegisterRoutes(router *http.ServeMux) {
@@ -67,6 +73,14 @@ func (h *Handler) member(next http.HandlerFunc) http.HandlerFunc {
 // board goes through it, except opening the board, whose own Query finds the
 // members: a non-member gets 403, and a board that doesn't exist gets 404.
 func RequireMember(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, param string, next http.HandlerFunc) http.HandlerFunc {
+	return RequireAccess(func(ctx context.Context, boardID, userID string) (int, error) {
+		return access.Check(ctx, db, table, boardID, userID)
+	}, tokens, param, next)
+}
+
+// RequireAccess is RequireMember with another way to check, which answers as
+// access.Check does.
+func RequireAccess(check func(ctx context.Context, boardID, userID string) (int, error), tokens *auth.TokenVerifier, param string, next http.HandlerFunc) http.HandlerFunc {
 	return tokens.RequireAuth(func(w http.ResponseWriter, req *http.Request) {
 		ctx := req.Context()
 		boardID := req.PathValue(param)
@@ -77,7 +91,7 @@ func RequireMember(db *dynamodb.Client, table string, tokens *auth.TokenVerifier
 			return
 		}
 
-		switch status, err := access.Check(ctx, db, table, boardID, user.ID); {
+		switch status, err := check(ctx, boardID, user.ID); {
 		case err != nil:
 			log.Printf("failed to check membership: %v", err)
 			http.Error(w, "failed to check membership", http.StatusInternalServerError)
@@ -127,7 +141,7 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	_, err = h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+	board := &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
 			{
 				Put: &types.Put{
@@ -156,15 +170,25 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 				},
 			},
 		},
-	})
-
-	if err != nil {
-		if clientid.Taken(err) {
-			http.Error(w, "an item with this id already exists", http.StatusConflict)
-			return
+	}
+	// Someone who opens it meanwhile could find it without its owner.
+	taken := false
+	err = h.boards.Exclusive(ctx, id, func(ctx context.Context) error {
+		ctx, cancel := Saving(ctx)
+		defer cancel()
+		_, err := h.db.TransactWriteItems(ctx, board)
+		if taken = clientid.Taken(err); taken {
+			return nil
 		}
+		return err
+	})
+	if taken {
+		http.Error(w, "an item with this id already exists", http.StatusConflict)
+		return
+	}
+	if err != nil {
 		log.Printf("failed to create board: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
 
@@ -546,10 +570,17 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	added, status, err := h.addMember(ctx, id, user.ID, invitee)
+	var added bool
+	var status int
+	err = h.boards.Exclusive(ctx, id, func(ctx context.Context) (err error) {
+		ctx, cancel := Saving(ctx)
+		defer cancel()
+		added, status, err = h.addMember(ctx, id, user.ID, invitee)
+		return err
+	})
 	if err != nil {
 		log.Printf("failed to invite member: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
 	if status != http.StatusOK {
@@ -599,9 +630,12 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if err := h.deleteItems(ctx, id, board.Owner); err != nil {
+	// A large board takes longer than Saving allows. Whoever waits for it gives up
+	// before that.
+	ctx = context.WithoutCancel(ctx)
+	if err := h.boards.Exclusive(ctx, id, func(ctx context.Context) error { return h.deleteItems(ctx, id, board.Owner) }); err != nil {
 		log.Printf("failed to delete board: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
 	h.broadcaster.Broadcast(ctx, id, broadcast.Message{Type: broadcast.BoardDeleted, ID: req.Header.Get(broadcast.ChangeIDHeader)})
@@ -714,25 +748,35 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	_, err = h.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: aws.String(h.table),
-		Key: map[string]types.AttributeValue{
-			"PK": &types.AttributeValueMemberS{Value: id},
-			"SK": &types.AttributeValueMemberS{Value: "META"},
-		},
-		UpdateExpression:          expr.Update(),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
-		ConditionExpression:       aws.String("attribute_exists(SK)"),
+	ctx = context.WithoutCancel(ctx)
+	missing := false
+	err = h.boards.Exclusive(ctx, id, func(ctx context.Context) error {
+		ctx, cancel := Saving(ctx)
+		defer cancel()
+		_, err := h.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName: aws.String(h.table),
+			Key: map[string]types.AttributeValue{
+				"PK": &types.AttributeValueMemberS{Value: id},
+				"SK": &types.AttributeValueMemberS{Value: "META"},
+			},
+			UpdateExpression:          expr.Update(),
+			ExpressionAttributeNames:  expr.Names(),
+			ExpressionAttributeValues: expr.Values(),
+			ConditionExpression:       aws.String("attribute_exists(SK)"),
+		})
+		var failed *types.ConditionalCheckFailedException
+		if missing = errors.As(err, &failed); missing {
+			return nil
+		}
+		return err
 	})
-	var missing *types.ConditionalCheckFailedException
-	if errors.As(err, &missing) {
+	if missing {
 		http.Error(w, "board not found", http.StatusNotFound)
 		return
 	}
 	if err != nil {
 		log.Printf("failed to update board: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), failureStatus(err))
 		return
 	}
 	h.broadcaster.Broadcast(ctx, id, broadcast.Message{

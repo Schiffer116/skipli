@@ -1,6 +1,7 @@
 package boardchange
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -22,7 +23,23 @@ type Handler struct {
 	table       string
 	tokens      *auth.TokenVerifier
 	store       *Store
+	memory      Memory
 	broadcaster broadcast.Broadcaster
+}
+
+// Memory is boards kept in front of the table: boardmemory.Memory.
+type Memory interface {
+	// Access answers whether someone may change a board, as access.Check does.
+	Access(ctx context.Context, boardID, userID string) (int, error)
+	// Change saves a change as Store.Apply does, if userID is a member at that
+	// moment, and refuses it with 403 otherwise.
+	Change(ctx context.Context, userID string, c Change) error
+}
+
+// KeepIn has the handler make its changes through memory.
+func (h *Handler) KeepIn(memory Memory) *Handler {
+	h.memory = memory
+	return h
 }
 
 func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, broadcaster broadcast.Broadcaster) *Handler {
@@ -30,8 +47,22 @@ func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, b
 }
 
 func (h *Handler) RegisterRoutes(router *http.ServeMux) {
-	router.HandleFunc("POST /boards/{boardId}/changes",
-		board.RequireMember(h.db, h.table, h.tokens, "boardId", h.post))
+	post := board.RequireMember(h.db, h.table, h.tokens, "boardId", h.post)
+	if h.memory != nil {
+		post = board.RequireAccess(h.memory.Access, h.tokens, "boardId", h.post)
+	}
+	router.HandleFunc("POST /boards/{boardId}/changes", post)
+}
+
+// apply saves a change, even if the browser has gone meanwhile.
+func (h *Handler) apply(ctx context.Context, c Change) error {
+	if h.memory == nil {
+		saving, cancel := board.Saving(ctx)
+		defer cancel()
+		return h.store.Apply(saving, c)
+	}
+	user, _ := auth.UserFromContext(ctx)
+	return h.memory.Change(ctx, user.ID, c)
 }
 
 // post applies the change in the body. A refusal answers with its status (see
@@ -47,7 +78,7 @@ func (h *Handler) post(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if err := h.store.Apply(req.Context(), change); err != nil {
+	if err := h.apply(req.Context(), change); err != nil {
 		status := Status(err)
 		if status == http.StatusInternalServerError {
 			log.Printf("failed to apply %s: %v", change.Type, err)
@@ -58,7 +89,7 @@ func (h *Handler) post(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	h.broadcaster.Broadcast(req.Context(), change.BoardID, broadcast.Message{
+	h.broadcaster.Broadcast(context.WithoutCancel(req.Context()), change.BoardID, broadcast.Message{
 		Type:   broadcast.Change,
 		ID:     req.Header.Get(broadcast.ChangeIDHeader),
 		Change: change,
