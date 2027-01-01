@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const (
@@ -48,11 +51,41 @@ type TokenVerifier struct {
 
 func NewTokenVerifier(ctx context.Context, region, poolID, clientID string) (*TokenVerifier, error) {
 	issuer := fmt.Sprintf("https://cognito-idp.%s.amazonaws.com/%s", region, poolID)
-	keys, err := keyfunc.NewDefaultCtx(ctx, []string{issuer + "/.well-known/jwks.json"})
+	keys, err := fetchKeys(ctx, issuer+"/.well-known/jwks.json")
 	if err != nil {
 		return nil, err
 	}
 	return NewTokenVerifierWithKeyfunc(keys.Keyfunc, issuer, clientID), nil
+}
+
+// fetchKeys fetches the signing keys, and again each hour and for a token signed
+// with an unknown one. If that fails, it goes on with the keys it has, or none.
+func fetchKeys(ctx context.Context, url string) (keyfunc.Keyfunc, error) {
+	var fetched atomic.Pointer[keyfunc.Keyfunc] // nil during the first attempt
+	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{url}, keyfunc.Override{
+		RefreshErrorHandlerFunc: func(string) func(context.Context, error) {
+			return func(ctx context.Context, err error) {
+				if keys := fetched.Load(); keys == nil || !hasKeys(ctx, *keys) {
+					requestlog.Error(ctx, "no signing keys, so nobody counts as signed in", err)
+					return
+				}
+				// A Lambda is frozen between requests, so a refresh often times out
+				// on waking. The keys from before stay in use.
+				requestlog.Warn(ctx, "failed to refresh the signing keys", err)
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	fetched.Store(&keys)
+	return keys, nil
+}
+
+func hasKeys(ctx context.Context, keys keyfunc.Keyfunc) bool {
+	// The context has often expired, which is why the refresh failed.
+	all, err := keys.Storage().KeyReadAll(context.WithoutCancel(ctx))
+	return err == nil && len(all) > 0
 }
 
 // NewTokenVerifierWithKeyfunc is NewTokenVerifier with the signing keys
@@ -136,6 +169,7 @@ func (t *TokenVerifier) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}
+		requestlog.SetUser(req.Context(), user.ID)
 
 		if owner := req.Header.Get(SessionOwnerHeader); owner != "" {
 			if !user.Is(owner) {
