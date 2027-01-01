@@ -1,0 +1,113 @@
+package board
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/Schiffer116/skipli/api/internal/access"
+	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/broadcast"
+)
+
+// removeMember ends someone's membership: the owner can remove anyone else, and
+// everyone else only themselves. It can be repeated, which also finishes one
+// that failed partway. So it doesn't ask that the caller is still a member, and
+// someone who never was may "leave" too, which changes nothing.
+func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+	boardID, memberID := req.PathValue("id"), req.PathValue("memberId")
+
+	user, ok := auth.UserFromContext(ctx)
+	if !ok {
+		http.Error(w, "missing user in context", http.StatusInternalServerError)
+		return
+	}
+
+	meta, err := h.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(h.table),
+		Key:       access.Key(boardID, "META"),
+	})
+	if err != nil {
+		log.Printf("failed to get board: %v", err)
+		http.Error(w, "failed to get board", http.StatusInternalServerError)
+		return
+	}
+	owner, ok := meta.Item["Owner"].(*types.AttributeValueMemberS)
+	if !ok {
+		http.NotFound(w, req)
+		return
+	}
+	if user.ID != owner.Value && user.ID != memberID {
+		http.Error(w, "only the owner can remove someone else", http.StatusForbidden)
+		return
+	}
+	if memberID == owner.Value {
+		http.Error(w, "the owner can't leave the board, only delete it", http.StatusForbidden)
+		return
+	}
+
+	// From here on it is finished even if the caller is gone.
+	ctx = context.WithoutCancel(ctx)
+	err = h.deleteMembership(ctx, boardID, owner.Value, memberID)
+	if failedCondition(err) {
+		http.NotFound(w, req)
+		return
+	}
+	if err != nil {
+		log.Printf("failed to remove member: %v", err)
+		http.Error(w, "failed to remove member", http.StatusInternalServerError)
+		return
+	}
+	if err := h.broadcaster.Disconnect(ctx, boardID, memberID); err != nil {
+		log.Printf("failed to disconnect removed member: %v", err)
+		http.Error(w, "failed to disconnect the removed member, try again", http.StatusInternalServerError)
+		return
+	}
+	h.broadcaster.Broadcast(ctx, boardID, broadcast.Message{Type: broadcast.MemberRemoved, Member: memberID})
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxRemovalAttempts bounds how often a removal that meets another write of the
+// same items, such as the same removal, is tried.
+const maxRemovalAttempts = 5
+
+// deleteMembership deletes a membership that isn't the owner's, provided the
+// board still has that owner. One that doesn't exist counts as deleted.
+func (h *Handler) deleteMembership(ctx context.Context, boardID, ownerID, memberID string) error {
+	for attempt := 1; ; attempt++ {
+		_, err := h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+			TransactItems: []types.TransactWriteItem{
+				{ConditionCheck: &types.ConditionCheck{
+					TableName:                 aws.String(h.table),
+					Key:                       access.Key(boardID, "META"),
+					ConditionExpression:       aws.String("#owner = :owner"),
+					ExpressionAttributeNames:  map[string]string{"#owner": "Owner"},
+					ExpressionAttributeValues: map[string]types.AttributeValue{":owner": &types.AttributeValueMemberS{Value: ownerID}},
+				}},
+				{Delete: &types.Delete{TableName: aws.String(h.table), Key: access.Key(boardID, "MEMBER#"+memberID)}},
+			},
+		})
+		if attempt == maxRemovalAttempts || !canceledFor(err, "TransactionConflict") {
+			return err
+		}
+		time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)
+	}
+}
+
+func failedCondition(err error) bool { return canceledFor(err, "ConditionalCheckFailed") }
+
+// canceledFor says whether a transaction was canceled for the reason.
+func canceledFor(err error, reason string) bool {
+	var canceled *types.TransactionCanceledException
+	return errors.As(err, &canceled) && slices.ContainsFunc(canceled.CancellationReasons,
+		func(r types.CancellationReason) bool { return aws.ToString(r.Code) == reason })
+}

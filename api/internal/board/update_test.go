@@ -42,6 +42,8 @@ func (s *sentMessages) Broadcast(_ context.Context, boardID string, m broadcast.
 	*s = append(*s, m)
 }
 
+func (s *sentMessages) Disconnect(context.Context, string, string) error { return nil }
+
 func TestRenameIsBroadcastUnderTheSendersChangeID(t *testing.T) {
 	fake := awsfake.New(t, func(string, map[string]any) (int, any) { return 200, map[string]any{} })
 	var sent sentMessages
@@ -294,3 +296,5 @@ func TestDeletingABoardFinishesTheMembershipsFirst(t *testing.T) {
 type broadcasterFunc func()
 
 func (f broadcasterFunc) Broadcast(context.Context, string, broadcast.Message) { f() }
+
+func (f broadcasterFunc) Disconnect(context.Context, string, string) error { return nil }

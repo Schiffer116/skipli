@@ -53,6 +53,7 @@ func (h *Handler) RegisterRoutes(router *http.ServeMux) {
 	router.HandleFunc("PUT /boards/{id}/favorite", h.member(h.favorite))
 	router.HandleFunc("POST /boards/{id}/invite", h.member(h.invite))
 	router.HandleFunc("DELETE /boards/{id}", h.member(h.delete))
+	router.HandleFunc("DELETE /boards/{id}/members/{memberId}", h.tokens.RequireAuth(h.removeMember))
 }
 
 func (h *Handler) member(next http.HandlerFunc) http.HandlerFunc {
@@ -285,12 +286,16 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	favorites := map[string]bool{}
 	favoriteOrders := map[string]float64{}
 	for _, item := range items {
-		if item.SK == "META" {
-			memberBoards = append(memberBoards, item.Board)
-		} else {
+		if item.SK != "META" {
 			orders[item.PK] = item.Order
 			favorites[item.PK] = item.IsFavorite
 			favoriteOrders[item.PK] = item.FavoriteAt
+		}
+	}
+	for _, item := range items {
+		// The index may still name a board that the caller has just left.
+		if _, member := orders[item.PK]; member && item.SK == "META" {
+			memberBoards = append(memberBoards, item.Board)
 		}
 	}
 	for i := range memberBoards {

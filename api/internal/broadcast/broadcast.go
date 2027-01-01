@@ -18,6 +18,8 @@ const (
 	BoardDeleted = "deleted"
 	// PresenceChanged carries who has the board open now.
 	PresenceChanged = "presence"
+	// MemberRemoved says that someone left the board or was removed from it.
+	MemberRemoved = "memberRemoved"
 )
 
 type Message struct {
@@ -28,6 +30,8 @@ type Message struct {
 	Board  *Detail `json:"board,omitempty"`
 	// People is everyone with the board open, for PresenceChanged.
 	People []Person `json:"people,omitempty"`
+	// Member is the id of who is no longer a member, for MemberRemoved.
+	Member string `json:"member,omitempty"`
 }
 
 // Person is a member with a board open.
@@ -47,6 +51,10 @@ type Detail struct {
 // best-effort: a failed push never fails the save it follows.
 type Broadcaster interface {
 	Broadcast(ctx context.Context, boardID string, message Message)
+	// Disconnect ends the connections that someone who is no longer a member
+	// has open on the board, and tells them so. Unlike a push it must not fail
+	// unnoticed: without an error, nothing more of the board reaches them.
+	Disconnect(ctx context.Context, boardID, userID string) error
 }
 
 // Roster says who has a board open right now: one Person each, however many
