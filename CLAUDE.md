@@ -40,6 +40,14 @@ chrome-devtools-axi quirks:
 `--url http://localhost:3417`; sign in without a terminal with `login <address>`,
 `scripts/e2e-code`, `login --code <code>`).
 
+# The deployed Development site
+
+It has a private link, described under "Private link" in `README.md`. With
+`public_access = false` the site, its API and `skipli-cli --env dev` answer 503
+without the link's key. That is not an outage. Testing as above, with a local API
+and UI, needs no key. Never print the link or the key, or put them on a command
+line.
+
 # Architecture diagram
 
 When a change alters the architecture (`infra/` resources or how they

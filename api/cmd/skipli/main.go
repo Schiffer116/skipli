@@ -26,7 +26,7 @@ func main() {
 	router := server.NewRouter(c, rt)
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
-		lambda.Start(dispatch(router, rt.Handle))
+		lambda.Start(requireOrigin(os.Getenv("ORIGIN_SECRET"), dispatch(router, rt.Handle)))
 		return
 	}
 

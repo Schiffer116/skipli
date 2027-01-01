@@ -163,7 +163,15 @@ func run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	e.client = &client{base: base, http: o.HTTPClient, path: path, sess: sess}
+	// The API never redirects, and following one could send the cookies over HTTP
+	// or to a subdomain.
+	httpClient := *o.HTTPClient
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	e.client = &client{base: base, http: &httpClient, path: path, sess: sess}
+	// Only Development is private. The key goes nowhere else.
+	if envKey == "dev" {
+		e.client.accessKey = o.Getenv("SKIPLI_ACCESS_KEY")
+	}
 	return cmd.run(ctx, e, &args{pos: pos, fs: fs})
 }
 
