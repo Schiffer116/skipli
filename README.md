@@ -295,10 +295,17 @@ each time. This is off everywhere, and can't be switched on for the Lambda.
 
 | Variable | Values |
 |---|---|
-| `BOARD_MEMORY` | `off` (default) or `on` |
+| `BOARD_MEMORY` | `off` (default), `check` or `on` |
 | `BOARD_MEMORY_LIMIT` | how many MiB of boards to keep, 350 by default. The ones unused the longest go first |
 
-**The server then has to be the only one that writes to its table.** If a Lambda or
+`check` keeps the boards too, but answers from the table and logs where the two
+differ (`differs from the table`). It is no faster than `off`, and opening a board
+costs twice the read units, as it reads consistently. It shows whether the
+memory can be trusted, and may run with Development's table:
+`BOARD_MEMORY=check make -C api run`. What somebody else writes there is logged as a
+difference as well.
+
+**With `on` the server has to be the only one that writes to its table.** If a Lambda or
 another server writes too, people are shown old boards. So never switch it on with
 Development's table, as `make -C api run` uses it: only with a table of its own, such
 as the stand-in of `benchmark/compare_revisions.sh`.

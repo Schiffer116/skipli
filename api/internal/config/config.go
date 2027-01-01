@@ -34,9 +34,8 @@ type Config struct {
 	Tokens     *auth.TokenVerifier
 	// BoardDecoder decodes a board when it is opened.
 	BoardDecoder board.Decoder
-	// BoardMemoryLimit is how many bytes of boards a server keeps in memory, or
-	// 0 for none.
-	BoardMemoryLimit int64
+	// BoardMemory is how a server keeps boards in memory.
+	BoardMemory boardmemory.Setting
 	// InvitationMailer is nil where EMAIL_FROM and APP_URL aren't both set, as
 	// on a Server Deployment: invitations then work without a mail.
 	InvitationMailer *invitation.Mailer
@@ -61,12 +60,15 @@ func Load() Config {
 	}
 	log.Printf("board decoder: %s", decoder)
 
-	memoryLimit, err := boardmemory.ParseLimit(os.Getenv("BOARD_MEMORY"), os.Getenv("BOARD_MEMORY_LIMIT"), os.Getenv("AWS_LAMBDA_RUNTIME_API") != "")
+	memory, err := boardmemory.ParseSetting(os.Getenv("BOARD_MEMORY"), os.Getenv("BOARD_MEMORY_LIMIT"), os.Getenv("AWS_LAMBDA_RUNTIME_API") != "")
 	if err != nil {
 		log.Fatalf("BOARD_MEMORY: %v", err)
 	}
-	if memoryLimit > 0 {
-		log.Printf("board memory: on, up to %d MiB; nothing else may write to the table %s, or people are shown old boards", memoryLimit>>20, table)
+	switch {
+	case memory.Check:
+		log.Printf("board memory: check, up to %d MiB; what others write to the table %s is logged as a difference", memory.Limit>>20, table)
+	case memory.Limit > 0:
+		log.Printf("board memory: on, up to %d MiB; nothing else may write to the table %s, or people are shown old boards", memory.Limit>>20, table)
 	}
 
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(newHTTPClient()))
@@ -93,7 +95,7 @@ func Load() Config {
 		PoolRegion:       poolRegion,
 		Tokens:           tokens,
 		BoardDecoder:     decoder,
-		BoardMemoryLimit: memoryLimit,
+		BoardMemory:      memory,
 		InvitationMailer: invitation.NewMailer(ses, db, table, os.Getenv("EMAIL_FROM"), os.Getenv("APP_URL")),
 	}
 }

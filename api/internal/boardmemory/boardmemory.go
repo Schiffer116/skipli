@@ -72,6 +72,8 @@ type Memory struct {
 	doubts  doubts
 	// waitLimit is how long a request waits for others of the same board.
 	waitLimit time.Duration
+	// check is set by NewCheck.
+	check bool
 }
 
 func New(db *dynamodb.Client, table string, reader *board.Reader, store copystore.Store[*Copy]) *Memory {
@@ -86,6 +88,9 @@ func New(db *dynamodb.Client, table string, reader *board.Reader, store copystor
 // Open gives back the board as board.Reader.Read does, from a copy if there is
 // one. It waits for a write of Exclusive, but never for an edit being saved.
 func (m *Memory) Open(ctx context.Context, boardID, userID string) (board.Whole, int, error) {
+	if m.check {
+		return m.openChecked(ctx, boardID, userID)
+	}
 	c, usable := m.look(ctx, boardID)
 	if c.Present {
 		return shown(c.Value, userID)
@@ -160,6 +165,9 @@ func (m *Memory) load(ctx context.Context, boardID, userID string) (whole board.
 
 // Access answers whether someone may open a board, as access.Check does.
 func (m *Memory) Access(ctx context.Context, boardID, userID string) (int, error) {
+	if m.check {
+		return access.Check(ctx, m.db, m.table, boardID, userID)
+	}
 	_, status, err := m.Open(ctx, boardID, userID)
 	return status, err
 }
@@ -184,7 +192,7 @@ func (m *Memory) Change(ctx context.Context, userID string, c boardchange.Change
 	defer cancel()
 
 	held, _ := m.look(saving, c.BoardID)
-	if held.Present {
+	if held.Present && !m.check {
 		if !isMember(held.Value, userID) {
 			return errNotMember
 		}

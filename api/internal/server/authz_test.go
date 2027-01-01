@@ -313,7 +313,7 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 						lookup = "Query"
 					}
 					// With boards in memory, so does an edit of one not held.
-					inMemory := testCopies() != nil && strings.HasSuffix(r.path, "/changes")
+					inMemory := testCopies().store != nil && strings.HasSuffix(r.path, "/changes")
 					for _, call := range calls {
 						if call != lookup && !(inMemory && call == "Query") {
 							t.Errorf("rejected request made a %s call: %v", call, calls)
@@ -373,7 +373,7 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 			t.Errorf("got %d %s\nwant 200 %s", rec.Code, got, want)
 		}
 		// The requests before may have left the board in memory.
-		if got := strings.Join(calls, ","); got != "Query,BatchGetItem" && (testCopies() == nil || got != "BatchGetItem") {
+		if got := strings.Join(calls, ","); got != "Query,BatchGetItem" && (testCopies().store == nil || got != "BatchGetItem") {
 			t.Errorf("calls = %s, want Query,BatchGetItem", got)
 		}
 	})

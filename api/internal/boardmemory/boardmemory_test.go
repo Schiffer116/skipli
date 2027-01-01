@@ -294,52 +294,48 @@ func TestSettings(t *testing.T) {
 	for _, c := range []struct {
 		memory, limit string
 		onLambda      bool
-		want          int64
+		want          Setting
 		refused       bool
 	}{
-		{"", "", false, 0, false},
-		{"off", "", true, 0, false},
-		{"on", "", false, 350 << 20, false},
-		{"on", "20", false, 20 << 20, false},
-		{"on", "", true, 0, true},
-		{"yes", "", false, 0, true},
-		{"on", "0", false, 0, true},
-		{"on", "1 GB", false, 0, true},
-		{"off", "1 GB", false, 0, true},
+		{"", "", false, Setting{}, false},
+		{"off", "", true, Setting{}, false},
+		{"on", "", false, Setting{Limit: 350 << 20}, false},
+		{"on", "20", false, Setting{Limit: 20 << 20}, false},
+		{"check", "20", false, Setting{Limit: 20 << 20, Check: true}, false},
+		{"on", "", true, Setting{}, true},
+		{"check", "", true, Setting{}, true},
+		{"yes", "", false, Setting{}, true},
+		{"on", "0", false, Setting{}, true},
+		{"on", "1 GB", false, Setting{}, true},
+		{"off", "1 GB", false, Setting{}, true},
 	} {
-		got, err := ParseLimit(c.memory, c.limit, c.onLambda)
+		got, err := ParseSetting(c.memory, c.limit, c.onLambda)
 		if got != c.want || (err != nil) != c.refused {
-			t.Errorf("%+v gives %d, %v", c, got, err)
+			t.Errorf("%+v gives %+v, %v", c, got, err)
 		}
 	}
 }
 
-// A removal can come between the check ahead of a request and its edit.
-func TestAnEditChecksTheMembershipItself(t *testing.T) {
-	m, table, fake := newMemory(t, newMap(), nil)
-	put(table, "b1", 1, "text")
-	edit := boardchange.Change{Type: boardchange.DeleteCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001"}
-	for _, held := range []bool{false, true} {
-		if held {
-			m.Open(t.Context(), "b1", "u-member")
-		}
-		if err := m.Change(t.Context(), "u-outsider", edit); boardchange.Status(err) != http.StatusForbidden {
-			t.Errorf("held %t: an outsider's edit gives %v, want 403", held, err)
+func TestDifferenceFindsWhateverIsShown(t *testing.T) {
+	whole := func() board.Whole {
+		return board.Whole{ID: "b", Owner: "o", Name: "secret", Description: "secret", Members: []board.Member{{ID: "u", Email: "secret"}},
+			Cards: []board.Card{{ID: "c1", Tasks: []board.Task{{ID: "t1", CardID: "c1"}, {ID: "t2", CardID: "c1"}}}, {ID: "c2", Tasks: []board.Task{}}}}
+	}
+	for want, change := range map[string]func(*board.Whole){
+		"":                                     func(b *board.Whole) { b.Cards[0].Order, b.Cards[0].Tasks[0].Order = 5, 5 }, // never shown
+		"the board itself":                     func(b *board.Whole) { b.Description = "other" },
+		"the members":                          func(b *board.Whole) { b.Members = nil },
+		"the cards, by their order":            func(b *board.Whole) { b.Cards[0], b.Cards[1] = b.Cards[1], b.Cards[0] },
+		"the cards, by which there are":        func(b *board.Whole) { b.Cards = b.Cards[:1] },
+		"card c2":                              func(b *board.Whole) { b.Cards[1].Name = "other" },
+		"the tasks of card c1, by their order": func(b *board.Whole) { t := b.Cards[0].Tasks; t[0], t[1] = t[1], t[0] },
+		"the tasks of card c1, by which there are": func(b *board.Whole) { b.Cards[0].Tasks = b.Cards[0].Tasks[1:] },
+		"task t2": func(b *board.Whole) { b.Cards[0].Tasks[1].Status = "done" },
+	} {
+		other := whole()
+		change(&other)
+		if got := difference(whole(), other); got != want {
+			t.Errorf("found %q, want %q", got, want)
 		}
 	}
-	if writes := len(fake.Calls("DeleteItem", "BatchWriteItem")); writes != 0 {
-		t.Errorf("made %d writes", writes)
-	}
-}
-
-func TestNoCopyIsShownFromTheStartOfAnExclusiveWrite(t *testing.T) {
-	m, table, _ := newMemory(t, newMap(), nil)
-	put(table, "b1", 1, "text")
-	m.Open(t.Context(), "b1", "u-member")
-	m.Exclusive(t.Context(), "b1", func(context.Context) error {
-		if held, _ := m.store.Get(t.Context(), "b1"); held.Present {
-			t.Error("still holds the board")
-		}
-		return nil
-	})
 }

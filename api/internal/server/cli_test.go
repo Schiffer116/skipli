@@ -178,7 +178,7 @@ func newCLIHarness(t *testing.T) *cliHarness {
 	// No board is kept in memory, where it would show the writes that this table
 	// only records.
 	router := newRouter(h.fake.DynamoDB(), h.fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli",
-		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder, nil, nil)
+		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder, boardCopies{}, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/changes") {
 			data, _ := io.ReadAll(r.Body)

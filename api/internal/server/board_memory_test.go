@@ -54,6 +54,10 @@ var memoryKey = sync.OnceValue(func() *rsa.PrivateKey {
 })
 
 func newMemoryFixture(t *testing.T, copies copystore.Store[*boardmemory.Copy]) *memoryFixture {
+	return newFixture(t, boardCopies{store: copies})
+}
+
+func newFixture(t *testing.T, copies boardCopies) *memoryFixture {
 	if os.Getenv("TEST_BOARD_COPIES") != "" {
 		t.Skip("chooses its stores itself")
 	}
@@ -82,11 +86,11 @@ func newMemoryFixture(t *testing.T, copies copystore.Store[*boardmemory.Copy]) *
 		return f.table.Respond(op, body)
 	})
 	verifier := auth.NewTokenVerifierWithKeyfunc(func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, testIssuer, testClientID)
-	router := func(copies copystore.Store[*boardmemory.Copy]) http.Handler {
+	router := func(copies boardCopies) http.Handler {
 		return newRouter(f.fake.DynamoDB(), f.fake.Cognito(), verifier, "us-east-1_test", testClientID, "Skipli",
 			func(context.Context, string) bool { return true }, f.broadcasts, f.broadcasts, testDecoder, copies, nil)
 	}
-	f.kept, f.plain = router(copies), router(nil)
+	f.kept, f.plain = router(copies), router(boardCopies{})
 	return f
 }
 

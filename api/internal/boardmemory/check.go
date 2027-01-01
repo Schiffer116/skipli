@@ -1,0 +1,109 @@
+package boardmemory
+
+import (
+	"cmp"
+	"context"
+	"log"
+	"net/http"
+	"slices"
+
+	"github.com/Schiffer116/skipli/api/internal/board"
+)
+
+// NewCheck makes a Memory that decides nothing: each answer and each membership
+// comes from the table. It keeps boards as ever and logs where they differ from
+// the table, which is either a fault of this package or the work of another writer.
+// So it may run on a table that others write to.
+func NewCheck(m *Memory) *Memory {
+	m.check = true
+	return m
+}
+
+// openChecked reads a board from the table and compares it with the copy, if there
+// is one. It does so in the board's turn, as an edit that is saved but not yet
+// followed by the copy would look like a difference.
+func (m *Memory) openChecked(ctx context.Context, boardID, userID string) (board.Whole, int, error) {
+	turn := m.lock(ctx, boardID)
+	if turn == nil {
+		return m.reader.Read(ctx, boardID, userID, true)
+	}
+	defer turn.unlock()
+	held, usable := m.look(ctx, boardID)
+	from := held.Version
+	if usable && !held.Present {
+		var err error
+		if from, err = m.store.Drop(ctx, boardID, 0); err != nil {
+			usable = false
+		}
+	}
+	whole, status, err := m.reader.Read(ctx, boardID, userID, true)
+	if err != nil || !usable {
+		return whole, status, err
+	}
+	what := ""
+	if held.Present {
+		expected, expectedStatus, _ := shown(held.Value, userID)
+		if expectedStatus != status {
+			what = "access of " + userID
+		} else {
+			what = difference(expected, whole)
+		}
+		if what == "" {
+			return whole, status, nil
+		}
+		log.Printf("the memory of board %s differs from the table: %s", boardID, what)
+	}
+	if status == http.StatusOK {
+		m.store.Replace(ctx, boardID, from, &Copy{Board: whole})
+	} else if what != "" {
+		m.drop(ctx, boardID, 0)
+	}
+	return whole, status, nil
+}
+
+// difference names the first thing in which two boards are shown differently, or
+// nothing. It holds ids only, as it is for the log.
+func difference(a, b board.Whole) string {
+	if a.ID != b.ID || a.Owner != b.Owner || a.Name != b.Name || a.Description != b.Description {
+		return "the board itself"
+	}
+	if !slices.Equal(a.Members, b.Members) {
+		return "the members"
+	}
+	id := func(c board.Card) string { return c.ID }
+	if what := order(a.Cards, b.Cards, id); what != "" {
+		return "the cards, " + what
+	}
+	for i, card := range a.Cards {
+		other := b.Cards[i]
+		if card.Name != other.Name || card.Description != other.Description {
+			return "card " + card.ID
+		}
+		if what := order(card.Tasks, other.Tasks, func(t board.Task) string { return t.ID }); what != "" {
+			return "the tasks of card " + card.ID + ", " + what
+		}
+		for j, task := range card.Tasks {
+			theirs := other.Tasks[j]
+			task.Order, theirs.Order = 0, 0 // not shown, and not kept up to date
+			if task != theirs {
+				return "task " + task.ID
+			}
+		}
+	}
+	return ""
+}
+
+// order says how the ids of two lists differ, or nothing.
+func order[T any](a, b []T, id func(T) string) string {
+	same := func(x, y T) bool { return id(x) == id(y) }
+	if slices.EqualFunc(a, b, same) {
+		return ""
+	}
+	sorted := func(list []T) []T {
+		return slices.SortedFunc(slices.Values(list), func(x, y T) int { return cmp.Compare(id(x), id(y)) })
+	}
+	if slices.EqualFunc(sorted(a), sorted(b), same) {
+		return "by their order"
+	}
+	return "by which there are"
+}

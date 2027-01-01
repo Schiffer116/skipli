@@ -68,7 +68,7 @@ func TestARemovedMembersInvitationUnderWayGivesNoAccess(t *testing.T) {
 				}
 				// In memory, a removal waits for an invitation that is being saved,
 				// which then was made while u-member still was one.
-				if testCopies() != nil && invitee == "u-second" && got == 200 && f.isMember("u-second") && !f.isMember("u-member") {
+				if testCopies().store != nil && invitee == "u-second" && got == 200 && f.isMember("u-second") && !f.isMember("u-member") {
 					continue
 				}
 				if f.isMember("u-member") || f.isMember("u-second") {

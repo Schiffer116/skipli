@@ -218,7 +218,7 @@ func TestCreatingABoardLogsNothingOfIt(t *testing.T) {
 		t.Fatalf("answered %d", rec.Code)
 	}
 	// Boards in memory log that their store fails, where the tests make it.
-	if text := logged.String(); text != "" && (testCopies() == nil || strings.Contains(text, "Secret")) {
+	if text := logged.String(); text != "" && (testCopies().store == nil || strings.Contains(text, "Secret")) {
 		t.Errorf("logged %q", text)
 	}
 }

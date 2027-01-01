@@ -12,8 +12,12 @@ import (
 
 // testCopies is where the tests of this package keep boards, named by
 // TEST_BOARD_COPIES: nowhere, unless it is set. `make test` runs them with each.
-func testCopies() copystore.Store[*boardmemory.Copy] {
-	return newCopies(os.Getenv("TEST_BOARD_COPIES"))
+func testCopies() boardCopies {
+	kind := os.Getenv("TEST_BOARD_COPIES")
+	if kind == "check" {
+		return boardCopies{newCopies("map"), true}
+	}
+	return boardCopies{store: newCopies(kind)}
 }
 
 func newCopies(kind string) copystore.Store[*boardmemory.Copy] {

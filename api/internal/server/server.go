@@ -27,18 +27,24 @@ func NewRouter(c config.Config, rt interface {
 	idp := cognitoidentityprovider.NewFromConfig(c.AWS, func(o *cognitoidentityprovider.Options) {
 		o.Region = c.PoolRegion
 	})
-	var copies copystore.Store[*boardmemory.Copy]
-	if c.BoardMemoryLimit > 0 {
-		copies = copystore.NewMap(c.BoardMemoryLimit, (*boardmemory.Copy).Size)
+	copies := boardCopies{check: c.BoardMemory.Check}
+	if c.BoardMemory.Limit > 0 {
+		copies.store = copystore.NewMap(c.BoardMemory.Limit, (*boardmemory.Copy).Size)
 	}
 	return newRouter(c.DB, idp, c.Tokens, c.PoolID, c.ClientID, c.Table, auth.CanReceiveMail, rt, rt, c.BoardDecoder, copies, c.InvitationMailer)
 }
 
+// boardCopies is where boards are kept in front of the table, if store is set, and
+// whether they are only checked.
+type boardCopies struct {
+	store copystore.Store[*boardmemory.Copy]
+	check bool
+}
+
 // newRouter wires the routes onto already-built clients, so tests can run the
 // real router against fakes. canReceiveMail stands in for the invite
-// address's DNS check. copies is where boards are kept in front of the table, or
-// nil.
-func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens *auth.TokenVerifier, poolID, clientID, tableName string, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, roster broadcast.Roster, decoder board.Decoder, copies copystore.Store[*boardmemory.Copy], invitations *invitation.Mailer) http.Handler {
+// address's DNS check.
+func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens *auth.TokenVerifier, poolID, clientID, tableName string, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, roster broadcast.Roster, decoder board.Decoder, copies boardCopies, invitations *invitation.Mailer) http.Handler {
 	router := http.NewServeMux()
 
 	users := auth.NewDirectory(idp, poolID)
@@ -47,8 +53,11 @@ func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens 
 	profile.NewHandler(profiles, tokens).RegisterRoutes(router)
 	boards := board.NewHandler(db, tableName, tokens, users, profiles, canReceiveMail, broadcaster, decoder, invitations)
 	changes := boardchange.NewHandler(db, tableName, tokens, broadcaster)
-	if copies != nil {
-		memory := boardmemory.New(db, tableName, board.NewReader(db, tableName, decoder), copies)
+	if copies.store != nil {
+		memory := boardmemory.New(db, tableName, board.NewReader(db, tableName, decoder), copies.store)
+		if copies.check {
+			memory = boardmemory.NewCheck(memory)
+		}
 		boards.KeepIn(memory)
 		changes.KeepIn(memory)
 	}
