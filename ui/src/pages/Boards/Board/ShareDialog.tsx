@@ -56,6 +56,7 @@ export default function ShareDialog({
     setFailed(false);
     try {
       const res = await apiFetch(`/api/boards/${boardId}/invite`, {
+        owner: me.id,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: address }),

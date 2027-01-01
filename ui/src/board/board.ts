@@ -134,7 +134,7 @@ export function openBoard(
           save();
         };
       }
-      const leave = socket.join(boardId);
+      const leave = socket.join(boardId, userId);
       const stopReceiving = socket.onChange(receive);
       const stopCatchingUp = socket.onOpen((opened) => {
         if (opened === boardId) void catchUp();

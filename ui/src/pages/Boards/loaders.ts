@@ -18,7 +18,12 @@ import { throwIfNotOk } from "@/utils/throwIfNotOk";
 import { isUnreachable } from "@/utils/unreachable";
 
 import type { Board } from "./BoardList/BoardList";
-import { apiFetch, isRefreshFailure } from "@/utils/apiFetch";
+import {
+  apiFetch,
+  isRefreshFailure,
+  isSessionOf,
+  isSomeoneElsesSession,
+} from "@/utils/apiFetch";
 import { fetchBoard, type FetchedBoard } from "@/board/fetch";
 import { applyToList, type BoardList } from "@/offline/changes";
 import {
@@ -47,7 +52,7 @@ import { GUEST, moveGuestInto, startGuestCopy } from "@/offline/guest";
 import { socket } from "@/utils/socket";
 import { finishSignOut } from "@/offline/signOut";
 import { isOffline } from "@/offline/network";
-import { pending, startPending } from "@/offline/pending";
+import { pending, resumePending, startPending } from "@/offline/pending";
 
 export type Favorite = Pick<Board, "id" | "name" | "owner">;
 
@@ -101,8 +106,8 @@ async function readBoardList(userId: string, res: Response) {
 type LoadedList = BoardList & { failed?: "session" | "other" };
 
 async function fetchBoardList(userId: string): Promise<LoadedList> {
-  const res = await apiFetch("/api/boards");
-  if (!res.ok && res.status !== 401) {
+  const res = await apiFetch("/api/boards", { owner: userId });
+  if (!res.ok && res.status !== 401 && !isSomeoneElsesSession(res)) {
     const list = await loadList(userId);
     if (list) {
       const { boards, teamBoards } = list;
@@ -111,7 +116,9 @@ async function fetchBoardList(userId: string): Promise<LoadedList> {
     }
   }
   throwIfNotOk(res);
-  return readBoardList(userId, res);
+  const list = await readBoardList(userId, res);
+  if (isSessionOf(res, userId)) resumePending(userId);
+  return list;
 }
 
 // The board list for the page that shows it: asked for once the changes made
@@ -167,7 +174,9 @@ const whileSignedIn =
     throw redirect("/login");
   };
 
-let signedIn: { me: Promise<Me>; session: AbortSignal } | null = null;
+type SignedIn = { me: Promise<Me>; session: AbortSignal; userId?: string };
+
+let signedIn: SignedIn | null = null;
 
 // Who is signed in, asked once and shared by every loader: the router runs
 // parent and child loaders at the same time, so none can rely on another
@@ -177,12 +186,18 @@ let signedIn: { me: Promise<Me>; session: AbortSignal } | null = null;
 function getMe(): Promise<Me> {
   const session = sessionSignal();
   if (signedIn?.session === session) return signedIn.me;
-  const asked = {
+  const asked: SignedIn = {
     session,
-    me: findMe().catch((error) => {
-      if (signedIn === asked) signedIn = null;
-      throw error;
-    }),
+    me: findMe().then(
+      (me) => {
+        asked.userId = me.id;
+        return me;
+      },
+      (error) => {
+        if (signedIn === asked) signedIn = null;
+        throw error;
+      },
+    ),
   };
   signedIn = asked;
   return asked.me;
@@ -220,7 +235,7 @@ async function meFromServer(): Promise<Me> {
   }
 
   const before = signOuts();
-  const res = await apiFetch("/api/me");
+  const res = await apiFetch("/api/me", { owner: null });
   throwIfNotOk(res);
 
   const me: Me = await res.json();
@@ -368,12 +383,15 @@ async function loadBoardView({
   // The board's socket opens alongside loading it (someone was signed in
   // here, so it likely will), so it may already be carrying changes when
   // the board is read, and nothing saved meanwhile can be missed.
+  const expected = signedIn?.userId ?? activeUser();
   const leaveEarly =
-    !isOffline() && !isGuest() && activeUser()
-      ? socket.joinEarly(boardId)
+    !isOffline() && !isGuest() && expected
+      ? socket.joinEarly(boardId, expected)
       : () => {};
   try {
     const userId = (await getMe()).id;
+    // It was opened for someone else, so the board opens its own.
+    if (userId !== expected) leaveEarly();
     const saved = await loadBoard(userId, boardId);
 
     // The board this device last saw shows at once, rather than waiting on

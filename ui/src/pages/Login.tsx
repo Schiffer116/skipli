@@ -2,12 +2,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Loader2 } from "lucide-react";
-import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 
 import AuthShell from "@/components/AuthShell";
 import { setGuestState } from "@/offline/session";
 import { finishSignOut } from "@/offline/signOut";
+import { SOMEONE_ELSE } from "@/utils/throwIfNotOk";
 import { forgetMe } from "./Boards/loaders";
 import { sendCode } from "./sendCode";
 
@@ -16,6 +17,12 @@ export default function Login() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const navigate = useNavigate();
+  const someoneElse = useSearchParams()[0].has(SOMEONE_ELSE);
+
+  // Going back to the boards then opens those of whoever is signed in.
+  useEffect(() => {
+    if (someoneElse) forgetMe();
+  }, [someoneElse]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -44,6 +51,12 @@ export default function Login() {
         <p className="text-nav-muted">
           Enter your email and we'll send you an 8-digit code.
         </p>
+        {someoneElse && (
+          <p role="status">
+            Someone else signed in to Skipli on this browser. Sign in again to
+            get back to your boards. Changes waiting on this device are kept.
+          </p>
+        )}
       </div>
       <form onSubmit={handleSubmit} className="flex flex-col gap-3">
         <Label htmlFor="email">Email</Label>

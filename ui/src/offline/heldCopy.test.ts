@@ -124,7 +124,14 @@ async function importApp() {
     const { boards } = await loaders.boardListLoader(loaderArguments());
     return boards.map(({ name }) => name);
   };
-  return { copy, session, pending, signOut, openBoards, ...loaders };
+  return {
+    copy,
+    session,
+    pending,
+    signOut: () => signOut(me.id),
+    openBoards,
+    ...loaders,
+  };
 }
 
 // Resolves as what it starts does, letting the time limits in it pass.
