@@ -3,8 +3,10 @@
 //
 // Online they load from the server and keep what they load in the Offline
 // copy; offline (the browser says so), or when the server doesn't answer at
-// all, they read the Offline copy instead. A guest is always offline: they
-// only ever read their Offline copy, and never ask the server anything.
+// all, they read the Offline copy instead. If it answers the board list with
+// an error, the list in the Offline copy shows, marked as failed. A guest is
+// always offline: they only ever read their Offline copy, and never ask the
+// server anything.
 import {
   data,
   redirect,
@@ -16,7 +18,7 @@ import { throwIfNotOk } from "@/utils/throwIfNotOk";
 import { isUnreachable } from "@/utils/unreachable";
 
 import type { Board } from "./BoardList/BoardList";
-import { apiFetch } from "@/utils/apiFetch";
+import { apiFetch, isRefreshFailure } from "@/utils/apiFetch";
 import { fetchBoard, type FetchedBoard } from "@/board/fetch";
 import { applyToList, type BoardList } from "@/offline/changes";
 import {
@@ -59,13 +61,12 @@ export type Member = Me;
 
 // Thrown when offline and the Offline copy doesn't have what was asked
 // for: nobody has signed in on this device yet, or this board was never
-// opened here.
-export const NOT_OFFLINE = 503;
-type NotOffline = "signed-out" | "board";
+// opened here. Told from a 503 of the server by its data.
+export type NotOffline = "signed-out offline" | "board offline";
 
 function notAvailableOffline(what: NotOffline): never {
   throw data(what, {
-    status: NOT_OFFLINE,
+    status: 503,
     statusText: "Not available offline",
   });
 }
@@ -92,16 +93,35 @@ async function readBoardList(userId: string, res: Response) {
   return list;
 }
 
+// Asks the server for the board list. If it answers with an error, the list
+// this device last saw is better than nothing, so that is returned instead,
+// with what failed: refreshing the session, or anything else. Without one, the
+// error is thrown as loaders throw it. Only a 401 means that nobody is signed
+// in.
+type LoadedList = BoardList & { failed?: "session" | "other" };
+
+async function fetchBoardList(userId: string): Promise<LoadedList> {
+  const res = await apiFetch("/api/boards");
+  if (!res.ok && res.status !== 401) {
+    const list = await loadList(userId);
+    if (list) {
+      const { boards, teamBoards } = list;
+      const failed = isRefreshFailure(res) ? "session" : "other";
+      return { boards, teamBoards, failed };
+    }
+  }
+  throwIfNotOk(res);
+  return readBoardList(userId, res);
+}
+
 // The board list for the page that shows it: asked for once the changes made
 // before are sent, so that it has them.
 async function requestBoardList(userId: string) {
   await pending().send();
-  const res = await apiFetch("/api/boards");
-  if (!res.ok) throw redirect("/login");
-  return readBoardList(userId, res);
+  return fetchBoardList(userId);
 }
 
-const requested = new WeakMap<Request, Promise<BoardList>>();
+const requested = new WeakMap<Request, Promise<LoadedList>>();
 
 // The layout and the list on that page both need it. The router gives the
 // loaders of one navigation the same Request, and each reload a new one, so
@@ -186,7 +206,7 @@ async function meFromCopy(): Promise<Me> {
   const userId = activeUser();
   if (userId) await openCopy(userId);
   const me = userId && (await loadMe(userId));
-  if (!me) notAvailableOffline("signed-out");
+  if (!me) notAvailableOffline("signed-out offline");
   startPending(me);
   return me;
 }
@@ -238,21 +258,14 @@ export const boardsShouldRevalidate: ShouldRevalidateFunction = ({
   defaultShouldRevalidate,
 }) => defaultShouldRevalidate || boardsLoadedOffline !== isOffline();
 
-// The list for the favorites beside an open board, which don't wait for
-// changes to be sent.
-async function layoutBoardList(userId: string) {
-  const res = await apiFetch("/api/boards");
-  throwIfNotOk(res);
-  return readBoardList(userId, res);
-}
-
 async function loadBoardsLayout({ request }: LoaderFunctionArgs) {
   const me = await getMe();
   return serverOrCopy(
     async () => {
+      // The favorites beside an open board don't wait for changes to be sent.
       const list = showsBoardList(request)
         ? await sharedBoardList(request, me.id)
-        : await layoutBoardList(me.id);
+        : await fetchBoardList(me.id);
       boardsLoadedOffline = false;
       return { me, favorites: favoritesOf(list) };
     },
@@ -274,7 +287,7 @@ async function loadBoardsLayout({ request }: LoaderFunctionArgs) {
 }
 export const boardsLoader = whileSignedIn(loadBoardsLayout);
 
-export type BoardListData = BoardList & {
+export type BoardListData = LoadedList & {
   // Offline only: when each board was last saved on this device, and
   // whether some boards in the list aren't on this device at all.
   offline?: {
@@ -381,7 +394,7 @@ async function loadBoardView({
         const fetchedAt = performance.now();
         return { ...(await fetchBoard(userId, boardId)), fetchedAt };
       },
-      async () => saved ?? notAvailableOffline("board"),
+      async () => saved ?? notAvailableOffline("board offline"),
     );
   } catch (error) {
     leaveEarly();

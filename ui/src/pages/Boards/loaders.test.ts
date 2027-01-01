@@ -40,7 +40,8 @@ let answer: (url: string) => Response = () => Response.json(onServer);
 // What a request waits for before it's answered.
 let hold: (url: string) => Promise<void> | undefined = () => undefined;
 
-vi.mock("@/utils/apiFetch", () => ({
+vi.mock("@/utils/apiFetch", async (original) => ({
+  ...(await original()),
   apiFetch: async (url: string, init?: RequestInit) => {
     fetched.push(url);
     requests.push({
@@ -82,6 +83,7 @@ const { make, pending } = await import("@/offline/pending");
 const { boardListLoader, boardsLoader, boardViewLoader, forgetMe } =
   await import("./loaders");
 const { fetchBoard } = await import("@/board/fetch");
+const { refreshFailure } = await import("@/utils/apiFetch");
 
 const load = () =>
   boardViewLoader({
@@ -187,7 +189,7 @@ describe("online with no answer from the server", () => {
   it("says a board not on this device isn't available offline", async () => {
     await expect(load()).rejects.toMatchObject({
       init: { status: 503 },
-      data: "board",
+      data: "board offline",
     });
   });
 
@@ -198,11 +200,93 @@ describe("online with no answer from the server", () => {
       offline: { missing: false },
     });
   });
+});
 
-  it("still shows a server error as one", async () => {
-    reachable = true;
+describe("a board list the server answers with an error", () => {
+  const listed = {
+    boards: [
+      { id: "b1", name: "Board", owner: me.id, favorite: true, taskCount: 9 },
+      { id: "b2", name: "Never opened", owner: me.id, taskCount: 4 },
+    ],
+    teamBoards: [],
+  };
+
+  it.each([403, 429, 500, 503])(
+    "%i is that error, not sign-in, with no list on this device",
+    async (status) => {
+      answer = () => new Response(null, { status });
+      for (const loader of [boardsLoader, boardListLoader]) {
+        await expect(loader(loaderArguments())).rejects.toMatchObject({
+          data: "other",
+          init: { status },
+        });
+      }
+    },
+  );
+
+  it("shows the list last seen on this device, as failed", async () => {
+    answer = () => Response.json(listed);
+    await boardListLoader(loaderArguments());
+    await saveBoard(me.id, saved);
+
     answer = () => new Response(null, { status: 500 });
-    await expect(boardListLoader(loaderArguments())).rejects.toBeDefined();
+    expect((await boardsLoader(loaderArguments())).favorites).toMatchObject([
+      { id: "b1" },
+    ]);
+    const list = await boardListLoader(loaderArguments());
+    // As the server last listed them: an opened board's own copy may be older.
+    expect(list).toEqual({ ...listed, failed: "other" });
+    expect(list.offline).toBeUndefined();
+
+    answer = () => Response.json(listed);
+    expect((await boardListLoader(loaderArguments())).failed).toBeUndefined();
+  });
+
+  it("asks once for both, and shows both the saved list", async () => {
+    answer = () => Response.json(listed);
+    await boardListLoader(loaderArguments());
+    fetched.length = 0;
+    answer = () => new Response(null, { status: 500 });
+    const page = loaderArguments();
+    const [layout, list] = await Promise.all([
+      boardsLoader(page),
+      boardListLoader(page),
+    ]);
+    expect(boardReads()).toEqual(["/api/boards"]);
+    expect(layout.favorites).toMatchObject([{ id: "b1" }]);
+    expect(list.failed).toBe("other");
+  });
+
+  it("shows the favorites last seen beside an open board", async () => {
+    answer = () => Response.json(listed);
+    await boardListLoader(loaderArguments());
+    answer = () => new Response(null, { status: 500 });
+    const layout = await boardsLoader(loaderArguments("/boards/b1"));
+    expect(layout.favorites).toMatchObject([{ id: "b1" }]);
+  });
+
+  it("says when it was refreshing the session that failed", async () => {
+    answer = () => Response.json(listed);
+    await boardListLoader(loaderArguments());
+    answer = () => refreshFailure(new Response(null, { status: 500 }));
+    expect((await boardListLoader(loaderArguments())).failed).toBe("session");
+  });
+
+  it("leads to sign-in for a 401, with or without a list", async () => {
+    const signIn = async () => {
+      for (const loader of [boardsLoader, boardListLoader]) {
+        const thrown = await loader(loaderArguments()).catch(
+          (error: unknown) => error,
+        );
+        expect((thrown as Response).headers.get("Location")).toBe("/login");
+      }
+    };
+    answer = () => new Response(null, { status: 401 });
+    await signIn();
+    answer = () => Response.json(listed);
+    await boardListLoader(loaderArguments());
+    answer = () => new Response(null, { status: 401 });
+    await signIn();
   });
 });
 
