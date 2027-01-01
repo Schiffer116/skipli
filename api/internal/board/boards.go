@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // Boards is where the handlers open boards, and what keeps their writes apart:
@@ -30,7 +32,7 @@ func (tableOnly) Exclusive(ctx context.Context, _ string, write func(context.Con
 }
 
 // ErrBusy says that others kept a board for too long to write to it.
-var ErrBusy = errors.New("the board is busy, try again")
+var ErrBusy error = requestlog.Reason("the board is busy, try again")
 
 // failureStatus is the HTTP status for a write that failed.
 func failureStatus(err error) int {

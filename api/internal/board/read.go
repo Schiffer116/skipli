@@ -3,7 +3,6 @@ package board
 import (
 	"cmp"
 	"context"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // Whole is everything the app shows for an open board, in one read: the
@@ -167,7 +167,7 @@ func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
 	whole, status, err := h.read(req.Context(), req.PathValue("id"), user.ID)
 	if err != nil {
 		// The caller may not be a member, so the detail is only logged.
-		log.Printf("failed to read board: %v", err)
+		requestlog.Error(req.Context(), "failed to read board", err)
 		http.Error(w, "failed to read board", http.StatusInternalServerError)
 		return
 	}

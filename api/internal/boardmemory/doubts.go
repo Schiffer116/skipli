@@ -1,7 +1,7 @@
 package boardmemory
 
 import (
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,7 +50,7 @@ func (d *doubts) add(boardID string, keepOut time.Duration) {
 		return
 	}
 	if _, known := d.byBoard[boardID]; !known && len(d.byBoard) == maximumDoubts {
-		log.Printf("more than %d boards could not be dropped from memory: every board is read from the table from now on", maximumDoubts)
+		slog.Error("too many boards could not be dropped from memory: every board is read from the table from now on", "maximum", maximumDoubts)
 		d.byBoard = nil
 		d.count.Store(maximumDoubts + 1)
 		return

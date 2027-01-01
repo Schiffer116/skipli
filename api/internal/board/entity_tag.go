@@ -5,9 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"log"
 	"net/http"
 	"strings"
+
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 // writeIfChanged answers with value as JSON, or with 304 and no body when the
@@ -17,7 +18,7 @@ import (
 func writeIfChanged(w http.ResponseWriter, req *http.Request, value any) {
 	var body bytes.Buffer
 	if err := json.NewEncoder(&body).Encode(value); err != nil {
-		log.Printf("failed to encode response: %v", err)
+		requestlog.Error(req.Context(), "failed to encode response", err)
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
 		return
 	}

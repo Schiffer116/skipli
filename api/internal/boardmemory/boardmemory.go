@@ -14,7 +14,7 @@ package boardmemory
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -23,6 +23,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/board"
 	"github.com/Schiffer116/skipli/api/internal/boardchange"
 	"github.com/Schiffer116/skipli/api/internal/copystore"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
@@ -193,7 +194,7 @@ func (m *Memory) Change(ctx context.Context, userID string, c boardchange.Change
 	} else {
 		member, err := access.IsMember(saving, m.db, m.table, c.BoardID, userID)
 		if err != nil {
-			log.Printf("failed to check membership: %v", err)
+			requestlog.Error(ctx, "failed to check membership", err)
 			return errUnavailable
 		}
 		if !member {
@@ -213,7 +214,7 @@ func (m *Memory) Change(ctx context.Context, userID string, c boardchange.Change
 	if err != nil && !errors.As(err, &refusal) {
 		// Even a clear refusal by DynamoDB says nothing of the attempts that the
 		// SDK made before.
-		log.Printf("failed to apply %s: %v", c.Type, err)
+		requestlog.Error(ctx, "failed to apply change", err, slog.String("type", c.Type))
 		return errUnavailable
 	}
 	m.follow(ctx, held, c, err)
@@ -230,8 +231,9 @@ func (m *Memory) follow(ctx context.Context, held copystore.Held[*Copy], c board
 	}
 	next := *held.Value
 	expected := boardchange.Reduce(&next.Board, c)
-	if (saved == nil) != (expected == nil) || boardchange.Status(saved) != boardchange.Status(expected) {
-		log.Printf("dropped a board from memory: the table answered %v to %s, memory %v", saved, c.Type, expected)
+	if outcome(saved) != outcome(expected) {
+		slog.WarnContext(ctx, "dropped a board from memory, as the table answered a change otherwise",
+			"type", c.Type, "table_status", outcome(saved), "memory_status", outcome(expected))
 		m.drop(ctx, c.BoardID, 0)
 		return
 	}
@@ -247,6 +249,14 @@ func (m *Memory) follow(ctx context.Context, held copystore.Held[*Copy], c board
 	if err != nil || !kept {
 		m.drop(ctx, c.BoardID, 0)
 	}
+}
+
+// outcome is the status that a change is answered with.
+func outcome(err error) int {
+	if err == nil {
+		return http.StatusNoContent
+	}
+	return boardchange.Status(err)
 }
 
 // Exclusive runs a write to a board other than a Change, with no edit or load of
@@ -277,7 +287,7 @@ func (m *Memory) Exclusive(ctx context.Context, boardID string, write func(conte
 func (m *Memory) drop(ctx context.Context, boardID string, keepOut time.Duration) {
 	keepOut = max(keepOut, m.doubts.remaining(boardID))
 	if _, err := m.store.Drop(context.WithoutCancel(ctx), boardID, keepOut); err != nil {
-		log.Printf("failed to drop a board from memory, reading the table for it: %v", err)
+		requestlog.Warn(ctx, "failed to drop a board from memory, reading the table for it", err)
 		m.doubts.add(boardID, keepOut)
 		return
 	}
