@@ -71,8 +71,16 @@ vi.stubGlobal("localStorage", {
   removeItem: (key: string) => stored.delete(key),
 });
 
-const { createCopy, deleteCopy, loadBoard, pendingStore, saveBoard, saveMe } =
-  await import("@/offline/copy");
+const {
+  createCopy,
+  deleteCopy,
+  loadBoard,
+  loadPending,
+  pendingStore,
+  saveBoard,
+  saveList,
+  saveMe,
+} = await import("@/offline/copy");
 const { stopPending } = await import("@/offline/pending");
 const addPending = (change: Change) =>
   pendingStore(me).queue(change, `change-${change.type}`);
@@ -129,6 +137,59 @@ describe("opening a board", () => {
     expect(board.name).toBe("Old name");
     expect(board.cards).toEqual(saved.cards);
     expect(boardReads()).toEqual([]);
+  });
+
+  // As an earlier version could leave it.
+  describe("with an Offline copy that lacks its cards", () => {
+    const list = {
+      boards: ["b1", "b2"].map((id) => ({
+        id,
+        name: id,
+        description: "",
+        owner: me.id,
+        favorite: true,
+        taskCount: 0,
+        doneCount: 0,
+      })),
+      teamBoards: [],
+    };
+    beforeEach(async () => {
+      await createCopy(me.id);
+      await saveMe(me);
+      setActiveUser(me.id);
+      await saveList(me.id, list);
+      await saveBoard(me.id, { ...saved, id: "b2" });
+      await saveBoard(me.id, { ...saved, cards: undefined as never });
+      await addPending({
+        type: "createTask",
+        boardId: "b1",
+        cardId: "c2",
+        taskId: "t2",
+        name: "Waiting",
+      });
+    });
+
+    it("loads it from the server, with what waits, and saves it", async () => {
+      answer = (url) =>
+        url.endsWith("/changes")
+          ? new Response(null, { status: 503 })
+          : Response.json(onServer);
+      const board = await load();
+      expect(board.cards[1].tasks).toMatchObject([{ id: "t2" }]);
+      expect((await loadBoard(me.id, "b1"))?.cards).toEqual(board.cards);
+      expect(await loadPending(me.id)).toHaveLength(1);
+    });
+
+    it("says offline that it isn't available, lists the others, and keeps what waits", async () => {
+      network.onLine = false;
+      await expect(load()).rejects.toMatchObject({ data: "board offline" });
+      const shown = await boardListLoader(loaderArguments());
+      expect(shown.boards.map(({ id }) => id)).toEqual(["b2"]);
+      expect(shown.offline?.missing).toBe(true);
+      const { favorites } = await boardsLoader(loaderArguments());
+      expect(favorites.map(({ id }) => id)).toEqual(["b2"]);
+      expect(await loadPending(me.id)).toHaveLength(1);
+    });
   });
 
   it("lays Pending changes on top of the server's board", async () => {
