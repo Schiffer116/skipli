@@ -5,6 +5,8 @@ import type { LoaderFunctionArgs } from "react-router";
 
 import type { Change } from "@/offline/changes";
 
+import { loaderArguments } from "./loaderArguments";
+
 const me = { id: "u1", email: "me@example.com", name: "Me" };
 
 const card = (id: string, ...taskIds: string[]) => ({
@@ -35,6 +37,8 @@ const requests: { method: string; url: string; body?: unknown }[] = [];
 // False: no request gets an answer, as with no connection.
 let reachable = true;
 let answer: (url: string) => Response = () => Response.json(onServer);
+// What a request waits for before it's answered.
+let hold: (url: string) => Promise<void> | undefined = () => undefined;
 
 vi.mock("@/utils/apiFetch", () => ({
   apiFetch: async (url: string, init?: RequestInit) => {
@@ -46,6 +50,7 @@ vi.mock("@/utils/apiFetch", () => ({
     });
     if (!reachable) throw new TypeError("Failed to fetch");
     if (url === "/api/me") return Response.json(me);
+    await hold(url);
     return answer(url);
   },
 }));
@@ -93,6 +98,7 @@ beforeEach(() => {
   network.onLine = true;
   reachable = true;
   answer = () => Response.json(onServer);
+  hold = () => undefined;
 });
 
 afterEach(async () => {
@@ -187,8 +193,8 @@ describe("online with no answer from the server", () => {
 
   it("lists the boards on this device", async () => {
     await saveBoard(me.id, saved);
-    expect((await boardsLoader()).me).toEqual(me);
-    expect(await boardListLoader()).toMatchObject({
+    expect((await boardsLoader(loaderArguments())).me).toEqual(me);
+    expect(await boardListLoader(loaderArguments())).toMatchObject({
       offline: { missing: false },
     });
   });
@@ -196,8 +202,84 @@ describe("online with no answer from the server", () => {
   it("still shows a server error as one", async () => {
     reachable = true;
     answer = () => new Response(null, { status: 500 });
-    await expect(boardListLoader()).rejects.toBeDefined();
+    await expect(boardListLoader(loaderArguments())).rejects.toBeDefined();
   });
+});
+
+describe("the boards page", () => {
+  const listed = (name: string) => ({
+    boards: [{ id: "b1", name, owner: me.id, favorite: true }],
+    teamBoards: [],
+  });
+  const open = (page = loaderArguments()) =>
+    Promise.all([boardsLoader(page), boardListLoader(page)]);
+
+  it("asks for the list once, for the layout and the list", async () => {
+    answer = () => Response.json(listed("Board"));
+    const [layout, list] = await open();
+    expect(boardReads()).toEqual(["/api/boards"]);
+    expect(layout.favorites).toMatchObject([{ id: "b1", name: "Board" }]);
+    expect(list.boards).toMatchObject([{ id: "b1", name: "Board" }]);
+  });
+
+  it("asks again on each reload, even while still loading", async () => {
+    answer = () => Response.json(listed("Old"));
+    const first = open();
+    await vi.waitFor(() => expect(boardReads()).toHaveLength(1));
+    answer = () => Response.json(listed("New"));
+    const [layout, list] = await open();
+    await first;
+    expect(boardReads()).toHaveLength(2);
+    expect(layout.favorites).toMatchObject([{ name: "New" }]);
+    expect(list.boards).toMatchObject([{ name: "New" }]);
+  });
+
+  it("sends waiting changes before it asks", async () => {
+    await createCopy(me.id);
+    await addPending({ type: "favoriteBoard", boardId: "b1", favorite: true });
+    answer = (url) =>
+      url === "/api/boards"
+        ? Response.json(listed("Board"))
+        : new Response(null, { status: 204 });
+    await open();
+    expect(boardReads()).toEqual(["/api/boards/b1/favorite", "/api/boards"]);
+  });
+
+  it("shows the Offline copy in both when the server doesn't answer", async () => {
+    answer = () => Response.json(listed("Board"));
+    await open();
+    await saveBoard(me.id, saved);
+    reachable = false;
+    const [layout, list] = await open();
+    expect(layout.favorites).toMatchObject([{ id: "b1" }]);
+    expect(list).toMatchObject({
+      boards: [{ id: "b1" }],
+      offline: { missing: false },
+    });
+    reachable = true;
+    expect((await open())[1].offline).toBeUndefined();
+  });
+
+  it("leads to sign-in when the session is over", async () => {
+    answer = () => new Response(null, { status: 401 });
+    const page = loaderArguments();
+    for (const loader of [boardsLoader, boardListLoader]) {
+      const thrown = await loader(page).catch((error: Response) => error);
+      expect((thrown as Response).headers.get("Location")).toBe("/login");
+    }
+  });
+});
+
+it("an open board's layout asks without waiting for changes to be sent", async () => {
+  await createCopy(me.id);
+  await addPending({ type: "favoriteBoard", boardId: "b1", favorite: true });
+  let send = () => {};
+  const sending = new Promise<void>((resolve) => (send = resolve));
+  hold = (url) => (url.endsWith("/favorite") ? sending : undefined);
+  answer = () => Response.json({ boards: [], teamBoards: [] });
+  await boardsLoader(loaderArguments("/boards/b1"));
+  expect(boardReads()).toContain("/api/boards");
+  send();
 });
 
 describe("favoritesOf", () => {
@@ -253,7 +335,7 @@ describe("a guest", () => {
   // Uses the app as a guest: makes a board with a card in it.
   async function makeGuestBoard() {
     setGuestState("active");
-    await boardsLoader();
+    await boardsLoader(loaderArguments());
     expect(await make(createBoard)).toBe("waiting");
     expect(await make(createCard)).toBe("waiting");
     await pending().settled();
@@ -262,7 +344,7 @@ describe("a guest", () => {
   it("works from the Offline copy and never asks the server", async () => {
     await makeGuestBoard();
 
-    const list = await boardListLoader();
+    const list = await boardListLoader(loaderArguments());
     expect(list.boards).toMatchObject([{ id: "g1", owner: GUEST.id }]);
     expect(list.offline).toBeUndefined();
     const board = await boardViewLoader({
@@ -293,7 +375,7 @@ describe("a guest", () => {
           })
         : new Response(null, { status: 201 });
 
-    const list = await boardListLoader();
+    const list = await boardListLoader(loaderArguments());
 
     const sent = requests.filter(({ method }) => method === "POST");
     expect(sent).toEqual([
@@ -334,7 +416,7 @@ describe("a guest", () => {
           })
         : new Response(null, { status: 201 });
 
-    const { favorites } = await boardsLoader();
+    const { favorites } = await boardsLoader(loaderArguments());
     expect(favorites).toEqual([
       { id: "g1", name: "Guest board", owner: me.id },
     ]);
