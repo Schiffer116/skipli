@@ -745,6 +745,17 @@ describe("a socket opened ahead of its board", () => {
     expect(socket.takeEarly("b1")).toBeNull();
   });
 
+  it.each([
+    { type: "board", board: { name: "Renamed" } },
+    { type: "memberRemoved", member: "bob" },
+  ])("lets the board load again after a $type it missed", (message) => {
+    leaves.push(socket.joinEarly("b1", "alice"));
+    last().accept();
+    last().reply(message);
+    last().reply({ type: "change", change: createTask });
+    expect(socket.takeEarly("b1")).toBeNull();
+  });
+
   it("says when it opened, while it's open", () => {
     const now = vi.spyOn(performance, "now").mockReturnValue(42);
     leaves.push(socket.joinEarly("b1", "alice"));

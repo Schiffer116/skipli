@@ -134,6 +134,7 @@ function open(room: Room) {
       room.early?.push(message.change);
       changeHandlers.forEach((handler) => handler(message.change));
     } else if (message.type === "board") {
+      missEarly(room);
       updatedHandlers.forEach((handler) =>
         handler(room.boardId, message.board),
       );
@@ -146,6 +147,7 @@ function open(room: Room) {
       if (message.member === room.owner) {
         removedHandlers.forEach((handler) => handler(room.boardId, room.owner));
       } else {
+        missEarly(room);
         memberRemovedHandlers.forEach((handler) =>
           handler(room.boardId, message.member),
         );
@@ -291,6 +293,12 @@ function joinEarly(boardId: string, owner: string) {
     leave();
   }
   return done;
+}
+
+// The early changes are those to cards. Anything else that arrives before the
+// board is open would be missed: without them, it loads again once it is.
+function missEarly(room: Room) {
+  room.early = null;
 }
 
 const on =
