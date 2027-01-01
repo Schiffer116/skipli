@@ -35,7 +35,7 @@ export default function ShareDialog({
   members: Member[];
 }) {
   const me = useMe();
-  // Inviting needs the server, to send the invitation email.
+  // Inviting needs the server, which finds or creates the person's account.
   const offline = useOffline();
   const [members, setMembers] = useState(loaded);
   // The server's members, once they come, replace the ones loaded first.
@@ -47,6 +47,8 @@ export default function ShareDialog({
   const [email, setEmail] = useState("");
   const [failed, setFailed] = useState(false);
   const [inviting, setInviting] = useState(false);
+  // The address last invited, while the dialog is open.
+  const [invitedAddress, setInvitedAddress] = useState("");
 
   const invite = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -54,6 +56,7 @@ export default function ShareDialog({
     if (!address || offline || inviting) return;
     setInviting(true);
     setFailed(false);
+    setInvitedAddress("");
     try {
       const res = await apiFetch(`/api/boards/${boardId}/invite`, {
         owner: me.id,
@@ -80,12 +83,13 @@ export default function ShareDialog({
         ];
     setMembers(invited);
     setEmail("");
+    setInvitedAddress(address);
     // Shown in the Offline copy too.
     void updateBoard(me.id, boardId, { members: invited });
   };
 
   return (
-    <Dialog>
+    <Dialog onOpenChange={() => setInvitedAddress("")}>
       <DialogTrigger asChild>
         <Button aria-label="Share" title="Share">
           <Users />
@@ -118,6 +122,12 @@ export default function ShareDialog({
             {offline && (
               <p className="text-xs text-muted-foreground">
                 Inviting needs a connection
+              </p>
+            )}
+            {invitedAddress && (
+              <p role="status" className="text-xs break-words">
+                Skipli doesn't send an email. Let them know: they'll see this
+                board when they sign in with {invitedAddress}.
               </p>
             )}
             {failed && (

@@ -36,8 +36,8 @@ export const isSomeoneElsesSession = (res: Response) => res.status === 412;
 export const isSessionOf = (res: Response, userId: string) =>
   res.headers.get(SESSION_OWNER) === userId;
 
-// The owner is the person this tab is for, or null where whoever is signed in
-// is meant.
+// The owner is the person this tab is for, or null to ask
+// who is signed in.
 type OwnedRequest = RequestInit & { owner: string | null };
 
 // A request made as the signed-in person. Signing out aborts it. It answers 401

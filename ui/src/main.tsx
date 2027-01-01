@@ -7,7 +7,6 @@ import Boards from "@/pages/Boards/Boards";
 import BoardList from "@/pages/Boards/BoardList/BoardList";
 import Login from "@/pages/Login";
 import Verify from "@/pages/Verify";
-import AcceptInvite from "@/pages/AcceptInvite";
 import ErrorPage from "@/pages/ErrorPage";
 import BoardView from "@/pages/Boards/BoardView";
 import {
@@ -74,10 +73,6 @@ const router = createBrowserRouter([
       {
         path: "/verify",
         Component: Verify,
-      },
-      {
-        path: "/boards/:boardId/invite/accept",
-        Component: AcceptInvite,
       },
       {
         path: "*",
