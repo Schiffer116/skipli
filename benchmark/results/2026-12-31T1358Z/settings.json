@@ -1,0 +1,18 @@
+{
+  "hold_seconds": 300,
+  "load_generator_instance_type": "c7g.2xlarge",
+  "profile_seconds": 20,
+  "region": "ap-southeast-7",
+  "request_rate": null,
+  "server_counts": [
+    1,
+    2,
+    4
+  ],
+  "server_instance_type": "c7g.medium",
+  "server_purchase_option": "on-demand",
+  "table_maximum_read_units": 40000,
+  "table_maximum_write_units": 3000,
+  "table_warm_read_units": 24000,
+  "table_warm_write_units": null
+}

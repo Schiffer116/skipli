@@ -200,7 +200,7 @@ func TestBoardRoutesRequireMembership(t *testing.T) {
 
 	canReceiveMail := func(context.Context, string) bool { return true }
 	broadcasts := &recordedBroadcasts{}
-	router := newRouter(db, idp, tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, broadcasts, broadcasts)
+	router := newRouter(db, idp, tokens, "us-east-1_test", testClientID, "Skipli", canReceiveMail, broadcasts, broadcasts, testDecoder)
 
 	// {board} is replaced with the board under test; routes without it
 	// aren't scoped to a board and only need a signed-in caller.

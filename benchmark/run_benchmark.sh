@@ -153,7 +153,8 @@ read_units=0 write_units=0 read_throttles=0 write_throttles=0 lambda_millisecond
 if [ -z "$lost" ]; then
   # With the warm-ups, whose requests the report counts too.
   started=$(jq -s 'map(.started) | min' "$results/warm_ups.jsonl" "$results/steps.jsonl")
-  ended=$(jq -s 'map(.ended) | max' "$results/steps.jsonl")
+  # To the end of its last minute: CloudWatch leaves out a minute that is cut short.
+  ended=$(jq -s '(map(.ended) | max) / 60 | ceil * 60' "$results/steps.jsonl")
   echo "Waiting for CloudWatch to receive the table's last metrics"
   sleep "${METRICS_SECONDS:-240}"
   read_units=$(table_sum ConsumedReadCapacityUnits)

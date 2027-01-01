@@ -1,0 +1,11 @@
+{
+  "commit": "565c57d",
+  "lost_servers": [],
+  "read_units": 4479793.5,
+  "write_units": 322441,
+  "read_throttles": 0,
+  "write_throttles": 0,
+  "lambda_milliseconds": 1268850.73994483,
+  "lambda_invocations": 26906,
+  "lambda_gigabytes": 0.5
+}
