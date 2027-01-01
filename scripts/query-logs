@@ -98,9 +98,10 @@ cloudwatch() {
 }
 
 # What Lambda writes about every run, and says nothing here.
-routine='^(START|END|INIT_START|INIT_REPORT|INIT_RUNTIME_DONE|EXTENSION) '
-# What Lambda writes itself when our program can't: its time limit, or a crash.
-crash='Task timed out|Status: (timeout|error)|Runtime exited|^fatal error:|^panic:'
+routine='^(START|END|INIT_START|INIT_RUNTIME_DONE|EXTENSION) '
+# What Lambda writes itself when our program can't: its time limit, or a
+# crash. It reports a start (INIT_REPORT) only if that failed or took too long.
+crash='^INIT_REPORT |Task timed out|Status: (timeout|error)|Runtime exited|^fatal error:|^panic:'
 if [ -n "$file" ]; then
   if [ "$file" = - ]; then cat; else cat -- "$file"; fi | jq -cR '{text: .}' >"$work/lines"
 else

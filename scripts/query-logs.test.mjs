@@ -139,6 +139,18 @@ test("lines of one millisecond keep their order, with Lambda's after ours", () =
   assert.deepEqual(messages({ lines }), ["first", "second", "third", "lambda_report"]);
 });
 
+test("a start that failed is an error", () => {
+  const starts = ["INIT_REPORT Init Duration: 10005.05 ms\tPhase: init\tStatus: timeout\n", "INIT_REPORT Init Duration: 12.10 ms\tPhase: init\n"];
+  const { calls, lines, stderr } = queryCloudWatch(["errors", "--json"], [["INIT_START Runtime Version: provided:al2023", ...starts], []]);
+  assert.match(calls[0], /\^INIT_REPORT /);
+  assert.deepEqual(lines.map((text) => JSON.parse(text)).map(({ level, msg }) => `${level} ${msg}`), ["ERROR lambda_failure", "ERROR lambda_failure"]);
+  assert.equal(stderr, "");
+  // Neither is it left out of the plain list, as what Lambda writes about every run is.
+  const recent = queryCloudWatch(["recent"], [starts]);
+  assert.equal(recent.lines.length, 2);
+  assert.doesNotMatch(recent.calls[0], /INIT_REPORT/);
+});
+
 test("Production is asked only when named", () => {
   const { calls } = queryCloudWatch(["recent", "--env", "prod"], [[]]);
   assert.match(calls[0], /^ap-southeast-1 {2}logs/);
