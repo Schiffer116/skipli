@@ -55,10 +55,12 @@ func serverHandler(router http.Handler, socket http.HandlerFunc) http.Handler {
 // A server holds only a few megabytes between requests but allocates hundreds
 // of kilobytes for each one, so by default it collects garbage many times a
 // second. It has 2 GB of memory: let the heap grow to nine times what is in
-// use, but collect sooner as it nears memoryLimit.
+// use, but collect sooner as it nears memoryLimit. Go counts only its own memory:
+// the operating system takes about 300 MB, network buffers and the like come on top,
+// and with 1,500 MB an overloaded server ran out.
 const (
 	heapGrowth  = 800 // percent
-	memoryLimit = 1500 << 20
+	memoryLimit = 1200 << 20
 )
 
 // reduceCollections trades memory for processor time on a server. A Lambda has

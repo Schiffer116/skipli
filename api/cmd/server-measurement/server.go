@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -23,6 +24,7 @@ type server struct {
 	group   string
 	process *exec.Cmd
 	log     bytes.Buffer
+	exited  chan struct{} // closed once the process has ended and log is complete
 }
 
 func startServer(binary string, core int, aws *standIn) (*server, error) {
@@ -32,9 +34,15 @@ func startServer(binary string, core int, aws *standIn) (*server, error) {
 	}
 	address := free.Addr().String()
 	free.Close()
+	return startServerAt(address, binary, core, aws)
+}
+
+// startServerAt fails when another program has taken the port in the meantime,
+// as its answers would be measured instead.
+func startServerAt(address, binary string, core int, aws *standIn) (*server, error) {
 	_, port, _ := net.SplitHostPort(address)
 
-	s := &server{address: address}
+	s := &server{address: address, exited: make(chan struct{})}
 	// systemd-run and taskset each become the program they are given, so the
 	// process started here is the API.
 	s.process = exec.Command("systemd-run", "--user", "--scope", "--quiet",
@@ -57,10 +65,23 @@ func startServer(binary string, core int, aws *standIn) (*server, error) {
 	if err := s.process.Start(); err != nil {
 		return nil, err
 	}
+	go func() {
+		s.process.Wait()
+		close(s.exited)
+	}()
 
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		select {
+		case <-s.exited:
+			return nil, fmt.Errorf("the API ended while starting on port %s:\n%s", port, s.log.String())
+		default:
+		}
 		if conn, err := net.Dial("tcp", address); err == nil {
 			conn.Close()
+			if own, err := listens(s.process.Process.Pid, port); err != nil || !own {
+				s.stop()
+				return nil, errors.Join(fmt.Errorf("another program answers on port %s, not the API:\n%s", port, s.log.String()), err)
+			}
 			raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", s.process.Process.Pid))
 			if err != nil {
 				s.stop()
@@ -77,7 +98,42 @@ func startServer(binary string, core int, aws *standIn) (*server, error) {
 
 func (s *server) stop() {
 	s.process.Process.Kill()
-	s.process.Wait()
+	<-s.exited
+}
+
+// listens tells whether a process itself has the port open for connections.
+func listens(pid int, port string) (bool, error) {
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		return false, err
+	}
+	sockets := map[string]bool{}
+	for _, table := range []string{"tcp", "tcp6"} {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, table))
+		if errors.Is(err, os.ErrNotExist) { // no IPv6, or the process has ended
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for line := range strings.Lines(string(raw)) {
+			// Local address, state (0A is listening) and inode, as in proc_pid_net(5).
+			fields := strings.Fields(line)
+			if len(fields) > 9 && strings.HasSuffix(fields[1], fmt.Sprintf(":%04X", number)) && fields[3] == "0A" {
+				sockets["socket:["+fields[9]+"]"] = true
+			}
+		}
+	}
+	files, err := filepath.Glob(fmt.Sprintf("/proc/%d/fd/*", pid))
+	if err != nil {
+		return false, err
+	}
+	for _, file := range files {
+		if target, err := os.Readlink(file); err == nil && sockets[target] {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *server) processorTime() (time.Duration, error) {
