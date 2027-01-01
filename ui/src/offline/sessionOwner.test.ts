@@ -233,6 +233,13 @@ describe("after someone else signed in in another tab", () => {
     expect((await kept(alice)).waiting).toBe(1);
   });
 
+  it("gives up a board's socket opened for the last person here", async () => {
+    session = bob;
+    forgetMe();
+    expect((await openBoard("bob-board")).name).toBe("bob's board");
+    expect(joined).toEqual(["bob-board alice", "bob-board alice left"]);
+  });
+
   it("signing out leaves their session and their copy alone", async () => {
     bobSignsIn();
     await signOut(alice.id);
