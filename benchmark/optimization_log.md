@@ -291,8 +291,16 @@ requests/s are 4,000 people.
 
 Connecting read the membership, then the name. One `BatchGetItem` now reads both.
 Someone who turns out not to be a member, or an answer that is not complete, goes
-through the two reads from before, so an outsider costs one call more. DynamoDB
-units are the same.
+through the two reads from before. Read units are the same for members; an
+outsider's attempt costs about 2 instead of 1, and one call more.
+
+While DynamoDB refuses reads, connecting takes longer, as the SDK tries each call
+several times:
+
+| DynamoDB refuses | Before | After |
+|---|---|---|
+| Every read | 500 after 3 calls and 3.2 s | 500 after 6 calls and 5.6 s |
+| Only the combined read | let in after 2.6 s | let in after 5.4 s |
 
 With realistic traffic, against 1cfbad7, 8 measurements each at full load: 926 ->
 865 us (-6.6%), 970 -> 1,040 requests/s (+7.2%), connecting a WebSocket 35%
@@ -311,11 +319,18 @@ requests whose time counts, and they wait for each other:
 | Its `/presence` | 13.0 ms | 13.5 ms |
 | Together | 65.3 ms | 61.2 ms |
 
-So p95 was compared at the same 700 requests/s, about 70% of what the server can
-do, on eight stretches of 2,500 requests, 2 measurements each. p95 was lower after
-the change in five of them and higher in three, 39 -> 36 ms on average; p99 64 -> 59
-ms. Neither is a gain beyond the noise, nor a loss.
+So p95 was also compared at a fixed rate, the same for both. No clear change in
+p95 at a fixed rate; the measurement can't exclude a few milliseconds either way:
 
-One stretch is not enough for that. On a single one, 16 measurements each gave +18%
-for p95 (p=0.02), and 8 more of the same one -24% (p=0.65). p95 and p99 rest on a
-few very large boards, and on which of them happen to meet.
+| Requests/s | Requests | Measurements each | p95 |
+|---|---|---|---|
+| 600 | one stretch | 6 | median +31% (p=0.18) |
+| 700 | one stretch | 16 | median +18% (p=0.02) |
+| 700 | the same stretch again | 8 | median -24% (p=0.65) |
+| 700 | eight stretches | 2 of each | mean 39 -> 36 ms, lower in five, higher in three |
+| 800 | one stretch | 6 | median +15% (p=1.0) |
+
+The mean of the eight stretches rests on one slow measurement of 96 ms before the
+change. p95 and p99 depend on a few very large boards, and on which of them happen
+to meet. Processor time was about 4% less at 700 requests/s, beside the 6.6% at full
+load.
