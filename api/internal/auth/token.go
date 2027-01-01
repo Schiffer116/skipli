@@ -51,11 +51,21 @@ type TokenVerifier struct {
 
 func NewTokenVerifier(ctx context.Context, region, poolID, clientID string) (*TokenVerifier, error) {
 	issuer := fmt.Sprintf("https://cognito-idp.%s.amazonaws.com/%s", region, poolID)
-	var fetched atomic.Bool
-	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{issuer + "/.well-known/jwks.json"}, keyfunc.Override{
+	keys, err := fetchKeys(ctx, issuer+"/.well-known/jwks.json")
+	if err != nil {
+		return nil, err
+	}
+	return NewTokenVerifierWithKeyfunc(keys.Keyfunc, issuer, clientID), nil
+}
+
+// fetchKeys fetches the signing keys, and again each hour and for a token signed
+// with an unknown one. If that fails, it goes on with the keys it has, or none.
+func fetchKeys(ctx context.Context, url string) (keyfunc.Keyfunc, error) {
+	var fetched atomic.Pointer[keyfunc.Keyfunc] // nil during the first attempt
+	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{url}, keyfunc.Override{
 		RefreshErrorHandlerFunc: func(string) func(context.Context, error) {
 			return func(ctx context.Context, err error) {
-				if !fetched.Load() {
+				if keys := fetched.Load(); keys == nil || !hasKeys(ctx, *keys) {
 					requestlog.Error(ctx, "no signing keys, so nobody counts as signed in", err)
 					return
 				}
@@ -68,8 +78,14 @@ func NewTokenVerifier(ctx context.Context, region, poolID, clientID string) (*To
 	if err != nil {
 		return nil, err
 	}
-	fetched.Store(true)
-	return NewTokenVerifierWithKeyfunc(keys.Keyfunc, issuer, clientID), nil
+	fetched.Store(&keys)
+	return keys, nil
+}
+
+func hasKeys(ctx context.Context, keys keyfunc.Keyfunc) bool {
+	// The context has often expired, which is why the refresh failed.
+	all, err := keys.Storage().KeyReadAll(context.WithoutCancel(ctx))
+	return err == nil && len(all) > 0
 }
 
 // NewTokenVerifierWithKeyfunc is NewTokenVerifier with the signing keys

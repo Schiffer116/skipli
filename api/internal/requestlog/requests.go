@@ -1,6 +1,7 @@
 package requestlog
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -39,7 +40,7 @@ func Requests(router *http.ServeMux) http.Handler {
 			failure := recover()
 			if failure != nil {
 				answer.status = http.StatusInternalServerError
-				slog.LogAttrs(ctx, slog.LevelError, "panic", slog.String("error", panicText(failure)), slog.String("stack", string(debug.Stack())))
+				Panic(ctx, failure)
 			}
 			record.Finish(ctx, "request", answer.sent(), routeOf(pattern, req)...)
 			if failure != nil {
@@ -50,6 +51,13 @@ func Requests(router *http.ServeMux) http.Handler {
 		}()
 		router.ServeHTTP(answer, req)
 	})
+}
+
+// Panic logs what recover returned, with the stack. It has to be called by the
+// deferred function that recovered. That should then panic with
+// http.ErrAbortHandler, as others log the value of any other panic.
+func Panic(ctx context.Context, failure any, attrs ...slog.Attr) {
+	slog.LogAttrs(ctx, slog.LevelError, "panic", append(attrs, slog.String("error", panicText(failure)), slog.String("stack", string(debug.Stack())))...)
 }
 
 // boardIn finds the board's id in a path by the pattern that matches it.

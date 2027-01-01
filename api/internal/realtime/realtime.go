@@ -100,6 +100,15 @@ func connKey(connectionID string) string { return "CONN#" + connectionID }
 func (h *Handler) Handle(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
 	ctx, record := requestlog.Begin(ctx, "")
 	connection := slog.String("connection_id", req.RequestContext.ConnectionID)
+	defer func() {
+		if failure := recover(); failure != nil {
+			requestlog.Panic(ctx, failure, connection)
+			if req.RequestContext.RouteKey == "$connect" {
+				record.Finish(ctx, "socket_refused", http.StatusInternalServerError, connection)
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}()
 	switch req.RequestContext.RouteKey {
 	case "$connect":
 		record.SetEdgeID(header(req.Headers, requestlog.EdgeIDHeader))

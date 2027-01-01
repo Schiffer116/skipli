@@ -107,6 +107,8 @@ type loggedAPI struct {
 	outsider       string
 	// answer, if it isn't nil, replaces what AWS answers.
 	answer func(op string) (int, any)
+	// panicAt is the operation of AWS whose call panics.
+	panicAt string
 }
 
 func newLoggedAPI(t *testing.T) *loggedAPI {
@@ -146,7 +148,14 @@ func newLoggedAPI(t *testing.T) *loggedAPI {
 	t.Cleanup(aws4.Close)
 	cfg := aws.Config{
 		Region: "us-east-1", BaseEndpoint: aws.String(aws4.URL), Credentials: aws.AnonymousCredentials{},
-		RetryMaxAttempts: 1, APIOptions: []func(*smithymiddleware.Stack) error{requestlog.MeasureCalls},
+		RetryMaxAttempts: 1, APIOptions: []func(*smithymiddleware.Stack) error{requestlog.MeasureCalls, func(stack *smithymiddleware.Stack) error {
+			return stack.Finalize.Add(smithymiddleware.FinalizeMiddlewareFunc("Panic", func(ctx context.Context, in smithymiddleware.FinalizeInput, next smithymiddleware.FinalizeHandler) (smithymiddleware.FinalizeOutput, smithymiddleware.Metadata, error) {
+				if smithymiddleware.GetOperationName(ctx) == api.panicAt {
+					panic("SECRET-TEXT")
+				}
+				return next.HandleFinalize(ctx, in)
+			}), smithymiddleware.Before)
+		}},
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -421,4 +430,58 @@ func TestSocketsAreLoggedWithoutAnythingPersonal(t *testing.T) {
 	conn.Close(websocket.StatusNormalClosure, "SECRET")
 	waitFor("socket_closed")
 	want("socket_closed", "INFO", map[string]any{"board_id": loggedBoard, "close_code": 1000.0, "limit": "none"})
+}
+
+// BatchGetItem is called before a local WebSocket is accepted, GetItem after.
+func TestAPanicInASocketIsAnErrorWithItsStackAndIds(t *testing.T) {
+	for _, operation := range []string{"BatchGetItem", "GetItem"} {
+		for _, place := range []string{"Lambda", "server"} {
+			t.Run(operation+" on a "+place, func(t *testing.T) {
+				lines := collectLog(t)
+				api := newLoggedAPI(t)
+				api.panicAt = operation
+				if place == "Lambda" {
+					func() {
+						defer func() {
+							if failure := recover(); failure != http.ErrAbortHandler {
+								t.Errorf("ended with %v", failure)
+							}
+						}()
+						api.sockets.Handle(context.Background(), events.APIGatewayWebsocketProxyRequest{
+							Headers:               map[string]string{"cookie": "id_token=" + api.token},
+							QueryStringParameters: map[string]string{"boardId": loggedBoard},
+							RequestContext:        events.APIGatewayWebsocketProxyRequestContext{RouteKey: "$connect", ConnectionID: "c1"},
+						})
+					}()
+				} else {
+					server := httptest.NewUnstartedServer(api.local.ServeLocal(realtime.GatewayLimits))
+					server.Config.ErrorLog = log.New(requestlog.ServerErrors{}, "", 0)
+					server.Start()
+					conn, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?boardId="+loggedBoard,
+						&websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {"id_token=" + api.token}}})
+					if err == nil {
+						conn.Read(t.Context()) // until the server ends it
+						conn.CloseNow()
+					}
+					for end := time.Now().Add(5 * time.Second); !strings.Contains(lines.String(), `"socket_refused"`) && time.Now().Before(end); {
+						time.Sleep(5 * time.Millisecond)
+					}
+					server.Close()
+				}
+				checkPrivate(t, lines, api)
+				found := slices.DeleteFunc(lines.take(t, ""), func(line map[string]any) bool { return line["level"] == "DEBUG" })
+				if len(found) != 2 || found[0]["msg"] != "panic" || found[1]["msg"] != "socket_refused" || found[1]["status"] != 500.0 {
+					t.Fatalf("logged %v, want the panic and the refusal", found)
+				}
+				for _, line := range found {
+					if line["level"] != "ERROR" || line["user_id"] != loggedMember || line["board_id"] != loggedBoard || line["connection_id"] == nil || line["request_id"] == nil {
+						t.Errorf("logged %v, want an error with its ids", line)
+					}
+				}
+				if stack, _ := found[0]["stack"].(string); !strings.Contains(stack, "request_log_test.go") {
+					t.Errorf("the stack doesn't show where it happened: %s", stack)
+				}
+			})
+		}
+	}
 }

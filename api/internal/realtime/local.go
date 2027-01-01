@@ -40,6 +40,16 @@ func (h *Handler) ServeLocal(limits Limits) http.HandlerFunc {
 func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Limits) {
 	ctx, record := requestlog.Begin(req.Context(), req.Header.Get(requestlog.Header))
 	connection := slog.String("connection_id", uuid.NewString())
+	opening := true
+	defer func() {
+		if failure := recover(); failure != nil {
+			requestlog.Panic(ctx, failure, connection)
+			if opening {
+				record.Finish(ctx, "socket_refused", http.StatusInternalServerError, connection)
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}()
 	refuse := func(text string, status int) {
 		record.Finish(ctx, "socket_refused", status, connection)
 		http.Error(w, text, status)
@@ -107,6 +117,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	}
 	h.sendPresence(ctx, boardID, "")
 	record.Finish(ctx, "socket_connected", http.StatusOK, connection)
+	opening = false
 	opened := time.Now()
 	var closedFor atomic.Value // the limit for which this side closed it, if it did
 	code := websocket.StatusCode(-1)
