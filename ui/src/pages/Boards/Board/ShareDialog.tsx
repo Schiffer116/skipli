@@ -23,6 +23,19 @@ import type { Member } from "../loaders";
 // member can invite, and only the owner can edit or delete the board.
 const canInvite = () => true;
 
+type Invited = { address: string; news: "sent" | "not sent" | "member" };
+
+function newsOf({ address, news }: Invited) {
+  switch (news) {
+    case "member":
+      return `${address} already has access to this board.`;
+    case "sent":
+      return `We emailed ${address}. They'll see this board when they sign in with that address.`;
+    case "not sent":
+      return `${address} has access, but no email was sent. Let them know: they'll see this board when they sign in with that address.`;
+  }
+}
+
 export default function ShareDialog({
   boardId,
   name,
@@ -47,16 +60,19 @@ export default function ShareDialog({
   const [email, setEmail] = useState("");
   const [failed, setFailed] = useState(false);
   const [inviting, setInviting] = useState(false);
-  // The address last invited, while the dialog is open.
-  const [invitedAddress, setInvitedAddress] = useState("");
+  // Whom was invited last and how they get to know, while the dialog is open.
+  const [invited, setInvited] = useState<Invited | null>(null);
 
   const invite = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const address = email.trim();
     if (!address || offline || inviting) return;
+    const isMember = members.some(
+      (member) => member.email.toLowerCase() === address.toLowerCase(),
+    );
     setInviting(true);
     setFailed(false);
-    setInvitedAddress("");
+    setInvited(null);
     try {
       const res = await apiFetch(`/api/boards/${boardId}/invite`, {
         owner: me.id,
@@ -68,6 +84,14 @@ export default function ShareDialog({
         setFailed(true);
         return;
       }
+      // An API from before invitation mails answers nothing.
+      const answer: { emailSent?: boolean } = await res
+        .json()
+        .catch(() => ({}));
+      setInvited({
+        address,
+        news: isMember ? "member" : answer.emailSent ? "sent" : "not sent",
+      });
     } catch {
       setFailed(true);
       return;
@@ -75,21 +99,20 @@ export default function ShareDialog({
       setInviting(false);
     }
 
-    const invited = members.some((member) => member.email === address)
+    const shared = isMember
       ? members
       : [
           ...members,
           { id: address, email: address, name: address.split("@")[0] },
         ];
-    setMembers(invited);
+    setMembers(shared);
     setEmail("");
-    setInvitedAddress(address);
     // Shown in the Offline copy too.
-    void updateBoard(me.id, boardId, { members: invited });
+    void updateBoard(me.id, boardId, { members: shared });
   };
 
   return (
-    <Dialog onOpenChange={() => setInvitedAddress("")}>
+    <Dialog onOpenChange={() => setInvited(null)}>
       <DialogTrigger asChild>
         <Button aria-label="Share" title="Share">
           <Users />
@@ -124,10 +147,9 @@ export default function ShareDialog({
                 Inviting needs a connection
               </p>
             )}
-            {invitedAddress && (
+            {invited && (
               <p role="status" className="text-xs break-words">
-                Skipli doesn't send an email. Let them know: they'll see this
-                board when they sign in with {invitedAddress}.
+                {newsOf(invited)}
               </p>
             )}
             {failed && (

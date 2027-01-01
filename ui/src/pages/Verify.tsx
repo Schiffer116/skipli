@@ -14,6 +14,7 @@ import {
   setSignOutPending,
 } from "@/offline/session";
 import { requestSessionCookies } from "@/utils/sessionCookies";
+import { keepBoard, keptBoard, signInAddress } from "./boardAfterSignIn";
 import { forgetMe } from "./Boards/loaders";
 import { sendCode } from "./sendCode";
 
@@ -119,7 +120,9 @@ export default function Verify() {
         stopPending();
       }
       forgetMe();
-      navigate("/boards");
+      const board = keptBoard();
+      keepBoard(null);
+      navigate(board ? `/boards/${board}` : "/boards");
     } catch {
       fail({
         title: "Couldn't reach the server",
@@ -151,7 +154,10 @@ export default function Verify() {
               {email}
             </span>
           </p>
-          <Link to="/login" className="text-sm font-bold text-link">
+          <Link
+            to={signInAddress(keptBoard())}
+            className="text-sm font-bold text-link"
+          >
             Change
           </Link>
         </div>
@@ -170,7 +176,10 @@ export default function Verify() {
             <p className="font-bold text-destructive">{error.title}</p>
             <p className="text-sm">{error.message}</p>
             {error === SESSION_EXPIRED && (
-              <Link to="/login" className="text-sm font-bold text-link">
+              <Link
+                to={signInAddress(keptBoard())}
+                className="text-sm font-bold text-link"
+              >
                 Back to sign in
               </Link>
             )}

@@ -17,9 +17,11 @@ vi.mock("@/utils/apiFetch", () => ({
 
 afterEach(cleanup);
 
-const invite = async () => {
+const invite = async (members = [me]) => {
   const user = userEvent.setup();
-  render(<ShareDialog boardId="b1" name="Board" owner="u1" members={[me]} />);
+  render(
+    <ShareDialog boardId="b1" name="Board" owner="u1" members={members} />,
+  );
   await user.click(screen.getByRole("button", { name: "Share" }));
   await user.type(
     screen.getByLabelText("Email address"),
@@ -36,14 +38,35 @@ it("invites for the person the tab is for", async () => {
   );
 });
 
-it("says how the invited person gets in, until it closes", async () => {
+const emailSent = (sent: boolean) => Response.json({ emailSent: sent });
+
+it.each([
+  ["that they were mailed", emailSent(true), /^We emailed you@example.com\./],
+  [
+    "that they weren't",
+    emailSent(false),
+    /^you@example.com has access, but no email was sent\. Let them know/,
+  ],
+  [
+    "so too for an older API",
+    new Response(null, { status: 204 }),
+    /no email was sent/,
+  ],
+])("says %s, until it closes", async (_, answer, text) => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(answer);
   const user = await invite();
-  expect((await screen.findByRole("status")).textContent).toBe(
-    "Skipli doesn't send an email. Let them know: they'll see this board when they sign in with you@example.com.",
-  );
+  expect((await screen.findByRole("status")).textContent).toMatch(text);
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Share" }));
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("says when someone was a member already", async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(emailSent(false));
+  await invite([me, { id: "u2", email: "You@example.com", name: "You" }]);
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "you@example.com already has access to this board.",
+  );
 });
 
 it("says nothing of getting in when inviting fails", async () => {

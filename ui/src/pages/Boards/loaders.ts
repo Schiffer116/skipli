@@ -17,6 +17,7 @@ import {
 import { throwIfNotOk } from "@/utils/throwIfNotOk";
 import { isUnreachable } from "@/utils/unreachable";
 
+import { SIGN_IN, signInAddress } from "../boardAfterSignIn";
 import type { Board } from "./BoardList/BoardList";
 import {
   apiFetch,
@@ -160,19 +161,27 @@ async function serverOrCopy<T>(
 }
 
 // A loader's data is only for the session it started in: once that has
-// ended, whatever came of it, the page to show is sign-in.
+// ended, whatever came of it, the page to show is sign-in. Where nobody is
+// signed in to begin with, signing in then opens the board asked for.
 const whileSignedIn =
-  <A extends unknown[], T>(load: (...args: A) => Promise<T>) =>
-  async (...args: A): Promise<T> => {
+  <T>(load: (args: LoaderFunctionArgs) => Promise<T>) =>
+  async (args: LoaderFunctionArgs): Promise<T> => {
     const session = sessionSignal();
     try {
-      const loaded = await load(...args);
+      const loaded = await load(args);
       if (!session.aborted) return loaded;
     } catch (error) {
-      if (!session.aborted) throw error;
+      if (!session.aborted) {
+        throw isSignIn(error)
+          ? redirect(signInAddress(args.params.boardId))
+          : error;
+      }
     }
     throw redirect("/login");
   };
+
+const isSignIn = (error: unknown) =>
+  error instanceof Response && error.headers.get("Location") === SIGN_IN;
 
 type SignedIn = { me: Promise<Me>; session: AbortSignal; userId?: string };
 
@@ -399,7 +408,11 @@ async function loadBoardView({
     // (useOpenBoard). One a dropped change left out of date waits for the
     // server, unless offline.
     if (saved && (!saved.outOfDate || isOffline())) return saved;
+    // A guest's own boards are all on this device, so this may be one that they
+    // were invited to.
     if (userId === GUEST.id) {
+      const signIn = signInAddress(boardId);
+      if (signIn !== SIGN_IN) throw redirect(signIn);
       throw data(null, { status: 404, statusText: "Not Found" });
     }
 
