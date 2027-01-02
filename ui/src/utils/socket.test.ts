@@ -1240,6 +1240,32 @@ describe("one WebSocket for the tab's boards", () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it("goes by the answer to its own question, not to one from before", () => {
+    const { ws } = openFirst();
+    join("b2")();
+    join("b2");
+    const [before, own] = sent(ws, "join");
+    ws.reply({ type: "refused", boardId: "b2", id: before.id });
+    ws.reply({ type: "joined", boardId: "b2", id: before.id });
+    expect(socket.openedAt("b2")).toBeUndefined();
+    ws.reply({ type: "joined", boardId: "b2", id: own.id });
+    expect(socket.openedAt("b2")).toBeDefined();
+    expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
+  it("is known to answer pings, so a joined board sends none at first but finds it silent", async () => {
+    const { ws, leave } = openFirst();
+    expect(sent(ws, "ping")).toHaveLength(1);
+    join("b2");
+    answerJoin(ws);
+    leave();
+    expect(sent(ws, "ping")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(sent(ws, "ping")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
   it("opens another when the server refuses the board, which says why", async () => {
     const { ws } = openFirst();
     const removed = vi.fn();
