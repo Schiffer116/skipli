@@ -248,6 +248,9 @@ const (
 	// nothing that can be measured, so they get each message at once.
 	crowd          = 8
 	collectionTime = 20 * time.Millisecond
+	// collectionLimit sends what is collected before its time, in bytes. As one
+	// write, much more than that would exceed maximumWaiting for everyone.
+	collectionLimit = 256 << 10
 )
 
 // room is nil when nobody has the board open.
@@ -340,6 +343,9 @@ func (h *Handler) broadcastLocal(boardID string, data []byte, reached *deliverie
 	}
 	r.collected = append(r.collected, frame...)
 	reached.delivered.Add(int64(len(r.peers)))
+	if len(r.collected) >= collectionLimit {
+		r.sendCollected()
+	}
 }
 
 // sendPresenceLocal names those present while nobody can join or leave, so that

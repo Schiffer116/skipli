@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -253,6 +254,44 @@ func TestACrowdGetsItsMessagesInOrderAndOneListOfThosePresent(t *testing.T) {
 		if got := next(t, theirs[0]); got != want {
 			t.Fatalf("got %s, want %s", got, want)
 		}
+	}
+}
+
+// Together these are more than maximumWaiting, but the system takes the rest at once.
+func TestABurstOfLongMessagesIsNotCollectedWhole(t *testing.T) {
+	f := setup(t)
+	f.handler.gateway = nil
+	_, theirs := f.inRoom(t, crowd)
+	const count, length = 18, 60_000
+	var reading sync.WaitGroup
+	for _, conn := range theirs {
+		conn.SetReadLimit(-1)
+		reading.Go(func() {
+			for n := range count {
+				if got, err := readAny(t, conn); err != nil || got["id"] != strconv.Itoa(n) {
+					t.Errorf("got %v %v, want message %d", got["id"], err, n)
+					return
+				}
+			}
+		})
+	}
+	most := 0
+	for n := range count {
+		message := change(strconv.Itoa(n))
+		message.Change = strings.Repeat("x", length)
+		f.handler.Broadcast(t.Context(), "b1", message)
+		r := f.handler.room("b1")
+		if r == nil {
+			t.Fatal("everyone was disconnected")
+		}
+		r.mu.Lock()
+		most = max(most, len(r.collected))
+		r.mu.Unlock()
+		time.Sleep(time.Millisecond / 2)
+	}
+	reading.Wait()
+	if most >= collectionLimit {
+		t.Errorf("%d bytes were collected, want less than %d", most, collectionLimit)
 	}
 }
 
