@@ -15,3 +15,6 @@ production_domain_key_tokens = [
   "kq52b6zjgralaoavg5yeca4ufk4r4veo",
   "uru4ttomb5v6cw4de6idkt5mlb77irem",
 ]
+
+# The administrator that deployed before. The new role has made a deploy.
+administrator_role_retained = false
