@@ -4,14 +4,10 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"sync"
-)
 
-// minimumCompressedLength is the shortest body worth compressing. Anything
-// shorter travels in one network packet either way.
-const minimumCompressedLength = 1024
+	"github.com/Schiffer116/skipli/api/internal/compression"
+)
 
 // compressors are reused, as each one allocates several hundred kilobytes.
 var compressors = sync.Pool{New: func() any {
@@ -25,7 +21,7 @@ var compressors = sync.Pool{New: func() any {
 func withCompression(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")
-		if !acceptsGzip(r.Header.Values("Accept-Encoding")) {
+		if !compression.Accepted(r.Header) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -33,22 +29,6 @@ func withCompression(next http.Handler) http.Handler {
 		next.ServeHTTP(compressed, r)
 		compressed.finish()
 	})
-}
-
-func acceptsGzip(values []string) bool {
-	for coding := range strings.SplitSeq(strings.Join(values, ","), ",") {
-		name, weight, weighted := strings.Cut(coding, ";")
-		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
-			continue
-		}
-		if !weighted {
-			return true
-		}
-		_, value, _ := strings.Cut(weight, "=")
-		quality, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		return err == nil && quality > 0
-	}
-	return false
 }
 
 // compressedWriter decides at the first write, by its length, whether to
@@ -80,7 +60,7 @@ func (w *compressedWriter) Write(body []byte) (int, error) {
 func (w *compressedWriter) decide(body []byte) {
 	w.decided = true
 	header := w.Header()
-	if len(body) >= minimumCompressedLength && header.Get("Content-Encoding") == "" {
+	if len(body) >= compression.MinimumLength && header.Get("Content-Encoding") == "" {
 		// Afterwards the type could only be guessed from compressed bytes.
 		if header.Get("Content-Type") == "" {
 			header.Set("Content-Type", http.DetectContentType(body))
