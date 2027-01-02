@@ -22,7 +22,7 @@ locals {
       types          = ["A", "CNAME", "MX"]
     }
     SkipliDnsProduction = {
-      principals = ["${local.production_iam}:role/GithubApplyRole"]
+      principals = concat(["${local.production_iam}:role/GithubApplyRole"], var.production_administrator_arns)
       names = concat(
         [local.production_domain, "_*.${local.production_domain}"],
         [for token in var.production_domain_key_tokens : "${token}._domainkey.${var.hosted_zone}"],
@@ -40,6 +40,7 @@ locals {
       "${local.production_iam}:role/GithubPlanRole",
     ],
     var.local_administrator_arns,
+    var.production_administrator_arns,
   )
 
   dns_role_principals = merge(

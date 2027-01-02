@@ -172,8 +172,9 @@ data "aws_route53_zone" "zone" {
   name  = var.hosted_zone
 }
 
-# The DNS role of both environments before dns_roles.tf. Only the old deploy roles
-# still use it, and it stays until both are gone.
+# The DNS role of both environments before dns_roles.tf. Only the old deploy roles,
+# and administrators who apply an older infra/, still use it. It stays until both
+# deploy roles are gone.
 data "aws_iam_policy_document" "dns_trust" {
   count = local.shared_dns_count
   statement {
@@ -188,6 +189,7 @@ data "aws_iam_policy_document" "dns_trust" {
       values = concat(
         ["${local.development_iam}:role/GithubDeployRole", "${local.production_iam}:role/GithubDeployRole"],
         var.local_administrator_arns,
+        var.production_administrator_arns,
       )
     }
   }

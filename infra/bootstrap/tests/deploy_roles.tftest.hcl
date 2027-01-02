@@ -95,6 +95,38 @@ run "development" {
     development_domain_key_tokens = ["devtoken"]
     production_domain_key_tokens  = ["prodtoken"]
     local_administrator_arns      = ["arn:aws:iam::111111111111:user/administrator"]
+    production_administrator_arns = ["arn:aws:iam::222222222222:user/administrator"]
+  }
+
+  # Exactly these, so that nobody is left out and nobody else gets in.
+  assert {
+    condition = {
+      for name, role in merge(aws_iam_role.environment_dns, { SkipliDns = aws_iam_role.dns[0] }) :
+      name => toset(flatten([jsondecode(role.assume_role_policy).Statement[0].Condition.ArnEquals["aws:PrincipalArn"]]))
+      } == {
+      SkipliDns = toset([
+        "arn:aws:iam::111111111111:role/GithubDeployRole",
+        "arn:aws:iam::222222222222:role/GithubDeployRole",
+        "arn:aws:iam::111111111111:user/administrator",
+        "arn:aws:iam::222222222222:user/administrator",
+      ])
+      SkipliDnsRead = toset([
+        "arn:aws:iam::111111111111:role/GithubApplyRole",
+        "arn:aws:iam::222222222222:role/GithubApplyRole",
+        "arn:aws:iam::222222222222:role/GithubPlanRole",
+        "arn:aws:iam::111111111111:user/administrator",
+        "arn:aws:iam::222222222222:user/administrator",
+      ])
+      SkipliDnsDevelopment = toset([
+        "arn:aws:iam::111111111111:role/GithubApplyRole",
+        "arn:aws:iam::111111111111:user/administrator",
+      ])
+      SkipliDnsProduction = toset([
+        "arn:aws:iam::222222222222:role/GithubApplyRole",
+        "arn:aws:iam::222222222222:user/administrator",
+      ])
+    }
+    error_message = "Each DNS role must admit its deploy roles and its own environment's administrator, and nobody else."
   }
 
   assert {
@@ -191,10 +223,47 @@ run "after_the_switch" {
     environment                 = "dev"
     administrator_role_retained = false
     shared_dns_role_retained    = false
+
+    production_administrator_arns = ["arn:aws:iam::222222222222:role/administrator"]
   }
 
   assert {
     condition     = length(aws_iam_role.deploy) + length(aws_iam_role_policy_attachment.deploy_admin) + length(github_actions_variable.deploy_role_arn) + length(aws_iam_role.dns) == 0
     error_message = "Nothing of the administrator role may be left."
   }
+}
+
+run "development_requires_an_administrator_of_production" {
+  command = plan
+  variables {
+    environment = "dev"
+  }
+  expect_failures = [var.production_administrator_arns]
+}
+
+run "a_whole_account_is_no_administrator" {
+  command = plan
+  variables {
+    environment                   = "dev"
+    production_administrator_arns = ["arn:aws:iam::222222222222:root"]
+  }
+  expect_failures = [var.production_administrator_arns]
+}
+
+run "a_wildcard_is_no_administrator" {
+  command = plan
+  variables {
+    environment                   = "dev"
+    production_administrator_arns = ["arn:aws:iam::222222222222:user/*"]
+  }
+  expect_failures = [var.production_administrator_arns]
+}
+
+run "an_administrator_of_production_is_in_its_account" {
+  command = plan
+  variables {
+    environment                   = "dev"
+    production_administrator_arns = ["arn:aws:iam::111111111111:user/administrator"]
+  }
+  expect_failures = [var.production_administrator_arns]
 }

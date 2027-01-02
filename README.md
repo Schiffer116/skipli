@@ -300,8 +300,10 @@ gets one of these roles, which can do only what a deploy needs:
   that `infra/` names, and only with the permissions boundary
   `SkipliRoleBoundary`, which limits them to what the API needs. It cannot change
   itself, the boundary or anything else of `infra/bootstrap`.
-- **No deletion of data.** It cannot delete the table or the user pool. Replacing
-  one of them needs your own credentials.
+- **The table and the user pool cannot be deleted** by it. Replacing one of them
+  needs your own credentials, and `prevent_destroy` removed first. What is in them
+  is not protected: a deploy can turn off the table's backups, change when items
+  expire, and deploy code that deletes items.
 - **DNS.** The zone is in the Development account. A plan reads it as
   `SkipliDnsRead`; an apply writes as `SkipliDnsDevelopment` or
   `SkipliDnsProduction`, each limited to its environment's own names. The zone's
@@ -381,6 +383,9 @@ export AWS_PROFILE=<profile> TF_VAR_github_token=$(gh auth token)
 terraform init -reconfigure -backend-config=env/dev.s3.tfbackend
 terraform apply -var-file=env/dev.tfvars
 ```
+
+Development also needs `production_administrator_arns`: who applies `infra/` of
+Production by hand, as both environments' DNS roles are in Development.
 
 For a new account, add `-var state_bucket_policy_exists=false`. Apply Development
 first, as it has the DNS roles of both.
