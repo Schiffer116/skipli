@@ -7,6 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
+	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/board"
 	"github.com/Schiffer116/skipli/api/internal/boardchange"
@@ -16,6 +17,7 @@ import (
 	"github.com/Schiffer116/skipli/api/internal/copystore"
 	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/profile"
+	"github.com/Schiffer116/skipli/api/internal/realtime"
 	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
@@ -24,6 +26,7 @@ import (
 func NewRouter(c config.Config, rt interface {
 	broadcast.Broadcaster
 	broadcast.Roster
+	memoryUser
 }) http.Handler {
 	idp := cognitoidentityprovider.NewFromConfig(c.AWS, func(o *cognitoidentityprovider.Options) {
 		o.Region = c.PoolRegion
@@ -42,6 +45,11 @@ type boardCopies struct {
 	check bool
 }
 
+// memoryUser opens WebSockets by what is in memory.
+type memoryUser interface {
+	KeepIn(realtime.Memory, *profile.Store)
+}
+
 // newRouter wires the routes onto already-built clients, so tests can run the
 // real router against fakes. canReceiveMail stands in for the invite
 // address's DNS check.
@@ -51,6 +59,9 @@ func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens 
 	users := auth.NewDirectory(idp, poolID)
 
 	profiles := profile.NewStore(db, tableName)
+	mayOpen := func(ctx context.Context, boardID, userID string) (int, error) {
+		return access.Check(ctx, db, tableName, boardID, userID)
+	}
 	profile.NewHandler(profiles, tokens).RegisterRoutes(router)
 	boards := board.NewHandler(db, tableName, tokens, users, profiles, canReceiveMail, broadcaster, decoder, invitations)
 	changes := boardchange.NewHandler(db, tableName, tokens, broadcaster)
@@ -58,6 +69,12 @@ func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens 
 		memory := boardmemory.New(db, tableName, board.NewReader(db, tableName, decoder), copies.store)
 		if copies.check {
 			memory = boardmemory.NewCheck(memory)
+		} else {
+			profiles.Remember()
+			mayOpen = memory.Access
+			if sockets, ok := broadcaster.(memoryUser); ok {
+				sockets.KeepIn(memory, profiles)
+			}
 		}
 		boards.KeepIn(memory)
 		changes.KeepIn(memory)
@@ -65,7 +82,7 @@ func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens 
 	boards.RegisterRoutes(router)
 	changes.RegisterRoutes(router)
 	auth.NewHandler(idp, clientID, users, tokens, auth.NewCooldown(db, tableName, "SEND_COOLDOWN", auth.SendCooldown), canReceiveMail).RegisterRoutes(router)
-	registerPresence(router, db, tableName, tokens, roster)
+	registerPresence(router, mayOpen, tokens, roster)
 
 	api := http.NewServeMux()
 	api.Handle("/api/", http.StripPrefix("/api", requestlog.Requests(router)))

@@ -12,7 +12,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
 	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
@@ -105,7 +104,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		h.sendPresence(context.WithoutCancel(ctx), boardID, "")
 	}()
 	// As in connect: someone removed meanwhile is found by disconnectLocal or here.
-	if member, err := access.IsMember(ctx, h.db, h.table, boardID, user.ID); err != nil || !member {
+	if member, err := h.isMember(ctx, boardID, user.ID); err != nil || !member {
 		status := http.StatusForbidden
 		if err != nil {
 			requestlog.Error(ctx, "failed to check membership again", err)
