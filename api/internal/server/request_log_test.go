@@ -440,6 +440,9 @@ func TestAPanicInASocketIsAnErrorWithItsStackAndIds(t *testing.T) {
 	for _, operation := range []string{"BatchGetItem", "GetItem"} {
 		for _, place := range []string{"Lambda", "server"} {
 			t.Run(operation+" on a "+place, func(t *testing.T) {
+				if copies := testCopies(); operation == "GetItem" && copies.store != nil && !copies.check {
+					t.Skip("the membership is in memory")
+				}
 				lines := collectLog(t)
 				api := newLoggedAPI(t)
 				api.panicAt = operation

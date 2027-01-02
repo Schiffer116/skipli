@@ -354,6 +354,9 @@ another server writes too, people are shown old boards. So never switch it on wi
 Development's table, as `make -C api run` uses it: only with a table of its own, such
 as the stand-in of `benchmark/compare_revisions.sh`.
 
+With `on` the server also takes from memory who may open a WebSocket or see who is
+present, and people's names, which it keeps apart from the boards (up to 32 MiB).
+
 An edit is still saved in the table before the app is told so. What is kept is only
 a copy, and is dropped whenever it is in doubt (`api/internal/boardmemory`). The
 copies are kept behind a small interface, `copystore.Store`, whose only

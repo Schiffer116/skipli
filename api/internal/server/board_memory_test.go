@@ -160,13 +160,23 @@ func (f *memoryFixture) compressed(router http.Handler, user, board string) stri
 	return fmt.Sprintln(encoding, rec.Header().Get("Content-Type"), rec.Header().Get("Vary"), string(text))
 }
 
-// shown is all that opening a board answers, for each user.
+func presence(user, board string) action {
+	return action{"presence", user, "GET", "/boards/" + board + "/presence", ""}
+}
+
+// shown is all that opening a board answers, for each user, and whether they may
+// see who is present.
 func (f *memoryFixture) shown(router http.Handler, board string) string {
 	var all strings.Builder
 	for _, user := range memoryUsers {
 		rec := f.request(context.Background(), router, open(user, board))
 		fmt.Fprintln(&all, user, rec.Code, rec.Header().Get("ETag"), rec.Body)
 	}
+	for _, user := range []string{"u-member", "u-outsider"} {
+		fmt.Fprintln(&all, "presence", f.request(context.Background(), router, presence(user, board)).Code)
+	}
+	// Who renames themselves in writes.
+	fmt.Fprintln(&all, f.request(context.Background(), router, action{"me", "u-other", "GET", "/me", ""}).Body)
 	all.WriteString(f.compressed(router, "u-member", board))
 	return all.String()
 }
@@ -418,7 +428,7 @@ func TestAStoreThatFailedShowsNothingOld(t *testing.T) {
 
 // Whenever a removal comes, the person removed can do nothing after it.
 func TestARemovalEndsAccessToABoardInMemory(t *testing.T) {
-	requests := append(writes("b1"), open("u-member", "b1"))
+	requests := append(writes("b1"), open("u-member", "b1"), presence("u-member", "b1"))
 	requests = slices.DeleteFunc(requests, func(a action) bool { return a.user != "u-member" })
 	removal := action{"remove", "u-owner", "DELETE", "/boards/b1/members/u-member", ""}
 	for _, a := range requests {
@@ -578,11 +588,15 @@ func TestUnitsWithBoardsInMemory(t *testing.T) {
 		do          action
 		read, write float64
 	}{
-		{"the first open", open("u-member", "b1"), 1 + 1.5, 0}, // the board, and three names
-		{"the next open", open("u-other", "b1"), 1.5, 0},
+		{"the first open", open("u-member", "b1"), 1 + 3, 0}, // the board, and three names, consistently
+		{"the next open", open("u-other", "b1"), 0, 0},
+		{"who is present", presence("u-other", "b1"), 0, 0},
+		{"one's own name", action{"me", "u-other", "GET", "/me", ""}, 0, 0},
 		{"an outsider's open", open("u-outsider", "b1"), 0, 0},
 		{"an edit", edit, 1, 1},
-		{"an open after it", open("u-member", "b1"), 1.5, 0},
+		{"an open after it", open("u-member", "b1"), 0, 0},
+		{"a new name", action{"rename", "u-other", "PUT", "/me", `{"name":"New"}`}, 0, 1},
+		{"an open after that", open("u-member", "b1"), 1, 0},
 	} {
 		read, write := f.table.Units()
 		f.do(step.do)
@@ -600,7 +614,7 @@ func TestEveryWritingRouteIsKnownToTheMemory(t *testing.T) {
 		changes = "goes through boardmemory.Memory.Change"
 		alone   = "writes in boardmemory.Memory.Exclusive"
 		none    = "writes nothing that opening a board shows"
-		names   = "writes a name, which is read at each open"
+		names   = "writes a name through profile.Store.save"
 	)
 	known := map[string]string{
 		"POST /boards/{boardId}/changes":         changes,
@@ -652,8 +666,12 @@ func TestBoardsInMemoryComeFromConsistentReads(t *testing.T) {
 		f := newMemoryFixture(t, newCopies("map"))
 		f.seed("b1")
 		f.do(a)
-		for _, call := range f.fake.Calls("GetItem", "Query") {
-			if call.Body["ConsistentRead"] != true {
+		for _, call := range f.fake.Calls("GetItem", "Query", "BatchGetItem") {
+			asked := call.Body
+			if call.Op == "BatchGetItem" {
+				asked = asked["RequestItems"].(map[string]any)["Skipli"].(map[string]any)
+			}
+			if asked["ConsistentRead"] != true {
 				t.Errorf("%s reads what may be out of date: %s %v", a.name, call.Op, call.Body)
 			}
 		}

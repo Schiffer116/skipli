@@ -641,3 +641,26 @@ which the step that remembers tokens takes away; the prototype still checked the
 
 Firefox 157 and Chromium 155 read 120 compressed answers each, all equal to the plain
 ones. Nothing was measured on AWS or on two cores.
+
+## Kept, off by default: WebSockets, presence and names from memory
+
+With `BOARD_MEMORY=on` a WebSocket is admitted, and who is present is told, by the board
+in memory, and people's names are kept until they change. Opening a board that is held,
+with its WebSocket and the question who is present, then asks the table nothing.
+
+Against the step before (187ed11), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 565 -> 860 (+52%) | 735 -> 1,156 (+57%) |
+| Processor time | 1,571 -> 1,069 us (-32%) | 1,245 -> 807 us (-35%) |
+| p95 | 106 -> 149 ms | 80 -> 99 ms |
+| p99 | 148 -> 202 ms | 121 -> 178 ms |
+| Read units per request | 11.9 -> 5.8 | 8.1 -> 2.3 |
+| Peak memory | 510 -> 518 MiB | 539 -> 535 MiB |
+
+- **Slower at the same number of requests at once.** The load generator keeps 64 requests
+  going, and doesn't count connecting and asking who is present. Those took most of its
+  time before, and now take little, so more of what it counts waits for the one core.
+- **With 24 at once**, a server alone (4 measurements): 695 -> 1,125 requests/s, p95
+  33 -> 47 ms. So this step answers more than the one before did with 64, and sooner.
