@@ -561,3 +561,14 @@ dead. It begins after 13 seconds, or sooner when the laptop's network interfaces
 they did during these runs: then the question is never answered, and the last rule is what
 helps. That happened in both 18-second runs of the first row, and in none of those before the
 change, though once in an earlier run (not within 25).
+
+## Kept: text with escaped characters decoded without encoding/json
+
+The decoder of DynamoDB's answers handed each text with a backslash in it, such as a
+description with line breaks, to `encoding/json`, which checks it and then copies it. That
+was 5% of the processor time of a server with boards in memory. It now reads the escapes
+itself: 10.5 -> 3.3 us for a description of 640 bytes.
+
+On top of the boards in memory (8d1cabc), memory on, as one of 26 servers, 6 measurements
+each, on one core: 901 -> 958 requests/s (+6%), 1,040 -> 968 us of processor time (-7%).
+The effect without memory was not measured.
