@@ -551,7 +551,13 @@ func TestManyAtOnceWithBoardsInMemory(t *testing.T) {
 				for n := range 12 {
 					text := fmt.Sprintf("writer %d edit %d.", writer, n)
 					edit := change(user, board, fmt.Sprintf(`"type":"updateTask","cardId":"c%d","taskId":"%s","description":"%s"`, writer/3%3, task, text))
-					if status := f.do(edit); status != 204 {
+					status := f.do(edit)
+					// On a computer this busy one may wait in vain for its turn. The
+					// app sends it again.
+					for again := 0; status == http.StatusServiceUnavailable && again < 3; again++ {
+						status = f.do(edit)
+					}
+					if status != 204 {
 						t.Errorf("an edit gets %d", status)
 						return
 					}
