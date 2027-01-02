@@ -2,7 +2,6 @@ package board
 
 import (
 	"context"
-	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -10,32 +9,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
 
-// maxCountsAtOnce bounds how many boards' tasks one request counts at the same
-// time, so that someone with many boards doesn't crowd out everyone else.
+// maxCountsAtOnce bounds how many boards one request counts the tasks of, or looks
+// up in memory, at the same time, so that someone with many boards doesn't crowd out everyone else.
 const maxCountsAtOnce = 10
 
 // countTasks fills in the task counts of the boards. The first failure stops
 // the rest.
 func (h *Handler) countTasks(ctx context.Context, boards []Board) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, maxCountsAtOnce)
-	for i := range boards {
-		slots <- struct{}{}
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			if err := h.countBoardTasks(ctx, &boards[i]); err != nil {
-				cancel(err)
-			}
-		})
-	}
-	wg.Wait()
-	return context.Cause(ctx)
+	return atOnce(ctx, len(boards), func(ctx context.Context, i int) error { return h.countBoardTasks(ctx, &boards[i]) })
 }
 
 func (h *Handler) countBoardTasks(ctx context.Context, board *Board) error {

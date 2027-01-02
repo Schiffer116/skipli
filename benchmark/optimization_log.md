@@ -561,3 +561,170 @@ dead. It begins after 13 seconds, or sooner when the laptop's network interfaces
 they did during these runs: then the question is never answered, and the last rule is what
 helps. That happened in both 18-second runs of the first row, and in none of those before the
 change, though once in an earlier run (not within 25).
+
+## Kept, off by default: boards in the server's memory
+
+With `BOARD_MEMORY=on` a server keeps the boards that people open. Opening one then
+reads only the names of its members from the table, and an edit checks the membership in
+memory. First of several steps: answers are still encoded and compressed for each open,
+and WebSockets, presence, names, tokens and the board list still cost what they did.
+
+Against 6098dbe, 6 measurements each. The left pair is the realistic traffic as it is,
+which describes one of 26 servers. The right pair is that of a server alone
+(`returningShare=0.98 servedShare=0.99`), which most opens find loaded:
+
+| | Before | In memory | Before, alone | In memory, alone |
+|---|---|---|---|---|
+| Requests/s | 464 | 534 (+15%) | 493 | 604 (+23%) |
+| Processor time | 1,935 us | 1,684 us (-13%) | 1,873 us | 1,531 us (-18%) |
+| p95 | 128 ms | 113 ms | 122 ms | 90 ms |
+| p99 | 171 ms | 170 ms (p=0.59) | 165 ms | 129 ms |
+| Read units per request | 12.2 | 11.9 | 11.4 | 8.1 |
+| Peak memory | 396 MiB | 589 MiB | 378 MiB | 816 MiB |
+
+- A board is loaded with consistent reads, which cost twice as much. With 66% of the
+  opens going to boards that were served before, that uses up nearly all the read units
+  saved.
+- One of the six measurements in the last column was disturbed by other programs.
+- With the setting off, the four requests measured by themselves take the same time and
+  the same units as before.
+
+**The interface in front of the copies costs next to nothing.** They are kept behind
+`copystore.Store`, so that something else than a map could keep them later. A lookup
+among 7,000 boards takes 87 ns through it and 59 ns without, of which a part is noting
+which board was used last. Turning a board of 75 tasks from JSON into objects at each
+open, as a store outside the process would need, takes 212 us.
+
+## Kept, off by default: finished answers of boards in memory
+
+With `BOARD_MEMORY=on` a board is held as the text that the app gets, card by card,
+instead of as objects. Its entity tag is made once per change. A card is compressed when
+somebody first needs it, and kept so; an edit makes only its own card again.
+
+Against the step before (6f085a4), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 522 -> 557 (+7%) | 592 -> 733 (+24%) |
+| Processor time | 1,728 -> 1,598 us (-7%) | 1,564 -> 1,242 us (-21%) |
+| p95 | 114 -> 111 ms (p=0.13) | 93 -> 80 ms |
+| Response per request | +10% | +12% |
+| Peak memory | 593 -> 509 MiB | 845 -> 548 MiB |
+
+- **Worse:** answers are some 10% longer, as each card is compressed by itself.
+- **Rejected:** compressing every card when a board is loaded. One of 26 servers then
+  took 9% more processor time than before, as 74% of the opens need no body.
+- **The limit** counts a card's compressed text with its real length once there is one,
+  and as long as the plain text until then. Of the realistic boards about 7,500 fit in
+  350 MiB if all are compressed, about 5,200 if none is, and about 5,700 did as objects
+  (calculated from 3,000 boards).
+- **The interface in front of the copies** makes no difference that a whole server shows:
+  1,285 us without it, 1,306 us with it (p=0.09), a server alone.
+
+**What is still missing.** The prototype reached 1,331 requests/s at this step, a server
+alone. Trial versions that leave out more calls to the table, unsafely and only to see
+their price, gave these medians of 4 measurements, with 2,000 requests ahead of each as
+for the prototype:
+
+| | Requests/s | Processor time |
+|---|---|---|
+| This step | 650 | 1,412 us |
+| and names from memory | 688 | 1,341 us |
+| and WebSockets admitted from memory | 1,025 | 906 us |
+| and a task edited without reading it first | 1,026 | 889 us |
+
+So nearly all that can be had is in the step that takes names, WebSockets and presence
+from memory. The step that edits without reading showed no clear gain here. What
+separates the last line from the prototype is not explained. One profile of it has 19% of
+the processor time in compressing cards for the first time and 13% in checking tokens,
+which the step that remembers tokens takes away; the prototype still checked them here.
+
+Firefox 157 and Chromium 155 read 120 compressed answers each, all equal to the plain
+ones. Nothing was measured on AWS or on two cores.
+
+## Kept, off by default: WebSockets, presence and names from memory
+
+With `BOARD_MEMORY=on` a WebSocket is admitted, and who is present is told, by the board
+in memory, and people's names are kept until they change. Opening a board that is held,
+with its WebSocket and the question who is present, then asks the table nothing.
+
+Against the step before (187ed11), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 565 -> 860 (+52%) | 735 -> 1,156 (+57%) |
+| Processor time | 1,571 -> 1,069 us (-32%) | 1,245 -> 807 us (-35%) |
+| p95 | 106 -> 149 ms | 80 -> 99 ms |
+| p99 | 148 -> 202 ms | 121 -> 178 ms |
+| Read units per request | 11.9 -> 5.8 | 8.1 -> 2.3 |
+| Peak memory | 510 -> 518 MiB | 539 -> 535 MiB |
+
+- **Slower at the same number of requests at once.** The load generator keeps 64 requests
+  going, and doesn't count connecting and asking who is present. Those took most of its
+  time before, and now take little, so more of what it counts waits for the one core.
+- **With 24 at once**, a server alone (4 measurements): 695 -> 1,125 requests/s, p95
+  33 -> 47 ms. So this step answers more than the one before did with 64, and sooner.
+
+## Kept, off by default: short cards in memory compressed together
+
+With `BOARD_MEMORY=on` each card was compressed by itself, and a card without tasks gets
+hardly any shorter that way. Now cards that follow each other are compressed together, up
+to about 4 KB of text. 200 cards without tasks, 18.4 KB, are sent as 5.7 KB; as one piece
+they would be 5.4 KB.
+
+Against the step before (9d6bc4c), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 867 -> 895 (p=0.39) | 1,150 -> 1,147 |
+| Kilobytes per answer | 2.74 -> 2.71 | 2.39 -> 2.35 |
+
+So it costs and brings no speed. Groups of 16 KB made answers another 4% smaller, with no
+clear change of speed (1,164 -> 1,198 requests/s, runs from 1,128 to 1,261). An edit would
+compress four times as much again, so the groups stay at 4 KB.
+
+## Kept, off by default: lists of boards from memory
+
+With `BOARD_MEMORY=on` a person's list, which boards they have and how they placed them,
+is kept until it changes. Boards on it that are in memory are taken from there with their
+counts of tasks. Others are read and counted by a query each, as before.
+
+Two forms were measured against the step before (2cf82e0), memory on in all, 6
+measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| **Kept: count by query** (2f1a65d), requests/s | 873 -> 915 (+5%) | 1,155 -> 1,192 (+3%, p=0.31) |
+| processor time | 1,056 -> 1,020 us | 797 -> 772 us |
+| p95 | 149 -> 125 ms | 101 -> 89 ms |
+| read units per request | 5.78 -> 5.45 | 2.27 -> 2.15 |
+| **Load each board on the list**, requests/s | 873 -> 877 (p=0.67) | 1,121 -> 1,276 (+14%) |
+| processor time | 1,051 -> 1,074 us | 827 -> 727 us |
+| read units per request | 5.78 -> 5.84 | 2.27 -> 2.62 |
+
+- **Loading whole boards was faster for a server alone**, where the next list finds them, but
+  reads more, takes the place of boards that people open, and brings nothing where a server
+  sees only some of the lists. So it was not kept.
+- Keeping only the counts of such boards may give both. That was not tried.
+
+Telling others of the edits of a board in the order of saving costs nothing: 1,282 and
+1,292 requests/s, a server alone.
+
+## Kept, off by default: a task edited without reading it first
+
+An edit or deletion of a task first read the task, to find the card it is in now. With the
+board in memory the card is known, so the write is sent at once, under the same condition
+that the task is there. If it isn't, the task is looked for as before.
+
+Against the step before (9dba6b9, lists that load each board), memory on in both, 6
+measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 860 -> 897 (+4%) | 1,209 -> 1,341 (+11%) |
+| Processor time | 1,086 -> 1,042 us | 756 -> 689 us |
+| p95 | 129 -> 117 ms | 89 -> 66 ms |
+| Read units per request | 5.84 -> 5.66 | 2.62 -> 2.43 |
+
+An earlier trial, before names and WebSockets came from memory, showed no clear gain.
+Creating and moving cards and tasks still read their neighbours first.

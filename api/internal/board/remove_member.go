@@ -66,17 +66,27 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 		ctx, cancel = context.WithDeadline(ctx, end.Add(-writeReserve))
 		defer cancel()
 	}
-	isMember, err := access.IsMember(ctx, h.db, h.table, boardID, memberID)
-	if err == nil && isMember {
-		err = h.deleteMembership(ctx, boardID, owner.Value, memberID)
-	}
-	if failedCondition(err) {
+	isMember, changedHands := false, false
+	err = h.boards.Exclusive(ctx, boardID, func(ctx context.Context) (err error) {
+		// Not Saving, which would go on after the time to answer.
+		ctx, cancel := context.WithTimeout(ctx, savingLimit)
+		defer cancel()
+		isMember, err = access.IsMember(ctx, h.db, h.table, boardID, memberID)
+		if err == nil && isMember {
+			err = h.deleteMembership(ctx, boardID, owner.Value, memberID)
+		}
+		if changedHands = failedCondition(err); changedHands {
+			return nil
+		}
+		return err
+	})
+	if changedHands {
 		http.NotFound(w, req)
 		return
 	}
 	if err != nil {
 		requestlog.Error(ctx, "failed to remove member", err)
-		http.Error(w, "failed to remove member", http.StatusInternalServerError)
+		http.Error(w, "failed to remove member", failureStatus(err))
 		return
 	}
 	// Without a membership too, for what a failed attempt left connected.

@@ -71,7 +71,7 @@ func (s *Store) findExistingTask(ctx context.Context, c Change) (t sibling, ok b
 	if err != nil || ok || s.consistentReads {
 		return t, ok, err
 	}
-	return s.withConsistentReads().findTask(ctx, c.BoardID, c.CardID, c.TaskID)
+	return s.WithConsistentReads().findTask(ctx, c.BoardID, c.CardID, c.TaskID)
 }
 
 func (s *Store) createTask(ctx context.Context, c Change) error {
@@ -135,7 +135,11 @@ func (s *Store) updateTask(ctx context.Context, c Change) error {
 	if !ok {
 		return refuse(http.StatusNotFound, "task not found")
 	}
-	return s.update(ctx, c.BoardID, t.SK, fields(c), errTaskChanged)
+	return s.updateTaskAt(ctx, c, t.SK)
+}
+
+func (s *Store) updateTaskAt(ctx context.Context, c Change, sk string) error {
+	return s.update(ctx, c.BoardID, sk, fields(c), errTaskChanged)
 }
 
 // unchanged is the condition that a task found by findTask still has the
@@ -241,11 +245,15 @@ func (s *Store) deleteTask(ctx context.Context, c Change) error {
 	if err != nil || !ok {
 		return err
 	}
+	return s.deleteTaskAt(ctx, c, t.SK)
+}
+
+func (s *Store) deleteTaskAt(ctx context.Context, c Change, sk string) error {
 	// Without the condition, deleting a task a teammate has just moved to
 	// another card would delete nothing and still succeed.
-	_, err = s.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+	_, err := s.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName:           aws.String(s.table),
-		Key:                 access.Key(c.BoardID, t.SK),
+		Key:                 access.Key(c.BoardID, sk),
 		ConditionExpression: aws.String("attribute_exists(SK)"),
 	})
 	if isConditionFailed(err) {
