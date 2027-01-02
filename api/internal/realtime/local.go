@@ -159,7 +159,23 @@ type room struct {
 	// has been taken out gets none that come later.
 	mu    sync.Mutex
 	peers map[*peer]broadcast.Person
+
+	// collected is the frames that wait to go out together, in their order, and
+	// presence whether the list of who is present is to follow them. flush is set
+	// while anything waits.
+	collected []byte
+	presence  bool
+	flush     *time.Timer
 }
+
+const (
+	// crowd is how many WebSockets a board has before its messages are collected
+	// for collectionTime. One write for each of them then replaces many, and
+	// people who come and go together cause one list. With fewer that saves
+	// nothing that can be measured, so they get each message at once.
+	crowd          = 8
+	collectionTime = 20 * time.Millisecond
+)
 
 // room is nil when nobody has the board open.
 func (h *Handler) room(boardID string) *room {
@@ -178,6 +194,8 @@ func (h *Handler) join(boardID string, p *peer, person broadcast.Person) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// What was saved before is not for the newcomer, who loads the board after this.
+	r.sendCollected()
 	r.peers[p] = person
 }
 
@@ -209,7 +227,12 @@ func (h *Handler) broadcastLocal(boardID string, data []byte, reached *deliverie
 	frame := textFrame(data)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.send(frame, reached)
+	if !r.collects() {
+		r.send(frame, reached)
+		return
+	}
+	r.collected = append(r.collected, frame...)
+	reached.delivered.Add(int64(len(r.peers)))
 }
 
 // sendPresenceLocal names those present while nobody can join or leave, so that
@@ -223,13 +246,57 @@ func (h *Handler) sendPresenceLocal(ctx context.Context, boardID string) {
 	var reached deliveries
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	data, err := json.Marshal(broadcast.Message{Type: broadcast.PresenceChanged, People: inOrder(r.people())})
-	if err != nil {
+	if r.collects() {
+		r.presence = true
+		reached.delivered.Add(int64(len(r.peers)))
+	} else if frame, err := r.presenceFrame(); err != nil {
 		requestlog.Warn(ctx, "failed to encode message", err)
 		return
+	} else {
+		r.send(frame, &reached)
 	}
-	r.send(textFrame(data), &reached)
 	reached.log(ctx, boardID, broadcast.PresenceChanged, time.Since(started))
+}
+
+// presenceFrame names those present. It is called with mu held.
+func (r *room) presenceFrame() ([]byte, error) {
+	data, err := json.Marshal(broadcast.Message{Type: broadcast.PresenceChanged, People: inOrder(r.people())})
+	return textFrame(data), err
+}
+
+// collects says whether a message has to wait for those that follow, and sees to
+// it that it is sent. It is called with mu held.
+func (r *room) collects() bool {
+	if r.flush == nil {
+		if len(r.peers) < crowd {
+			return false
+		}
+		r.flush = time.AfterFunc(collectionTime, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.sendCollected()
+		})
+	}
+	return true
+}
+
+// sendCollected is called with mu held.
+func (r *room) sendCollected() {
+	if r.flush == nil {
+		return
+	}
+	r.flush.Stop()
+	r.flush = nil
+	frames := r.collected
+	if r.presence {
+		if frame, err := r.presenceFrame(); err != nil {
+			requestlog.Warn(context.Background(), "failed to encode message", err)
+		} else {
+			frames = append(frames, frame...)
+		}
+	}
+	r.collected, r.presence = nil, false
+	r.send(frames, &deliveries{})
 }
 
 // people is one Person for each WebSocket. It is called with mu held.
@@ -241,8 +308,8 @@ func (r *room) people() []broadcast.Person {
 	return people
 }
 
-// send is called with mu held. A message that a slow peer has yet to take counts
-// as delivered.
+// send is called with mu held. A message that is collected, or that a slow peer
+// has yet to take, counts as delivered.
 func (r *room) send(frame []byte, reached *deliveries) {
 	for p := range r.peers {
 		if p.send(frame) == nil {
