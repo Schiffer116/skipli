@@ -136,7 +136,8 @@ func NewStore(db *dynamodb.Client, table string) *Store {
 	return &Store{db: db, table: table}
 }
 
-func (s *Store) withConsistentReads() *Store {
+// WithConsistentReads is the same store for changes that must see all earlier ones.
+func (s *Store) WithConsistentReads() *Store {
 	return &Store{db: s.db, table: s.table, consistentReads: true}
 }
 
@@ -157,7 +158,7 @@ func (s *Store) Apply(ctx context.Context, c Change) error {
 			return err
 		}
 		// The read that led to the conflict may have been out of date.
-		err = s.withConsistentReads().apply(ctx, c)
+		err = s.WithConsistentReads().apply(ctx, c)
 	}
 	return err
 }
