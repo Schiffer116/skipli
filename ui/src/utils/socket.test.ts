@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { BoardChange } from "@/offline/changes";
 
@@ -1139,5 +1147,238 @@ describe("Presence", () => {
     socket.onPresence(heard);
     last().close();
     expect(heard).toHaveBeenCalledExactlyOnceWith("b1", []);
+  });
+});
+
+// A server of our own names the board in each message, and lets an open
+// WebSocket have more of them. API Gateway does neither: everything above.
+describe("one WebSocket for the tab's boards", () => {
+  const people = (boardId: string) => ({
+    type: "presence",
+    boardId,
+    people: [{ id: "alice", name: "Alice", email: "a@b.c" }],
+  });
+  const sent = (ws: FakeWebSocket, action: string) =>
+    ws.sent.filter((m) => (m as { action: string }).action === action) as {
+      action: string;
+      boardId: string;
+      id: string;
+    }[];
+  const answerJoin = (ws: FakeWebSocket, type = "joined") => {
+    const { boardId, id } = sent(ws, "join").at(-1)!;
+    ws.reply({ type, boardId, id });
+  };
+  // b1 is open, on such a server.
+  const openFirst = () => {
+    const leave = join("b1");
+    const ws = last();
+    ws.accept();
+    ws.reply(people("b1"));
+    ws.reply({ type: "pong" });
+    requested.length = 0;
+    return { ws, leave };
+  };
+
+  it("joins the next board on it, and asks nothing over HTTP", async () => {
+    const { ws } = openFirst();
+    const opened = vi.fn();
+    onTestFinished(socket.onOpen(opened));
+    join("b2");
+    expect(sent(ws, "join")).toMatchObject([{ boardId: "b2" }]);
+    expect(opened).not.toHaveBeenCalled();
+    expect(socket.openedAt("b2")).toBeUndefined();
+
+    answerJoin(ws);
+    ws.reply(people("b2"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(opened.mock.calls).toEqual([["b2"]]);
+    expect(socket.openedAt("b2")).toBeDefined();
+    expect(socket.presentAt("b2")).toHaveLength(1);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(requested).toEqual([]);
+  });
+
+  it("gives each board its own messages only", () => {
+    const { ws } = openFirst();
+    join("b2");
+    answerJoin(ws);
+    const updated = vi.fn();
+    onTestFinished(socket.onUpdated(updated));
+    ws.reply({ type: "board", boardId: "b2", board: { name: "Two" } });
+    ws.reply({ type: "board", boardId: "b3", board: { name: "Three" } });
+    expect(updated.mock.calls).toEqual([["b2", { name: "Two" }]]);
+  });
+
+  it("leaves a board that is closed, and stays for the next one a while", async () => {
+    const { ws, leave } = openFirst();
+    leave();
+    expect(sent(ws, "leave")).toMatchObject([{ boardId: "b1" }]);
+    await vi.advanceTimersByTimeAsync(59_000);
+    const leaveAgain = join("b1");
+    answerJoin(ws);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(ws.readyState).toBe(1);
+
+    leaveAgain();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ws.readyState).toBe(3);
+    expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
+  it("takes nothing for a board before the answer, as it may be from a visit before", () => {
+    const { ws, leave } = openFirst();
+    leave();
+    join("b1");
+    const changed = vi.fn();
+    onTestFinished(socket.onChange(changed));
+    ws.reply({ type: "change", boardId: "b1", change: createTask });
+    ws.reply(people("b1"));
+    expect(changed).not.toHaveBeenCalled();
+    expect(socket.openedAt("b1")).toBeUndefined();
+    answerJoin(ws);
+    ws.reply({ type: "change", boardId: "b1", change: createTask });
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes by the answer to its own question, not to one from before", () => {
+    const { ws } = openFirst();
+    join("b2")();
+    join("b2");
+    const [before, own] = sent(ws, "join");
+    ws.reply({ type: "refused", boardId: "b2", id: before.id });
+    ws.reply({ type: "joined", boardId: "b2", id: before.id });
+    expect(socket.openedAt("b2")).toBeUndefined();
+    ws.reply({ type: "joined", boardId: "b2", id: own.id });
+    expect(socket.openedAt("b2")).toBeDefined();
+    expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
+  it("is known to answer pings, so a joined board sends none at first but finds it silent", async () => {
+    const { ws, leave } = openFirst();
+    expect(sent(ws, "ping")).toHaveLength(1);
+    join("b2");
+    answerJoin(ws);
+    leave();
+    expect(sent(ws, "ping")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(sent(ws, "ping")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  it("opens another when the server refuses the board, which says why", async () => {
+    const { ws } = openFirst();
+    const removed = vi.fn();
+    onTestFinished(socket.onRemoved(removed));
+    join("b2");
+    answerJoin(ws, "refused");
+    expect(FakeWebSocket.all).toHaveLength(2);
+    expect(last().url).toContain("boardId=b2");
+    boardStatus = 403;
+    last().close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(removed.mock.calls).toEqual([["b2", "alice"]]);
+    expect(socket.openedAt("b1")).toBeDefined();
+  });
+
+  it("opens another when there is no answer, and the next board joins that", async () => {
+    const { ws, leave } = openFirst();
+    join("b2");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(FakeWebSocket.all).toHaveLength(2);
+    const next = last();
+    next.accept();
+    next.reply(people("b2"));
+    join("b3");
+    expect(sent(next, "join")).toMatchObject([{ boardId: "b3" }]);
+    // The first is only kept for its own board.
+    leave();
+    expect(ws.readyState).toBe(3);
+  });
+
+  it("opens another when it closes before the answer", () => {
+    const { ws } = openFirst();
+    join("b2");
+    ws.close();
+    expect(FakeWebSocket.all).toHaveLength(2);
+    expect(last().url).toContain("boardId=b2");
+  });
+
+  it("is connected again for every board once it is lost", async () => {
+    const { ws } = openFirst();
+    join("b2");
+    answerJoin(ws);
+    ws.close();
+    expect(socket.openedAt("b1")).toBeUndefined();
+    expect(socket.openedAt("b2")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const urls = FakeWebSocket.all.slice(1).map(({ url }) => url);
+    expect(urls).toHaveLength(2);
+    expect(urls.join()).toMatch(/b1.*b2/);
+  });
+
+  it("is not joined while it seems dead", async () => {
+    const { ws } = openFirst();
+    await vi.advanceTimersByTimeAsync(10_000);
+    show("visible");
+    await vi.advanceTimersByTimeAsync(3_000);
+    // Its board has another, which is opening.
+    expect(FakeWebSocket.all).toHaveLength(2);
+    join("b2");
+    expect(sent(ws, "join")).toEqual([]);
+    expect(FakeWebSocket.all).toHaveLength(3);
+    FakeWebSocket.all[1].accept();
+    expect(ws.readyState).toBe(3);
+  });
+
+  it("goes on for the others when the person is removed from one board", async () => {
+    const { ws } = openFirst();
+    join("b2");
+    answerJoin(ws);
+    const removed = vi.fn();
+    onTestFinished(socket.onRemoved(removed));
+    ws.reply({ type: "memberRemoved", boardId: "b2", member: "alice" });
+    expect(removed.mock.calls).toEqual([["b2", "alice"]]);
+    expect(socket.openedAt("b2")).toBeUndefined();
+    expect(socket.openedAt("b1")).toBeDefined();
+    boardStatus = 403;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(ws.readyState).toBe(1);
+  });
+
+  it("isn't shared with someone else's boards", () => {
+    openFirst();
+    leaves.push(socket.join("b2", "bob"));
+    expect(FakeWebSocket.all).toHaveLength(2);
+    expect(last().url).toContain("owner=bob");
+  });
+
+  it("ends with the session, at once without a board and else with its last", async () => {
+    const { endSession } = await import("@/offline/session");
+    const first = openFirst();
+    first.leave();
+    endSession();
+    expect(first.ws.readyState).toBe(3);
+
+    const second = openFirst();
+    endSession();
+    expect(second.ws.readyState).toBe(1);
+    join("b2");
+    expect(sent(second.ws, "join")).toEqual([]);
+    second.leave();
+    expect(second.ws.readyState).toBe(3);
+  });
+
+  it("asks who is present after all when the next server doesn't tell", async () => {
+    const { ws } = openFirst();
+    ws.close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    requested.length = 0;
+    last().accept();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(requested).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requested).toEqual(["/api/boards/b1/presence"]);
   });
 });

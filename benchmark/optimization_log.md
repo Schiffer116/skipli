@@ -561,3 +561,221 @@ dead. It begins after 13 seconds, or sooner when the laptop's network interfaces
 they did during these runs: then the question is never answered, and the last rule is what
 helps. That happened in both 18-second runs of the first row, and in none of those before the
 change, though once in an earlier run (not within 25).
+
+## Kept, off by default: boards in the server's memory
+
+With `BOARD_MEMORY=on` a server keeps the boards that people open. Opening one then
+reads only the names of its members from the table, and an edit checks the membership in
+memory. First of several steps: answers are still encoded and compressed for each open,
+and WebSockets, presence, names, tokens and the board list still cost what they did.
+
+Against 6098dbe, 6 measurements each. The left pair is the realistic traffic as it is,
+which describes one of 26 servers. The right pair is that of a server alone
+(`returningShare=0.98 servedShare=0.99`), which most opens find loaded:
+
+| | Before | In memory | Before, alone | In memory, alone |
+|---|---|---|---|---|
+| Requests/s | 464 | 534 (+15%) | 493 | 604 (+23%) |
+| Processor time | 1,935 us | 1,684 us (-13%) | 1,873 us | 1,531 us (-18%) |
+| p95 | 128 ms | 113 ms | 122 ms | 90 ms |
+| p99 | 171 ms | 170 ms (p=0.59) | 165 ms | 129 ms |
+| Read units per request | 12.2 | 11.9 | 11.4 | 8.1 |
+| Peak memory | 396 MiB | 589 MiB | 378 MiB | 816 MiB |
+
+- A board is loaded with consistent reads, which cost twice as much. With 66% of the
+  opens going to boards that were served before, that uses up nearly all the read units
+  saved.
+- One of the six measurements in the last column was disturbed by other programs.
+- With the setting off, the four requests measured by themselves take the same time and
+  the same units as before.
+
+**The interface in front of the copies costs next to nothing.** They are kept behind
+`copystore.Store`, so that something else than a map could keep them later. A lookup
+among 7,000 boards takes 87 ns through it and 59 ns without, of which a part is noting
+which board was used last. Turning a board of 75 tasks from JSON into objects at each
+open, as a store outside the process would need, takes 212 us.
+
+## Kept, off by default: finished answers of boards in memory
+
+With `BOARD_MEMORY=on` a board is held as the text that the app gets, card by card,
+instead of as objects. Its entity tag is made once per change. A card is compressed when
+somebody first needs it, and kept so; an edit makes only its own card again.
+
+Against the step before (6f085a4), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 522 -> 557 (+7%) | 592 -> 733 (+24%) |
+| Processor time | 1,728 -> 1,598 us (-7%) | 1,564 -> 1,242 us (-21%) |
+| p95 | 114 -> 111 ms (p=0.13) | 93 -> 80 ms |
+| Response per request | +10% | +12% |
+| Peak memory | 593 -> 509 MiB | 845 -> 548 MiB |
+
+- **Worse:** answers are some 10% longer, as each card is compressed by itself.
+- **Rejected:** compressing every card when a board is loaded. One of 26 servers then
+  took 9% more processor time than before, as 74% of the opens need no body.
+- **The limit** counts a card's compressed text with its real length once there is one,
+  and as long as the plain text until then. Of the realistic boards about 7,500 fit in
+  350 MiB if all are compressed, about 5,200 if none is, and about 5,700 did as objects
+  (calculated from 3,000 boards).
+- **The interface in front of the copies** makes no difference that a whole server shows:
+  1,285 us without it, 1,306 us with it (p=0.09), a server alone.
+
+**What is still missing.** The prototype reached 1,331 requests/s at this step, a server
+alone. Trial versions that leave out more calls to the table, unsafely and only to see
+their price, gave these medians of 4 measurements, with 2,000 requests ahead of each as
+for the prototype:
+
+| | Requests/s | Processor time |
+|---|---|---|
+| This step | 650 | 1,412 us |
+| and names from memory | 688 | 1,341 us |
+| and WebSockets admitted from memory | 1,025 | 906 us |
+| and a task edited without reading it first | 1,026 | 889 us |
+
+So nearly all that can be had is in the step that takes names, WebSockets and presence
+from memory. The step that edits without reading showed no clear gain here. What
+separates the last line from the prototype is not explained. One profile of it has 19% of
+the processor time in compressing cards for the first time and 13% in checking tokens,
+which the step that remembers tokens takes away; the prototype still checked them here.
+
+Firefox 157 and Chromium 155 read 120 compressed answers each, all equal to the plain
+ones. Nothing was measured on AWS or on two cores.
+
+## Kept, off by default: WebSockets, presence and names from memory
+
+With `BOARD_MEMORY=on` a WebSocket is admitted, and who is present is told, by the board
+in memory, and people's names are kept until they change. Opening a board that is held,
+with its WebSocket and the question who is present, then asks the table nothing.
+
+Against the step before (187ed11), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 565 -> 860 (+52%) | 735 -> 1,156 (+57%) |
+| Processor time | 1,571 -> 1,069 us (-32%) | 1,245 -> 807 us (-35%) |
+| p95 | 106 -> 149 ms | 80 -> 99 ms |
+| p99 | 148 -> 202 ms | 121 -> 178 ms |
+| Read units per request | 11.9 -> 5.8 | 8.1 -> 2.3 |
+| Peak memory | 510 -> 518 MiB | 539 -> 535 MiB |
+
+- **Slower at the same number of requests at once.** The load generator keeps 64 requests
+  going, and doesn't count connecting and asking who is present. Those took most of its
+  time before, and now take little, so more of what it counts waits for the one core.
+- **With 24 at once**, a server alone (4 measurements): 695 -> 1,125 requests/s, p95
+  33 -> 47 ms. So this step answers more than the one before did with 64, and sooner.
+
+## Kept: check a token's signature once on a server
+
+A browser sends the same token until it expires, and checking its signature takes some
+70 us of every request, also of those for a WebSocket and for who is present. A server now
+remembers the SHA-256 of a token found valid, with its person and expiry. The expiry is
+still checked every time. Lambda remembers nothing.
+
+Realistic traffic, against c86f520, 8 measurements each:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 464 -> 503 (+8%) | 475 -> 546 (+15%) |
+| Processor time per request | 1,951 -> 1,763 us (-10%) | 1,925 -> 1,665 us (-14%) |
+| p95 | 132 -> 126 ms (p=0.28) | 119 -> 112 ms (p=0.08) |
+| p99 | 168 -> 168 ms | 166 -> 151 ms |
+| Peak memory | 387 -> 395 MiB (p=0.5) | 374 -> 376 MiB (p=0.7) |
+
+- DynamoDB units and answers stay the same.
+- It was left out before, as one of many servers was thought to gain close to nothing. With
+  the realistic traffic it gains, because an open board sends three requests with one token.
+- At most 40,000 tokens are remembered, in 10 MB (measured full). The traffic has 5,000
+  people; with far more than 40,000 in an hour on one server the gain falls.
+- If AWS withdrew a signing key, a token already found valid would be accepted until it
+  expires, at most an hour after it was issued.
+
+## Kept: one frame for all of a board's WebSockets, collected on crowded boards
+
+A server encoded each live message again for every WebSocket, in a goroutine of its own,
+and two messages of one board could overtake each other. Now it makes one frame, and
+passes it to everyone in the order of the calls, without waiting for anybody. Only a
+WebSocket whose system buffer is full gets a goroutine, and is closed if it takes nothing
+for 5 seconds or 1 MiB waits for it.
+
+A board with 8 or more WebSockets also collects its messages for 20 ms, and sends them in
+one write. Who is present is then sent once, however often it changed.
+
+On top of boards, names and presence in memory and remembered tokens (d2273aa), a server
+alone. 8 measurements each for few, 5 for the others. `some` has 300 people and `many` 50,
+both with `sockets=3000`, and 42 and 205 live messages per request:
+
+| | Before | One frame for all | and collected on crowded boards |
+|---|---|---|---|
+| **Few**, the realistic traffic of a server alone: requests/s | 1,667 | 1,687 (p=0.34) | 1,687 |
+| processor time per request | 546 us | 534 us (-2%) | 536 us |
+| **Some**, 5 WebSockets a board on average: requests/s | 816 | 983 (+20%) | 1,109 (+36%) |
+| processor time | 965 us | 773 us | 701 us |
+| p95 | 99 ms | 80 ms | 77 ms |
+| **Many**, 30 a board: requests/s | 275 | 404 (+47%) | 559 (+103%) |
+| processor time | 2,672 us | 1,633 us | 1,233 us |
+| p95 | 318 ms | 195 ms | 150 ms |
+
+- With few listeners there is next to nothing to gain, and collecting adds nothing. So
+  smaller boards get each message at once.
+- With some and many, other work took 21 to 31% of the measured core, most likely the
+  system receiving the many messages. It is the same for all three, but the processor time
+  given here leaves it out.
+
+**p95 at a fixed rate.** At full load p95 rose when WebSockets and presence came from
+memory. That comes from full load: at 350 requests/s, as one of 26 servers, 8 measurements
+each, it falls with every step:
+
+| | dev (c86f520) | Finished answers, remembered tokens | and WebSockets, presence, names |
+|---|---|---|---|
+| p95 | 75 ms | 44 ms | 25 ms |
+| p99 | 111 ms | 87 ms | 61 ms |
+| Processor time | 2,119 us | 1,689 us | 1,147 us |
+
+## Kept, off by default: short cards in memory compressed together
+
+With `BOARD_MEMORY=on` each card was compressed by itself, and a card without tasks gets
+hardly any shorter that way. Now cards that follow each other are compressed together, up
+to about 4 KB of text. 200 cards without tasks, 18.4 KB, are sent as 5.7 KB; as one piece
+they would be 5.4 KB.
+
+Against the step before (9d6bc4c), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 867 -> 895 (p=0.39) | 1,150 -> 1,147 |
+| Kilobytes per answer | 2.74 -> 2.71 | 2.39 -> 2.35 |
+
+So it costs and brings no speed. Groups of 16 KB made answers another 4% smaller, with no
+clear change of speed (1,164 -> 1,198 requests/s, runs from 1,128 to 1,261). An edit would
+compress four times as much again, so the groups stay at 4 KB.
+
+## Kept: one WebSocket for all boards of a tab, on a server of our own
+
+The app closed its WebSocket and opened another for each board, and then asked over HTTP
+who is present. Now a server of our own names the board in each message. By that the app
+knows that it can join the next board on the WebSocket it has, and that the server says by
+itself who is present. On API Gateway nothing changes. The load generator acts likewise.
+
+Against the step before (33c8c84), memory on in both, on one core:
+
+| | Before | One WebSocket | |
+|---|---|---|---|
+| **People who have a WebSocket**, 1,000 people, 5,000 requests first: requests/s | 1,883 | 2,478 | +32% (p=0.002, n=6) |
+| processor time per request | 479 us | 368 us | -23% |
+| p95, p99 at full load | 55, 77 ms | 57, 83 ms | +3%, +8% |
+| peak memory | 791 MiB | 604 MiB | -24% |
+| **A server alone**, usual settings: requests/s | 1,681 | 1,788 | +6% (p=0.015, n=8) |
+| processor time per request | 541 us | 508 us | -6% |
+| **One of 26 servers**, usual settings: requests/s | 1,034 | 1,061 | no clear change (p=0.74, n=8) |
+
+With the usual settings most people open their first board during the short measurement,
+which needs a new WebSocket either way. A server that has run for a while is closer to the
+first rows.
+
+**10,000 WebSockets** besides the 1,000 people's: the process peaks at 1.1 to 1.25 GB,
+against 0.62 to 0.67 GB without them, so about 55 KB each. That leaves some 0.8 GB of 2 GB
+for the system, whose own buffers for the connections are not counted. Requests/s fall to
+about 1,000, as each request then causes 44 live messages and not 4. Other work, most
+likely the system receiving those messages, took 27% of the core in these runs, so that
+speed is rough.

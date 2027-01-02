@@ -2,6 +2,7 @@ import type { BoardChange } from "@/offline/changes";
 import { isOwnChange } from "@/offline/pending";
 
 import { ANSWER_LIMIT, apiFetch } from "./apiFetch";
+import { type BoardSocket, openBoardSocket } from "./boardSocket";
 import { createHeartbeat } from "./heartbeat";
 import { createRetry, LAST_RETRY, onReturn } from "./retry";
 
@@ -15,6 +16,8 @@ const OVERLAP = 10_000;
 // How long a new socket waits for the answer whether it can be opened. A Lambda
 // that has to start first takes about 1.3 seconds.
 const QUESTION_TIME = 3_000;
+// How long a server that says by itself who is present may take for it.
+const TELLING_TIME = 1_000;
 // How long a socket may take to open: its connection may have begun while the
 // network was dead, and never get an answer.
 const OPENING_LIMIT = 15_000;
@@ -32,11 +35,11 @@ type Room = {
   boardId: string;
   // Whose session it is opened with (see apiFetch).
   owner: string;
-  ws: WebSocket | null;
+  ws: BoardSocket | null;
   // While the socket has gone silent it's replaced, but stays until the next
   // one is open, as it may still work.
   replacing: boolean;
-  next: WebSocket | null;
+  next: BoardSocket | null;
   // The question whether another can be opened, while its answer matters.
   question?: symbol;
   // When the latest socket began to open (performance.now()).
@@ -46,7 +49,7 @@ type Room = {
   // Which socket brought the latest messages, by id, and when: for a moment
   // two bring the same. On one socket an id can rightly come again, as a change
   // sent again after its answer was lost keeps it, and is saved again.
-  received: Map<string, { ws: WebSocket; at: number }>;
+  received: Map<string, { ws: BoardSocket; at: number }>;
   holders: number;
   // When the socket last opened (performance.now()), while it's open.
   openedAt?: number;
@@ -92,9 +95,10 @@ const fetchPresence = (
   });
 
 // Everyone with the board open, now (yourself included) and after each
-// change to it. The socket only pushes changes, so the first list is read
-// over HTTP each time the socket opens.
-async function readPresence(room: Room, ws: WebSocket) {
+// change to it. On API Gateway the socket only pushes changes, so the first list
+// is read over HTTP each time the socket opens. A server of our own pushes that,
+// too.
+async function readPresence(room: Room, ws: BoardSocket) {
   const seen = room.presenceSeen;
   try {
     const res = await fetchPresence(room);
@@ -124,10 +128,7 @@ function stopOpening(room: Room) {
 // Opens a socket, instead of one still opening.
 function open(room: Room) {
   stopOpening(room);
-  const protocol = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(
-    `${protocol}://${location.host}/api/ws?boardId=${encodeURIComponent(room.boardId)}&owner=${encodeURIComponent(room.owner)}`,
-  );
+  const ws = openBoardSocket(room.boardId, room.owner);
   if (room.replacing) room.next = ws;
   else room.ws = ws;
   room.openingSince = performance.now();
@@ -146,14 +147,25 @@ function open(room: Room) {
     room.openedAt = performance.now();
     room.question = undefined;
     room.retry.settled();
-    room.heartbeat = createHeartbeat(ws, () => replace(room));
+    room.heartbeat = createHeartbeat(ws, () => replace(room), {
+      answers: ws.joined(),
+    });
     openHandlers.forEach((handler) => handler(room.boardId));
-    void readPresence(room, ws);
+    if (!ws.tellsPresence()) {
+      void readPresence(room, ws);
+      return;
+    }
+    // Unless it has gone back to one that doesn't.
+    const seen = room.presenceSeen;
+    setTimeout(() => {
+      if (room.ws === ws && room.presenceSeen === seen) {
+        void readPresence(room, ws);
+      }
+    }, TELLING_TIME);
   };
 
-  ws.onmessage = (e) => {
+  ws.onmessage = (message) => {
     if (room.ws !== ws) return;
-    const message = JSON.parse(e.data);
     room.heartbeat?.heard(message.type);
     if (room.replacing) {
       // It was only slow. One that is opening already takes over all the same,
@@ -236,12 +248,13 @@ function open(room: Room) {
 function replace(room: Room) {
   if (room.replacing || room.next) return;
   room.replacing = true;
+  room.ws?.avoid();
   room.retry.afresh();
   void reconnect(room);
 }
 
 // Lets go of the board's sockets without opening another.
-function release(room: Room, { except }: { except?: WebSocket } = {}) {
+function release(room: Room, { except }: { except?: BoardSocket } = {}) {
   const { ws, next } = room;
   room.heartbeat?.stop();
   room.heartbeat = undefined;

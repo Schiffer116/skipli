@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,5 +76,71 @@ func TestBrowsersActAsTheApp(t *testing.T) {
 	}
 	if connected.Load() != 2 {
 		t.Errorf("%d WebSockets are left open, want 2", connected.Load())
+	}
+}
+
+// TestBrowsersShareAWebSocket opens boards on a server that names them in its
+// messages, as one that lets a WebSocket have several does.
+func TestBrowsersShareAWebSocket(t *testing.T) {
+	settings, err := workload.Load("small", "users=2", `requestShares={"OpenBoard":1}`, "liveShare=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := workload.New(settings)
+
+	var presence, connections atomic.Int64
+	var mu sync.Mutex
+	most := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/presence") {
+			presence.Add(1)
+		}
+		if r.URL.Path != "/api/ws" {
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		connections.Add(1)
+		boards := map[string]bool{r.URL.Query().Get("boardId"): true}
+		conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"presence","boardId":"b"}`))
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var message struct{ Action, BoardID string }
+			json.Unmarshal(data, &message)
+			if message.Action == "leave" {
+				delete(boards, message.BoardID)
+				continue
+			}
+			boards[message.BoardID] = true
+			mu.Lock()
+			most = max(most, len(boards))
+			mu.Unlock()
+			conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"joined","boardId":"b"}`))
+		}
+	}))
+	defer server.Close()
+
+	b := newBrowsers(strings.TrimPrefix(server.URL, "http://"), []string{"first", "second"}, nil)
+	defer b.close()
+	// One at a time, so that each person hears that the server shares.
+	const count = 40
+	for n := range count {
+		if _, err := b.send(options{connections: 1}, 1, func(int) workload.Request { return w.Nth(n) }); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if connections.Load() != 2 || presence.Load() != 2 {
+		t.Errorf("%d WebSockets and %d requests for presence for %d opens of 2 people, want 2 of each", connections.Load(), presence.Load(), count)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if most != 2 {
+		t.Errorf("up to %d boards at once on a WebSocket, want the one before and the next", most)
 	}
 }

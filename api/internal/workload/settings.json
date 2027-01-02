@@ -25,7 +25,7 @@
     "small": 0,
     "realistic": 1,
     "variation": 0,
-    "reason": "Share of the board opens after which the app connects a WebSocket, closing that of the board before, and asks who is present. The app always does. Both come with the open and are not counted as requests, so that requests per second still give the number of people served."
+    "reason": "Share of the board opens after which the app connects a WebSocket, closing that of the board before, and asks who is present. On a server that lets a WebSocket have several boards it joins the board on the one it has. The app always does. Both come with the open and are not counted as requests, so that requests per second still give the number of people served."
   },
   "boardsPerUser": {
     "small": 2,

@@ -24,7 +24,6 @@ import (
 	gwtypes "github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi/types"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/coder/websocket"
 
 	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
@@ -59,13 +58,15 @@ type Handler struct {
 	tokens *auth.TokenVerifier
 	// profiles name the people who connect.
 	profiles *profile.Store
+	// memory answers who is a member, or is nil where the table is asked.
+	memory Memory
 	// gateway reaches the connections of the API Gateway stage, or is nil
 	// when the connections are the local relay's.
 	gateway Gateway
 
-	// The local relay's connections, by board, and who each belongs to.
+	// The local relay's connections, by board.
 	mu    sync.Mutex
-	rooms map[string]map[*websocket.Conn]broadcast.Person
+	rooms map[string]*room
 }
 
 // NewHandler serves the connections of the API Gateway stage at endpoint (its
@@ -87,8 +88,21 @@ func newHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, g
 		tokens:   tokens,
 		profiles: profile.NewStore(db, table),
 		gateway:  gateway,
-		rooms:    map[string]map[*websocket.Conn]broadcast.Person{},
+		rooms:    map[string]*room{},
 	}
+}
+
+// Memory is boards kept in front of the table: boardmemory.Memory.
+type Memory interface {
+	// Access answers whether someone may open a board, as access.Check does, but
+	// misses no removal that has ended.
+	Access(ctx context.Context, boardID, userID string) (int, error)
+}
+
+// KeepIn has the handler ask memory who is a member, and profiles how people are
+// called. It is called before the first connection.
+func (h *Handler) KeepIn(memory Memory, profiles *profile.Store) {
+	h.memory, h.profiles = memory, profiles
 }
 
 // A board's connections are listed under one key, and each also has a
@@ -124,7 +138,7 @@ func (h *Handler) Handle(ctx context.Context, req events.APIGatewayWebsocketProx
 			slog.Float64("open_s", time.Since(time.UnixMilli(req.RequestContext.ConnectedAt)).Round(time.Second).Seconds()),
 			slog.Int64("close_code", req.RequestContext.DisconnectStatusCode))
 	case "$default":
-		if isPing([]byte(req.Body)) {
+		if parse([]byte(req.Body)).Action == "ping" {
 			h.answerPing(ctx, req.RequestContext.ConnectionID)
 		}
 	}
@@ -138,9 +152,16 @@ func connectMessage(status int) string {
 	return "socket_refused"
 }
 
-func isPing(data []byte) bool {
-	var message struct{ Action string }
-	return json.Unmarshal(data, &message) == nil && message.Action == "ping"
+// request is what the app sends on a WebSocket. ID comes back in the answer.
+type request struct{ Action, BoardID, ID string }
+
+// parse gives an empty request for anything else.
+func parse(data []byte) request {
+	var message request
+	if json.Unmarshal(data, &message) != nil {
+		return request{}
+	}
+	return message
 }
 
 var pong = []byte(`{"type":"` + broadcast.Pong + `"}`)
@@ -220,7 +241,7 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 	}
 	// Someone removed since admit read the membership: Disconnect either found
 	// the record just stored, or had already run, and then this finds them gone.
-	member, err := access.IsMember(ctx, h.db, h.table, boardID, user.ID)
+	member, err := h.isMember(ctx, boardID, user.ID)
 	if err != nil || !member {
 		h.forget(ctx, boardID, id)
 		h.forgetBoardOf(ctx, id)
@@ -239,6 +260,13 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 // admit answers whether a user may open the board's socket, as access.Check does,
 // and how they show to the others on it. For a member, one call reads both.
 func (h *Handler) admit(ctx context.Context, boardID string, user auth.User) (broadcast.Person, int, error) {
+	if h.memory != nil {
+		allowed, err := h.memory.Access(ctx, boardID, user.ID)
+		if err != nil || allowed != http.StatusOK {
+			return broadcast.Person{}, allowed, err
+		}
+		return h.person(ctx, user), allowed, nil
+	}
 	out, err := h.db.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
 		RequestItems: map[string]types.KeysAndAttributes{h.table: {Keys: []map[string]types.AttributeValue{
 			access.Key(boardID, "MEMBER#"+user.ID), profile.Key(user.ID),
@@ -270,6 +298,15 @@ func (h *Handler) admit(ctx context.Context, boardID string, user auth.User) (br
 	return h.person(ctx, user), allowed, nil
 }
 
+// isMember says whether someone is a member of the board at this moment.
+func (h *Handler) isMember(ctx context.Context, boardID, userID string) (bool, error) {
+	if h.memory != nil {
+		allowed, err := h.memory.Access(ctx, boardID, userID)
+		return allowed == http.StatusOK, err
+	}
+	return access.IsMember(ctx, h.db, h.table, boardID, userID)
+}
+
 // person is how a signed-in user shows to the others on a board.
 func (h *Handler) person(ctx context.Context, user auth.User) broadcast.Person {
 	name := profile.DefaultName(user.Email)
@@ -283,6 +320,10 @@ func (h *Handler) person(ctx context.Context, user auth.User) broadcast.Person {
 
 // sendPresence tells the board's connections, but for one, who is there now.
 func (h *Handler) sendPresence(ctx context.Context, boardID, except string) {
+	if h.gateway == nil {
+		h.sendPresenceLocal(ctx, boardID)
+		return
+	}
 	h.send(ctx, boardID, broadcast.Message{Type: broadcast.PresenceChanged, People: h.Present(ctx, boardID)}, except)
 }
 
@@ -328,7 +369,11 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
 	defer cancel()
 
-	data, err := json.Marshal(broadcast.Message{Type: broadcast.MemberRemoved, Member: userID})
+	message := broadcast.Message{Type: broadcast.MemberRemoved, Member: userID}
+	if h.gateway == nil {
+		message.BoardID = boardID
+	}
+	data, err := json.Marshal(message)
 	if err != nil {
 		return err
 	}
@@ -427,6 +472,9 @@ func (h *Handler) send(ctx context.Context, boardID string, message broadcast.Me
 	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
 	defer cancel()
 
+	if h.gateway == nil {
+		message.BoardID = boardID
+	}
 	data, err := json.Marshal(message)
 	if err != nil {
 		requestlog.Warn(ctx, "failed to encode message", err)
@@ -435,7 +483,7 @@ func (h *Handler) send(ctx context.Context, boardID string, message broadcast.Me
 
 	started := time.Now()
 	var reached deliveries
-	h.broadcastLocal(ctx, boardID, data, &reached)
+	h.broadcastLocal(boardID, data, &reached)
 	if h.gateway != nil {
 		h.broadcastGateway(ctx, boardID, data, except, &reached)
 	}
@@ -468,11 +516,11 @@ func (d *deliveries) log(ctx context.Context, boardID, kind string, took time.Du
 // Present lists the people with the board open, each once.
 func (h *Handler) Present(ctx context.Context, boardID string) []broadcast.Person {
 	people := []broadcast.Person{}
-	h.mu.Lock()
-	for _, person := range h.rooms[boardID] {
-		people = append(people, person)
+	if r := h.room(boardID); r != nil {
+		r.mu.Lock()
+		people = r.people()
+		r.mu.Unlock()
 	}
-	h.mu.Unlock()
 	if h.gateway != nil {
 		for _, conn := range h.connections(ctx, boardID) {
 			if conn.UserID != "" {
@@ -480,6 +528,11 @@ func (h *Handler) Present(ctx context.Context, boardID string) []broadcast.Perso
 			}
 		}
 	}
+	return inOrder(people)
+}
+
+// inOrder sorts people by name, and keeps one of each.
+func inOrder(people []broadcast.Person) []broadcast.Person {
 	slices.SortStableFunc(people, func(a, b broadcast.Person) int { return strings.Compare(a.ID, b.ID) })
 	people = slices.CompactFunc(people, func(a, b broadcast.Person) bool { return a.ID == b.ID })
 	slices.SortStableFunc(people, func(a, b broadcast.Person) int {

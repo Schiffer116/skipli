@@ -130,7 +130,7 @@ func newWorkloadAPI(tb testing.TB) workloadAPI {
 			return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret", SessionToken: strings.Repeat("t", 800)}, nil
 		}),
 	})
-	router := newRouter(db, nil, verifier, workload.PoolID, workload.ClientID, "Skipli", nil, noBroadcast{}, noBroadcast{}, testDecoder, nil)
+	router := newRouter(db, nil, verifier, workload.PoolID, workload.ClientID, "Skipli", nil, noBroadcast{}, noBroadcast{}, testDecoder, testCopies(), nil)
 	return workloadAPI{router, table, token, requests}
 }
 
@@ -150,6 +150,9 @@ func (a workloadAPI) send(tb testing.TB, request workload.Request) int {
 // TestRequestUnits holds the DynamoDB capacity units each request of the
 // Benchmark's workload uses, which are most of what it costs.
 func TestRequestUnits(t *testing.T) {
+	if testCopies().store != nil {
+		t.Skip("with boards in memory the units depend on what is held: see TestUnitsWithBoardsInMemory")
+	}
 	want := map[string][2]float64{ // read, write
 		"Profile":   {0.5, 0},
 		"BoardList": {7.5, 0},
