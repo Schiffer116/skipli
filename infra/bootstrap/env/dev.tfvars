@@ -1,7 +1,8 @@
-environment              = "dev"
-state_region             = "ap-southeast-7"
-production_account_id    = "077296715280"
-local_administrator_arns = ["arn:aws:iam::797848269974:user/iamadmin"]
+environment                   = "dev"
+state_region                  = "ap-southeast-7"
+production_account_id         = "077296715280"
+local_administrator_arns      = ["arn:aws:iam::797848269974:user/iamadmin"]
+production_administrator_arns = ["arn:aws:iam::077296715280:user/iamadmin"]
 
 # The names of the DKIM records in the zone. They are public.
 development_domain_key_tokens = [
