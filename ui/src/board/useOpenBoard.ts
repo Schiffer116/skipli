@@ -3,6 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { sessionSignal } from "@/offline/session";
 import { useMe } from "@/pages/Boards/favorites";
 import type { CardType } from "@/pages/Boards/Board/Card";
+import { ANSWER_LIMIT } from "@/utils/apiFetch";
 
 import { openBoard } from "./board";
 import { fetchBoard, isGone, type FetchedBoard } from "./fetch";
@@ -36,7 +37,10 @@ export default function useOpenBoard(
       async (signal) => {
         const session = sessionSignal();
         try {
-          const fresh = await fetchBoard(userId, boardId, signal);
+          const fresh = await fetchBoard(userId, boardId, {
+            signal,
+            answerWithin: ANSWER_LIMIT,
+          });
           signal.throwIfAborted();
           onFresh(fresh);
           return fresh.cards;
