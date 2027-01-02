@@ -22,8 +22,9 @@ func (f *memoryFixture) compareLists(after string) {
 // Lists that were held before a write show it afterwards, each from a list held
 // anew: inviting keeps lists out for a while, which would hide a mistake.
 func TestListsInMemoryShowWhatTheTableHas(t *testing.T) {
-	for _, kind := range []string{"map", "serialized", "unreliable"} {
-		t.Run(kind, func(t *testing.T) {
+	for n, kind := range []string{"map", "map", "serialized", "unreliable"} {
+		held := n > 0
+		t.Run(fmt.Sprint(kind, " ", held), func(t *testing.T) {
 			for _, a := range append(append(writes("b2"), placings("b2")...),
 				action{"create a board", "u-member", "POST", "/boards", `{"name":"A new one","description":"text"}`},
 				action{"place the boards", "u-member", "PUT", "/boards/order", `{"boardIds":["b3","b1","b2"]}`},
@@ -37,6 +38,11 @@ func TestListsInMemoryShowWhatTheTableHas(t *testing.T) {
 				// Left behind by a deletion that was cut short.
 				f.table.Put(item(map[string]any{"PK": "b2", "SK": "TASK#gone#t9", "ID": "t9", "CardID": "gone", "Name": "", "Description": "", "Status": "done", "Order": 1}))
 				f.do(change("u-member", "b1", `"type":"updateTask","cardId":"c1","taskId":"t11","status":"done"`))
+				// One of the boards is in memory, and the one written to or not.
+				f.do(open("u-member", "b1"))
+				if held {
+					f.do(open("u-member", "b2"))
+				}
 				f.compareLists("nothing")
 				f.compareLists("a list")
 				f.do(a)
@@ -51,6 +57,8 @@ func TestAListInMemoryAsksTheTableNothing(t *testing.T) {
 	f := newMemoryFixture(t, newCopies("map"))
 	f.seed("b1")
 	f.seed("b2")
+	f.do(open("u-member", "b1"))
+	f.do(open("u-member", "b2"))
 	f.do(list("u-member"))
 	before := len(f.fake.Calls())
 	for range 3 {
@@ -121,7 +129,7 @@ func TestAListAsksAgainForWhatTheTableLeftOut(t *testing.T) {
 			items, _ := body["RequestItems"].(map[string]any)
 			table, _ := items["Skipli"].(map[string]any)
 			keys, _ := table["Keys"].([]any)
-			if op != "BatchGetItem" || len(keys) == 0 || !strings.Contains(fmt.Sprint(keys[0]), "MEMBER#") {
+			if op != "BatchGetItem" || len(keys) == 0 || !strings.Contains(fmt.Sprint(keys), "MEMBER#") {
 				return f.table.Respond(op, body)
 			}
 			if batches.Add(1) > 2 && ends {
@@ -211,6 +219,7 @@ func TestABoardThatIsGoneLeavesTheList(t *testing.T) {
 	f := newMemoryFixture(t, newCopies("map"))
 	f.seed("b1")
 	f.seed("b2")
+	f.do(open("u-member", "b1"))
 	f.do(list("u-member"))
 	f.do(action{"delete", "u-owner", "DELETE", "/boards/b2", ""})
 	f.do(list("u-member"))
@@ -230,5 +239,27 @@ func TestListsInMemoryComeFromConsistentReads(t *testing.T) {
 		if items := call.Body["RequestItems"].(map[string]any)["Skipli"].(map[string]any); items["ConsistentRead"] != true {
 			t.Errorf("read %v without consistency", items["Keys"])
 		}
+	}
+}
+
+// Few of the boards on a list are opened, so a list doesn't load them.
+func TestAListLoadsNoBoard(t *testing.T) {
+	f := newMemoryFixture(t, newCopies("map"))
+	f.seed("b1")
+	f.seed("b2")
+	f.do(open("u-member", "b1"))
+	queries := len(f.fake.Calls("Query"))
+	f.do(list("u-member"))
+	var counted []string
+	for _, call := range f.fake.Calls("Query")[queries:] {
+		if text := fmt.Sprint(call.Body); call.Body["IndexName"] == nil {
+			counted = append(counted, text)
+			if !strings.Contains(text, "b2") || !strings.Contains(text, "TASK#") || call.Body["ProjectionExpression"] == nil {
+				t.Errorf("asks for %s", text)
+			}
+		}
+	}
+	if len(counted) != 1 {
+		t.Errorf("counts the tasks of %d boards, want that of the one not in memory", len(counted))
 	}
 }

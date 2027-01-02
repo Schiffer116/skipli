@@ -11,8 +11,8 @@ import (
 
 type sameSummary struct{}
 
-func (sameSummary) Summary(_ context.Context, boardID, _ string) (Board, int, error) {
-	return Board{ID: boardID}, http.StatusOK, nil
+func (sameSummary) Summary(_ context.Context, boardID, _ string) (Board, int) {
+	return Board{ID: boardID}, http.StatusOK
 }
 
 // Should the index have taken longer than expected, a list that lacks a board does
