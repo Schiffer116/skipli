@@ -415,15 +415,17 @@ func TestAWriteThatArrivesLateIsShown(t *testing.T) {
 // one in the card that the change names.
 func TestATaskHeldTwiceIsShownAsTheTableHasIt(t *testing.T) {
 	for _, fields := range []string{`"type":"updateTask","status":"done"`, `"type":"deleteTask"`, `"type":"moveTask","newCardId":"c1"`, `"type":"cleanUp","taskIds":["t00"]`} {
-		f := newMemoryFixture(t, newCopies("map"))
-		f.seed("b1")
-		f.table.Put(item(map[string]any{"PK": "b1", "SK": "TASK#c2#t00", "ID": "t00", "CardID": "c2", "Name": "again", "Description": "", "Status": "done", "Order": 9000}))
-		f.do(open("u-member", "b1"))
-		a := change("u-member", "b1", fields+`,"cardId":"c2","taskId":"t00"`)
-		if status := f.do(a); status != 204 {
-			t.Errorf("%s gets %d", a.name, status)
+		for _, named := range []string{"c0", "c2"} {
+			f := newMemoryFixture(t, newCopies("map"))
+			f.seed("b1")
+			f.table.Put(item(map[string]any{"PK": "b1", "SK": "TASK#c2#t00", "ID": "t00", "CardID": "c2", "Name": "again", "Description": "", "Status": "done", "Order": 9000}))
+			f.do(open("u-member", "b1"))
+			a := change("u-member", "b1", fields+`,"cardId":"`+named+`","taskId":"t00"`)
+			if status := f.do(a); status != 204 {
+				t.Errorf("%s gets %d", a.name, status)
+			}
+			f.compare("b1", a.name)
 		}
-		f.compare("b1", a.name)
 	}
 }
 
