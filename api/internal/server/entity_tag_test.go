@@ -73,7 +73,7 @@ func newBoardServer(t *testing.T) *boardServer {
 	tokens := auth.NewTokenVerifierWithKeyfunc(func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, testIssuer, testClientID)
 	broadcasts := &recordedBroadcasts{}
 	router := newRouter(fake.DynamoDB(), fake.Cognito(), tokens, "us-east-1_test", testClientID, "Skipli",
-		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder,
+		func(context.Context, string) bool { return true }, broadcasts, broadcasts, testDecoder, testCopies(),
 		invitation.NewMailer(fake.SES(), fake.DynamoDB(), "Skipli", "Skipli <no-reply@skipli.test>", "https://skipli.test"))
 	s.router, s.fake, s.key = router, fake, key
 	return s

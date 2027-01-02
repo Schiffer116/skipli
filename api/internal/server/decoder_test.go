@@ -67,7 +67,7 @@ func TestDecodersGiveTheSameAnswer(t *testing.T) {
 	answers := map[board.Decoder]*httptest.ResponseRecorder{}
 	for _, decoder := range []board.Decoder{board.DirectDecoder, board.SDKDecoder} {
 		fake := awsfake.New(t, table.Respond)
-		router := newRouter(fake.DynamoDB(), nil, verifier, "us-east-1_test", testClientID, "Skipli", nil, noBroadcast{}, noBroadcast{}, decoder, nil)
+		router := newRouter(fake.DynamoDB(), nil, verifier, "us-east-1_test", testClientID, "Skipli", nil, noBroadcast{}, noBroadcast{}, decoder, testCopies(), nil)
 		req := httptest.NewRequest("GET", boardPath, nil)
 		req.AddCookie(&http.Cookie{Name: "id_token", Value: signToken(t, key, "u-member")})
 		rec := httptest.NewRecorder()
