@@ -18,6 +18,7 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/board"
+	"github.com/Schiffer116/skipli/api/internal/boardmemory"
 	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
@@ -34,6 +35,8 @@ type Config struct {
 	Tokens     *auth.TokenVerifier
 	// BoardDecoder decodes a board when it is opened.
 	BoardDecoder board.Decoder
+	// BoardMemory is how a server keeps boards in memory.
+	BoardMemory boardmemory.Setting
 	// Started is what the log says of this part of the start.
 	Started []slog.Attr
 	// InvitationMailer is nil where EMAIL_FROM and APP_URL aren't both set, as
@@ -60,6 +63,17 @@ func Load() Config {
 		stop("BOARD_DECODER: " + err.Error())
 	}
 
+	memory, err := boardmemory.ParseSetting(os.Getenv("BOARD_MEMORY"), os.Getenv("BOARD_MEMORY_LIMIT"), os.Getenv("AWS_LAMBDA_RUNTIME_API") != "")
+	if err != nil {
+		stop("BOARD_MEMORY: " + err.Error())
+	}
+	switch {
+	case memory.Check:
+		slog.Warn("boards in memory are compared with the table: what others write to it is logged as a difference", "table", table)
+	case memory.Limit > 0:
+		slog.Warn("boards are kept in memory: nothing else may write to the table, or people are shown old boards", "table", table)
+	}
+
 	begun := time.Now()
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(newHTTPClient()))
 	if err != nil {
@@ -75,6 +89,7 @@ func Load() Config {
 	}
 	started := []slog.Attr{
 		slog.String("board_decoder", string(decoder)),
+		slog.Int64("board_memory_mib", memory.Limit>>20),
 		slog.Float64("aws_configuration_ms", requestlog.Milliseconds(configured.Sub(begun))),
 		slog.Float64("signing_keys_ms", requestlog.Milliseconds(time.Since(configured))),
 	}
@@ -92,6 +107,7 @@ func Load() Config {
 		PoolRegion:       poolRegion,
 		Tokens:           tokens,
 		BoardDecoder:     decoder,
+		BoardMemory:      memory,
 		InvitationMailer: invitation.NewMailer(ses, db, table, os.Getenv("EMAIL_FROM"), os.Getenv("APP_URL")),
 		Started:          started,
 	}

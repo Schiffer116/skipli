@@ -43,31 +43,55 @@ type Task struct {
 	Order       float64 `json:"-"`
 }
 
-// read reads a whole board. Its board item, members, cards and tasks all
-// share the board's partition, so one Query (paged past 1 MB) finds them
-// all, and shows whether userID is a member; members' names then come from
-// their profiles. Like access.Check, it answers 200 with the board for a
-// member, 403 for anyone else, and 404 when the board doesn't exist.
-func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole, status int, err error) {
+// Reader reads whole boards from the table.
+type Reader struct {
+	db      *dynamodb.Client
+	table   string
+	decoder Decoder
+}
+
+func NewReader(db *dynamodb.Client, table string, decoder Decoder) *Reader {
+	return &Reader{db: db, table: table, decoder: decoder}
+}
+
+// Read reads a whole board but for its members' names, which are in their
+// profiles. Its board item, members, cards and tasks all share the board's
+// partition, so one Query (paged past 1 MB) finds them all, and shows whether
+// userID is a member. Like access.Check, it answers 200 with the board for a
+// member, 403 for anyone else, and 404 when the board doesn't exist. A
+// consistent read sees every write already accepted, for twice the read units.
+func (r *Reader) Read(ctx context.Context, boardID, userID string, consistent bool) (Whole, int, error) {
+	return r.read(ctx, boardID, func(sk string) bool { return sk == "MEMBER#"+userID }, consistent)
+}
+
+// ReadForAll is Read for whoever asks: who may see the board is then for the
+// caller to decide, by its members.
+func (r *Reader) ReadForAll(ctx context.Context, boardID string, consistent bool) (Whole, int, error) {
+	return r.read(ctx, boardID, func(string) bool { return true }, consistent)
+}
+
+// read gives back the board if one of its members' sort keys is admitted.
+func (r *Reader) read(ctx context.Context, boardID string, admits func(sk string) bool, consistent bool) (whole Whole, status int, err error) {
 	expr, err := expression.NewBuilder().
 		WithKeyCondition(expression.Key("PK").Equal(expression.Value(boardID))).
 		Build()
 	if err != nil {
 		return Whole{}, 0, err
 	}
-	pages := dynamodb.NewQueryPaginator(h.db, &dynamodb.QueryInput{
-		TableName:                 aws.String(h.table),
+	pages := dynamodb.NewQueryPaginator(r.db, &dynamodb.QueryInput{
+		TableName:                 aws.String(r.table),
 		ExpressionAttributeNames:  expr.Names(),
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
+		ConsistentRead:            aws.Bool(consistent),
 	})
 
 	exists, member := false, false
-	var users []auth.User
+	whole.Members = []Member{}
 	cards := []Card{}
 	var tasks []Task
 	for pages.HasMorePages() {
-		items, err := h.decoder.nextPage(ctx, pages)
+		items, err := r.decoder.nextPage(ctx, pages)
 		if err != nil {
 			return Whole{}, 0, err
 		}
@@ -77,8 +101,8 @@ func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole
 				exists = true
 				whole.ID, whole.Owner, whole.Name, whole.Description = item.ID, item.Owner, item.Name, item.Description
 			case strings.HasPrefix(sk, "MEMBER#"):
-				users = append(users, auth.User{ID: item.Member, Email: item.Email})
-				member = member || sk == "MEMBER#"+userID
+				whole.Members = append(whole.Members, Member{ID: item.Member, Email: item.Email})
+				member = member || admits(sk)
 			case strings.HasPrefix(sk, "CARD#"):
 				cards = append(cards, Card{ID: item.ID, Name: item.Name, Description: item.Description, Tasks: []Task{}, Order: item.Order})
 			case strings.HasPrefix(sk, "TASK#"):
@@ -109,14 +133,27 @@ func (h *Handler) read(ctx context.Context, boardID, userID string) (whole Whole
 		}
 	}
 	whole.Cards = cards
+	return whole, http.StatusOK, nil
+}
 
+// read opens a board for userID, with its members' names.
+func (h *Handler) read(ctx context.Context, boardID, userID string) (Whole, int, error) {
+	whole, status, err := h.boards.Open(ctx, boardID, userID)
+	if err != nil || status != http.StatusOK {
+		return Whole{}, status, err
+	}
+	var users []auth.User
+	for _, m := range whole.Members {
+		users = append(users, auth.User{ID: m.ID, Email: m.Email})
+	}
 	names, err := h.profiles.Names(ctx, users)
 	if err != nil {
 		return Whole{}, 0, err
 	}
-	whole.Members = []Member{}
-	for _, u := range users {
-		whole.Members = append(whole.Members, Member{ID: u.ID, Email: u.Email, Name: names[u.ID]})
+	// The members may belong to a board that others read too.
+	whole.Members = slices.Clone(whole.Members)
+	for i := range whole.Members {
+		whole.Members[i].Name = names[whole.Members[i].ID]
 	}
 	return whole, http.StatusOK, nil
 }

@@ -20,10 +20,16 @@ dev:
 install-cli:
 	go install ./cmd/skipli-cli
 
-# The second run keeps the other way to read a board working (BOARD_DECODER).
+# The second run keeps the other way to read a board working (BOARD_DECODER). The
+# others keep boards in memory (BOARD_MEMORY), in the server's store, in a store
+# that holds bytes, in check mode, and in a store that fails every third call.
 test:
 	go test ./...
 	BOARD_DECODER=sdk go test -count=1 ./internal/board ./internal/server
+	TEST_BOARD_COPIES=map go test -count=1 ./internal/server
+	TEST_BOARD_COPIES=serialized go test -count=1 ./internal/server
+	TEST_BOARD_COPIES=check go test -count=1 ./internal/server
+	TEST_BOARD_COPIES=unreliable go test -count=1 ./internal/server
 
 fmt:
 	go fmt ./...

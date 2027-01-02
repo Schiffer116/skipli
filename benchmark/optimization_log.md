@@ -561,3 +561,36 @@ dead. It begins after 13 seconds, or sooner when the laptop's network interfaces
 they did during these runs: then the question is never answered, and the last rule is what
 helps. That happened in both 18-second runs of the first row, and in none of those before the
 change, though once in an earlier run (not within 25).
+
+## Kept, off by default: boards in the server's memory
+
+With `BOARD_MEMORY=on` a server keeps the boards that people open. Opening one then
+reads only the names of its members from the table, and an edit checks the membership in
+memory. First of several steps: answers are still encoded and compressed for each open,
+and WebSockets, presence, names, tokens and the board list still cost what they did.
+
+Against 6098dbe, 6 measurements each. The left pair is the realistic traffic as it is,
+which describes one of 26 servers. The right pair is that of a server alone
+(`returningShare=0.98 servedShare=0.99`), which most opens find loaded:
+
+| | Before | In memory | Before, alone | In memory, alone |
+|---|---|---|---|---|
+| Requests/s | 464 | 534 (+15%) | 493 | 604 (+23%) |
+| Processor time | 1,935 us | 1,684 us (-13%) | 1,873 us | 1,531 us (-18%) |
+| p95 | 128 ms | 113 ms | 122 ms | 90 ms |
+| p99 | 171 ms | 170 ms (p=0.59) | 165 ms | 129 ms |
+| Read units per request | 12.2 | 11.9 | 11.4 | 8.1 |
+| Peak memory | 396 MiB | 589 MiB | 378 MiB | 816 MiB |
+
+- A board is loaded with consistent reads, which cost twice as much. With 66% of the
+  opens going to boards that were served before, that uses up nearly all the read units
+  saved.
+- One of the six measurements in the last column was disturbed by other programs.
+- With the setting off, the four requests measured by themselves take the same time and
+  the same units as before.
+
+**The interface in front of the copies costs next to nothing.** They are kept behind
+`copystore.Store`, so that something else than a map could keep them later. A lookup
+among 7,000 boards takes 87 ns through it and 59 ns without, of which a part is noting
+which board was used last. Turning a board of 75 tasks from JSON into objects at each
+open, as a store outside the process would need, takes 212 us.
