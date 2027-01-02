@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -47,6 +48,7 @@ type TokenVerifier struct {
 	keys     jwt.Keyfunc
 	issuer   string
 	clientID string
+	verified *verifiedTokens // nil unless RememberVerified was called
 }
 
 func NewTokenVerifier(ctx context.Context, region, poolID, clientID string) (*TokenVerifier, error) {
@@ -95,7 +97,34 @@ func NewTokenVerifierWithKeyfunc(keys jwt.Keyfunc, issuer, clientID string) *Tok
 	return &TokenVerifier{keys: keys, issuer: issuer, clientID: clientID}
 }
 
+// RememberVerified has the signature of each token checked only once. Whether it
+// has expired is still checked every time. A token found valid stays so until it
+// expires, at most an hour, even if its signing key is withdrawn. Call it before
+// the first Verify.
+func (t *TokenVerifier) RememberVerified() {
+	t.verified = newVerifiedTokens(verifiedTokenLimit)
+}
+
+// Verify returns the user that a valid token names.
 func (t *TokenVerifier) Verify(tokenString string) (User, error) {
+	if t.verified == nil {
+		token, err := t.check(tokenString)
+		return token.user, err
+	}
+	hash := tokenHash(sha256.Sum256([]byte(tokenString)))
+	if user, ok := t.verified.user(hash); ok {
+		return user, nil
+	}
+	token, err := t.check(tokenString)
+	if err != nil {
+		return User{}, err
+	}
+	t.verified.add(hash, token)
+	return token.user, nil
+}
+
+// check verifies a token from its text and the signing keys alone.
+func (t *TokenVerifier) check(tokenString string) (verifiedToken, error) {
 	token, err := jwt.Parse(tokenString, t.keys,
 		jwt.WithValidMethods([]string{"RS256"}),
 		jwt.WithIssuer(t.issuer),
@@ -103,21 +132,26 @@ func (t *TokenVerifier) Verify(tokenString string) (User, error) {
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil || !token.Valid {
-		return User{}, fmt.Errorf("invalid token: %w", err)
+		return verifiedToken{}, fmt.Errorf("invalid token: %w", err)
 	}
 
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok || claims["token_use"] != "id" {
-		return User{}, fmt.Errorf("invalid token claims")
+		return verifiedToken{}, fmt.Errorf("invalid token claims")
 	}
 
 	id, _ := claims["sub"].(string)
 	email, _ := claims["email"].(string)
 	if id == "" || email == "" {
-		return User{}, fmt.Errorf("invalid token claims")
+		return verifiedToken{}, fmt.Errorf("invalid token claims")
 	}
 
-	return User{ID: id, Email: email}, nil
+	expires, err := claims.GetExpirationTime()
+	if err != nil {
+		return verifiedToken{}, fmt.Errorf("invalid token claims: %w", err)
+	}
+
+	return verifiedToken{User{ID: id, Email: email}, expires.Time}, nil
 }
 
 func (t *TokenVerifier) VerifyCookies(cookieHeader string) (User, error) {
