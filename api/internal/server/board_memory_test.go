@@ -414,17 +414,23 @@ func TestAWriteThatArrivesLateIsShown(t *testing.T) {
 // The Notes say how a board may have come to hold a task twice. The table changes the
 // one in the card that the change names.
 func TestATaskHeldTwiceIsShownAsTheTableHasIt(t *testing.T) {
-	for _, fields := range []string{`"type":"updateTask","status":"done"`, `"type":"deleteTask"`, `"type":"moveTask","newCardId":"c1"`, `"type":"cleanUp","taskIds":["t00"]`} {
+	for _, fields := range []string{`"type":"updateTask","status":"done","name":"edited"`, `"type":"deleteTask"`, `"type":"moveTask","newCardId":"c1"`, `"type":"cleanUp","taskIds":["t00"]`} {
 		for _, named := range []string{"c0", "c2"} {
-			f := newMemoryFixture(t, newCopies("map"))
-			f.seed("b1")
-			f.table.Put(item(map[string]any{"PK": "b1", "SK": "TASK#c2#t00", "ID": "t00", "CardID": "c2", "Name": "again", "Description": "", "Status": "done", "Order": 9000}))
-			f.do(open("u-member", "b1"))
 			a := change("u-member", "b1", fields+`,"cardId":"`+named+`","taskId":"t00"`)
-			if status := f.do(a); status != 204 {
-				t.Errorf("%s gets %d", a.name, status)
+			after := func(copies copystore.Store[*boardmemory.Copy]) string {
+				f := newMemoryFixture(t, copies)
+				f.seed("b1")
+				f.table.Put(item(map[string]any{"PK": "b1", "SK": "TASK#c2#t00", "ID": "t00", "CardID": "c2", "Name": "again", "Description": "", "Status": "done", "Order": 9000}))
+				f.do(open("u-member", "b1"))
+				if status := f.do(a); status != 204 {
+					t.Errorf("%s gets %d", a.name, status)
+				}
+				f.compare("b1", a.name)
+				return f.request(context.Background(), f.plain, open("u-member", "b1")).Body.String()
 			}
-			f.compare("b1", a.name)
+			if got, want := after(newCopies("map")), after(nil); got != want {
+				t.Errorf("%s with the board in memory leaves\n%s\nwithout\n%s", a.name, got, want)
+			}
 		}
 	}
 }

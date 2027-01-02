@@ -709,3 +709,22 @@ measurements each, on one core:
 
 Telling others of the edits of a board in the order of saving costs nothing: 1,282 and
 1,292 requests/s, a server alone.
+
+## Kept, off by default: a task edited without reading it first
+
+An edit or deletion of a task first read the task, to find the card it is in now. With the
+board in memory the card is known, so the write is sent at once, under the same condition
+that the task is there. If it isn't, the task is looked for as before.
+
+Against the step before (9dba6b9, lists that load each board), memory on in both, 6
+measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 860 -> 897 (+4%) | 1,209 -> 1,341 (+11%) |
+| Processor time | 1,086 -> 1,042 us | 756 -> 689 us |
+| p95 | 129 -> 117 ms | 89 -> 66 ms |
+| Read units per request | 5.84 -> 5.66 | 2.62 -> 2.43 |
+
+An earlier trial, before names and WebSockets came from memory, showed no clear gain.
+Creating and moving cards and tasks still read their neighbours first.
