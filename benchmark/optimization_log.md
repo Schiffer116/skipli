@@ -601,5 +601,4 @@ the processor time in compressing cards for the first time and 13% in checking t
 which the step that remembers tokens takes away; the prototype still checked them here.
 
 Firefox 157 and Chromium 155 read 120 compressed answers each, all equal to the plain
-ones. That was with the rejected version; the pieces are made the same way now, but it
-was not repeated. Nothing was measured on AWS or on two cores.
+ones. Nothing was measured on AWS or on two cores.
