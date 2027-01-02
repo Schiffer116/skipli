@@ -377,6 +377,18 @@ func TestAWriteThatArrivesLateIsShown(t *testing.T) {
 	}
 }
 
+// A long answer is still long enough to compress once it is compressed.
+func TestALongBoardInMemoryIsCompressedOnce(t *testing.T) {
+	f := newMemoryFixture(t, newCopies("map"))
+	f.seed("b1")
+	var description strings.Builder
+	for range 200 {
+		fmt.Fprintf(&description, "%016x", mathrand.Uint64())
+	}
+	f.table.Put(item(map[string]any{"PK": "b1", "SK": "CARD#c9", "ID": "c9", "Name": "c9", "Description": description.String(), "Order": 9000}))
+	f.compare("b1", "loading a long board")
+}
+
 // A store that fails may hold a board from before an edit. It must not be shown
 // once the store works again.
 func TestAStoreThatFailedShowsNothingOld(t *testing.T) {
