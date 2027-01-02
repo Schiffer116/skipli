@@ -45,6 +45,8 @@ jobs:
           terraform_version: 1.15.9
           terraform_wrapper: false
 
+      - run: node --test scripts/query-logs.test.mjs
+
       - run: terraform fmt -check -recursive infra
 
       - working-directory: infra
