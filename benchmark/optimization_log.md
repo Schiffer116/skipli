@@ -570,5 +570,5 @@ was 5% of the processor time of a server with boards in memory. It now reads the
 itself: 10.5 -> 3.3 us for a description of 640 bytes.
 
 On top of the boards in memory (8d1cabc), memory on, as one of 26 servers, 6 measurements
-each, on one core: 901 -> 958 requests/s (+6%), 1,040 -> 968 us of processor time (-7%).
+each, on one core: 900 -> 958 requests/s (+6%), 1,040 -> 968 us of processor time (-7%).
 The effect without memory was not measured.
