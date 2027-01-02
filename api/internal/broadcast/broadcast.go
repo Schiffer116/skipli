@@ -22,11 +22,19 @@ const (
 	MemberRemoved = "memberRemoved"
 	// Pong answers an app's ping, on its connection only.
 	Pong = "pong"
+	// Joined and Refused answer an app that asks for another board on its open
+	// WebSocket, which only a server of our own can do.
+	Joined  = "joined"
+	Refused = "refused"
 )
 
 type Message struct {
 	Type string `json:"type"`
-	// ID is the sender's id for the write that caused this message, if any.
+	// BoardID is set by a server of our own, and tells the app that its WebSocket
+	// can have several boards. On API Gateway each has one.
+	BoardID string `json:"boardId,omitempty"`
+	// ID is the sender's id for the write that caused this message, if any, or
+	// that of the question that Joined and Refused answer.
 	ID     string  `json:"id,omitempty"`
 	Change any     `json:"change,omitempty"`
 	Board  *Detail `json:"board,omitempty"`

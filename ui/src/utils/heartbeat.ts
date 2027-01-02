@@ -10,10 +10,14 @@ const RECENT = 10_000;
 // Keeps an open socket from being closed as idle, and finds out when it died
 // without closing, as while a laptop sleeps: once the server has answered a ping
 // on it, one without an answer calls onSilent. A server that answers none, as
-// older ones, is never taken for silent.
-export function createHeartbeat(ws: WebSocket, onSilent: () => void) {
-  let answers = false;
-  let activeAt = 0;
+// older ones, is never taken for silent. One that is known to answer isn't asked
+// at once.
+export function createHeartbeat(
+  ws: { send: (data: string) => void },
+  onSilent: () => void,
+  { answers }: { answers: boolean },
+) {
+  let activeAt = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const ping = (repeated = false) => {
@@ -29,7 +33,7 @@ export function createHeartbeat(ws: WebSocket, onSilent: () => void) {
       else onSilent();
     }, ANSWER_TIME);
   };
-  ping();
+  if (!answers) ping();
   const keepalive = setInterval(() => ping(), KEEPALIVE);
 
   return {

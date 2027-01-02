@@ -22,6 +22,10 @@ type peer struct {
 	socket  *websocket.Conn
 	nowWait syscall.RawConn // writes what the system takes at once, or is nil
 
+	// The boards it is on, and whether it joins no more. Guarded by Handler.mu.
+	boards  map[string]struct{}
+	leaving bool
+
 	mu sync.Mutex
 	// waiting is what the system hasn't taken yet, in order, and its length. While
 	// there is any, one goroutine writes it.

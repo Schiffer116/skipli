@@ -138,7 +138,7 @@ func (h *Handler) Handle(ctx context.Context, req events.APIGatewayWebsocketProx
 			slog.Float64("open_s", time.Since(time.UnixMilli(req.RequestContext.ConnectedAt)).Round(time.Second).Seconds()),
 			slog.Int64("close_code", req.RequestContext.DisconnectStatusCode))
 	case "$default":
-		if isPing([]byte(req.Body)) {
+		if parse([]byte(req.Body)).Action == "ping" {
 			h.answerPing(ctx, req.RequestContext.ConnectionID)
 		}
 	}
@@ -152,9 +152,16 @@ func connectMessage(status int) string {
 	return "socket_refused"
 }
 
-func isPing(data []byte) bool {
-	var message struct{ Action string }
-	return json.Unmarshal(data, &message) == nil && message.Action == "ping"
+// request is what the app sends on a WebSocket. ID comes back in the answer.
+type request struct{ Action, BoardID, ID string }
+
+// parse gives an empty request for anything else.
+func parse(data []byte) request {
+	var message request
+	if json.Unmarshal(data, &message) != nil {
+		return request{}
+	}
+	return message
 }
 
 var pong = []byte(`{"type":"` + broadcast.Pong + `"}`)
@@ -362,7 +369,11 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
 	defer cancel()
 
-	data, err := json.Marshal(broadcast.Message{Type: broadcast.MemberRemoved, Member: userID})
+	message := broadcast.Message{Type: broadcast.MemberRemoved, Member: userID}
+	if h.gateway == nil {
+		message.BoardID = boardID
+	}
+	data, err := json.Marshal(message)
 	if err != nil {
 		return err
 	}
@@ -461,6 +472,9 @@ func (h *Handler) send(ctx context.Context, boardID string, message broadcast.Me
 	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
 	defer cancel()
 
+	if h.gateway == nil {
+		message.BoardID = boardID
+	}
 	data, err := json.Marshal(message)
 	if err != nil {
 		requestlog.Warn(ctx, "failed to encode message", err)

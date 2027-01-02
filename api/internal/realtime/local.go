@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/broadcast"
 	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
@@ -55,7 +58,8 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		http.Error(w, text, status)
 	}
 
-	user, err := h.tokens.VerifyCookies(req.Header.Get("Cookie"))
+	cookies := req.Header.Get("Cookie")
+	user, err := h.tokens.VerifyCookies(cookies)
 	if err != nil {
 		refuse("invalid token", http.StatusUnauthorized)
 		return
@@ -90,18 +94,13 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	defer conn.CloseNow()
 	conn.SetReadLimit(limits.Frame)
 
-	h.join(boardID, peer, person)
 	defer func() {
-		h.leave(boardID, peer)
-		h.sendPresence(context.WithoutCancel(ctx), boardID, "")
-	}()
-	// As in connect: someone removed meanwhile is found by disconnectLocal or here.
-	if member, err := h.isMember(ctx, boardID, user.ID); err != nil || !member {
-		status := http.StatusForbidden
-		if err != nil {
-			requestlog.Error(ctx, "failed to check membership again", err)
-			status = http.StatusInternalServerError
+		for _, boardID := range h.leaveAll(peer) {
+			h.sendPresence(context.WithoutCancel(ctx), boardID, "")
 		}
+	}()
+	h.join(boardID, peer, person)
+	if status := h.confirm(ctx, boardID, peer, user); status != http.StatusOK {
 		record.Finish(ctx, "socket_refused", status, connection)
 		conn.Close(websocket.StatusPolicyViolation, "Not a member")
 		return
@@ -129,7 +128,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		return func() {
 			closedFor.Store(limit)
 			// Nothing may follow the close frame.
-			h.leave(boardID, peer)
+			h.leaveAll(peer)
 			conn.Close(websocket.StatusGoingAway, "Going away")
 		}
 	}
@@ -144,16 +143,90 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 			return
 		}
 		idle.Reset(limits.Idle)
-		if isPing(data) {
+		message := parse(data)
+		switch message.Action {
+		case "ping":
 			peer.send(pongFrame)
+		case "join":
+			h.answerJoin(ctx, peer, cookies, message, connection)
+		case "leave":
+			if h.leave(message.BoardID, peer) {
+				h.sendPresence(ctx, message.BoardID, "")
+			}
 		}
 	}
+}
+
+// maximumBoards is for one WebSocket. The app has one open, and two for a moment.
+const maximumBoards = 20
+
+// answerJoin lets a person's WebSocket have another board too, if a new WebSocket
+// with the same cookies would have been let in now. So an expired session opens
+// nothing. Only a server does this: API Gateway's connections have one board each,
+// and there the message has no answer.
+func (h *Handler) answerJoin(ctx context.Context, p *peer, cookies string, message request, connection slog.Attr) {
+	ctx, record := requestlog.Begin(ctx, "")
+	requestlog.SetBoard(ctx, message.BoardID)
+	status := h.joinLater(ctx, p, cookies, message.BoardID)
+	kind := broadcast.Joined
+	if status != http.StatusOK {
+		kind = broadcast.Refused
+	}
+	data, err := json.Marshal(broadcast.Message{Type: kind, ID: message.ID, BoardID: message.BoardID})
+	if err != nil {
+		requestlog.Warn(ctx, "failed to encode message", err)
+		return
+	}
+	p.send(textFrame(data))
+	if status != http.StatusOK {
+		record.Finish(ctx, "board_refused", status, connection)
+		return
+	}
+	h.sendPresence(ctx, message.BoardID, "")
+	record.Finish(ctx, "board_joined", status, connection)
+}
+
+func (h *Handler) joinLater(ctx context.Context, p *peer, cookies, boardID string) (status int) {
+	user, err := h.tokens.VerifyCookies(cookies)
+	if err != nil {
+		return http.StatusUnauthorized
+	}
+	requestlog.SetUser(ctx, user.ID)
+	person, allowed, err := h.admit(ctx, boardID, user)
+	if err != nil {
+		requestlog.Error(ctx, "failed to check membership", err)
+		return http.StatusInternalServerError
+	}
+	if allowed != http.StatusOK {
+		return allowed
+	}
+	if !h.join(boardID, p, person) {
+		return http.StatusConflict
+	}
+	return h.confirm(ctx, boardID, p, user)
+}
+
+// confirm takes someone who has just joined a board out again if they are no
+// longer a member. As in connect: someone removed meanwhile is found by
+// disconnectLocal or here.
+func (h *Handler) confirm(ctx context.Context, boardID string, p *peer, user auth.User) (status int) {
+	member, err := h.isMember(ctx, boardID, user.ID)
+	if err == nil && member {
+		return http.StatusOK
+	}
+	h.leave(boardID, p)
+	if err != nil {
+		requestlog.Error(ctx, "failed to check membership again", err)
+		return http.StatusInternalServerError
+	}
+	return http.StatusForbidden
 }
 
 var pongFrame = textFrame(pong)
 
 // room is the WebSockets that a server holds open on one board.
 type room struct {
+	boardID string
 	// mu is held while a message is passed to everyone, which waits for nobody. So
 	// all get the board's messages in the same order, that of the calls, and who
 	// has been taken out gets none that come later.
@@ -184,12 +257,17 @@ func (h *Handler) room(boardID string) *room {
 	return h.rooms[boardID]
 }
 
-func (h *Handler) join(boardID string, p *peer, person broadcast.Person) {
+// join adds a board to those of a WebSocket, unless that has enough, or is being
+// closed.
+func (h *Handler) join(boardID string, p *peer, person broadcast.Person) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if p.leaving || len(p.boards) >= maximumBoards {
+		return false
+	}
 	r := h.rooms[boardID]
 	if r == nil {
-		r = &room{peers: map[*peer]broadcast.Person{}}
+		r = &room{boardID: boardID, peers: map[*peer]broadcast.Person{}}
 		h.rooms[boardID] = r
 	}
 	r.mu.Lock()
@@ -197,10 +275,39 @@ func (h *Handler) join(boardID string, p *peer, person broadcast.Person) {
 	// What was saved before is not for the newcomer, who loads the board after this.
 	r.sendCollected()
 	r.peers[p] = person
+	if p.boards == nil {
+		p.boards = map[string]struct{}{}
+	}
+	p.boards[boardID] = struct{}{}
+	return true
 }
 
-func (h *Handler) leave(boardID string, p *peer) {
-	h.takeOut(boardID, func(r *room) { delete(r.peers, p) })
+// leave says whether the WebSocket was on the board.
+func (h *Handler) leave(boardID string, p *peer) (left bool) {
+	h.takeOut(boardID, func(r *room) {
+		_, left = r.peers[p]
+		r.remove(p)
+	})
+	return left
+}
+
+// leaveAll takes a WebSocket that ends off its boards, and names them. It joins
+// none any more.
+func (h *Handler) leaveAll(p *peer) (boardIDs []string) {
+	h.mu.Lock()
+	p.leaving = true
+	boardIDs = slices.Collect(maps.Keys(p.boards))
+	h.mu.Unlock()
+	for _, boardID := range boardIDs {
+		h.leave(boardID, p)
+	}
+	return boardIDs
+}
+
+// remove is called with the handler's mu and the room's held.
+func (r *room) remove(p *peer) {
+	delete(r.peers, p)
+	delete(p.boards, r.boardID)
 }
 
 // takeOut changes who is in a room, and forgets one that is empty afterwards.
@@ -260,7 +367,7 @@ func (h *Handler) sendPresenceLocal(ctx context.Context, boardID string) {
 
 // presenceFrame names those present. It is called with mu held.
 func (r *room) presenceFrame() ([]byte, error) {
-	data, err := json.Marshal(broadcast.Message{Type: broadcast.PresenceChanged, People: inOrder(r.people())})
+	data, err := json.Marshal(broadcast.Message{Type: broadcast.PresenceChanged, BoardID: r.boardID, People: inOrder(r.people())})
 	return textFrame(data), err
 }
 
@@ -320,8 +427,8 @@ func (r *room) send(frame []byte, reached *deliveries) {
 	}
 }
 
-// disconnectLocal takes someone's connections out of the board's, then sends
-// them a last message and closes them.
+// disconnectLocal takes someone's connections off the board, then sends them a
+// last message. One that has no other board is closed.
 func (h *Handler) disconnectLocal(boardID, userID string, data []byte) {
 	frame := textFrame(data)
 	h.takeOut(boardID, func(r *room) {
@@ -329,10 +436,13 @@ func (h *Handler) disconnectLocal(boardID, userID string, data []byte) {
 			if person.ID != userID {
 				continue
 			}
-			delete(r.peers, p)
+			r.remove(p)
 			p.send(frame)
-			// It waits for the app to close its end, which may take seconds.
-			go p.socket.Close(websocket.StatusPolicyViolation, "Not a member")
+			if len(p.boards) == 0 {
+				p.leaving = true
+				// It waits for the app to close its end, which may take seconds.
+				go p.socket.Close(websocket.StatusPolicyViolation, "Not a member")
+			}
 		}
 	})
 }
