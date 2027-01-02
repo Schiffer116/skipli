@@ -102,6 +102,13 @@ func TestRememberingTokensAcceptsNoOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Of the same length, and different only near the end of the signature.
+	end := len(ann) - 10
+	altered := ann[:end] + "A" + ann[end+1:]
+	if altered == ann {
+		altered = ann[:end] + "B" + ann[end+1:]
+	}
+
 	bad := map[string]string{
 		"expired":                 pool.sign(t, "ann", jwt.MapClaims{"exp": time.Now().Add(-time.Second).Unix()}),
 		"without expiry":          pool.sign(t, "ann", jwt.MapClaims{"exp": nil}),
@@ -112,6 +119,7 @@ func TestRememberingTokensAcceptsNoOthers(t *testing.T) {
 		"another's claims":        part(ann, 0) + "." + part(bea, 1) + "." + part(ann, 2),
 		"no signature":            part(ann, 0) + "." + part(ann, 1) + ".",
 		"unsigned":                unsigned,
+		"altered signature":       altered,
 		"one character too many":  ann + "A",
 		"one character too short": ann[:len(ann)-1],
 		"empty":                   "",
