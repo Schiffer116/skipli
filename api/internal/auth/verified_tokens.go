@@ -28,7 +28,7 @@ type verifiedToken struct {
 	expires time.Time
 }
 
-// verifiedTokenLimit allows some 40,000 tokens in both maps, in about 15 MB.
+// verifiedTokenLimit allows some 40,000 tokens in both maps, in about 10 MB.
 const verifiedTokenLimit = 20_000
 
 func newVerifiedTokens(limit int) *verifiedTokens {
