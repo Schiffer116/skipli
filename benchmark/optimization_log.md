@@ -689,3 +689,45 @@ Realistic traffic, against c86f520, 8 measurements each:
   people; with far more than 40,000 in an hour on one server the gain falls.
 - If AWS withdrew a signing key, a token already found valid would be accepted until it
   expires, at most an hour after it was issued.
+
+## Kept: one frame for all of a board's WebSockets, collected on crowded boards
+
+A server encoded each live message again for every WebSocket, in a goroutine of its own,
+and two messages of one board could overtake each other. Now it makes one frame, and
+passes it to everyone in the order of the calls, without waiting for anybody. Only a
+WebSocket whose system buffer is full gets a goroutine, and is closed if it takes nothing
+for 5 seconds or 1 MiB waits for it.
+
+A board with 8 or more WebSockets also collects its messages for 20 ms, and sends them in
+one write. Who is present is then sent once, however often it changed.
+
+On top of boards, names and presence in memory and remembered tokens (d2273aa), a server
+alone. 8 measurements each for few, 5 for the others. `some` has 300 people and `many` 50,
+both with `sockets=3000`, and 42 and 205 live messages per request:
+
+| | Before | One frame for all | and collected on crowded boards |
+|---|---|---|---|
+| **Few**, the realistic traffic of a server alone: requests/s | 1,667 | 1,687 (p=0.34) | 1,687 |
+| processor time per request | 546 us | 534 us (-2%) | 536 us |
+| **Some**, 5 WebSockets a board on average: requests/s | 816 | 983 (+20%) | 1,109 (+36%) |
+| processor time | 965 us | 773 us | 701 us |
+| p95 | 99 ms | 80 ms | 77 ms |
+| **Many**, 30 a board: requests/s | 275 | 404 (+47%) | 559 (+103%) |
+| processor time | 2,672 us | 1,633 us | 1,233 us |
+| p95 | 318 ms | 195 ms | 150 ms |
+
+- With few listeners there is next to nothing to gain, and collecting adds nothing. So
+  smaller boards get each message at once.
+- With some and many, other work took 21 to 31% of the measured core, most likely the
+  system receiving the many messages. It is the same for all three, but the processor time
+  given here leaves it out.
+
+**p95 at a fixed rate.** At full load p95 rose when WebSockets and presence came from
+memory. That comes from full load: at 350 requests/s, as one of 26 servers, 8 measurements
+each, it falls with every step:
+
+| | dev (c86f520) | Finished answers, remembered tokens | and WebSockets, presence, names |
+|---|---|---|---|
+| p95 | 75 ms | 44 ms | 25 ms |
+| p99 | 111 ms | 87 ms | 61 ms |
+| Processor time | 2,119 us | 1,689 us | 1,147 us |
