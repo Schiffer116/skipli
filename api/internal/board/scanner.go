@@ -1,9 +1,11 @@
 package board
 
 import (
-	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 )
 
 // scanner reads JSON in one pass, for the answers of DynamoDB only: it
@@ -94,19 +96,96 @@ func (s *scanner) string() string {
 		return s.text[start : start+length]
 	}
 
-	// Find the first quote that no backslash escapes.
-	for s.at = start; s.at < len(s.text) && s.text[s.at] != '"'; s.at++ {
-		if s.text[s.at] == '\\' {
-			s.at++
-		}
-	}
-	var value string
-	if s.at >= len(s.text) || json.Unmarshal([]byte(s.text[start-1:s.at+1]), &value) != nil {
+	s.at = start
+	value, ok := s.escaped(start + length)
+	if !ok {
 		s.fail()
 		return ""
 	}
-	s.at++
 	return value
+}
+
+// escaped reads the rest of a string with backslashes in it. quote is where the
+// next quotation mark is, which may be an escaped one.
+func (s *scanner) escaped(quote int) (string, bool) {
+	var value strings.Builder
+	value.Grow(quote - s.at)
+	for {
+		if quote < s.at {
+			length := strings.IndexByte(s.text[s.at:], '"')
+			if length < 0 {
+				return "", false
+			}
+			quote = s.at + length
+		}
+		length := strings.IndexByte(s.text[s.at:quote], '\\')
+		if length < 0 {
+			value.WriteString(s.text[s.at:quote])
+			s.at = quote + 1
+			break
+		}
+		value.WriteString(s.text[s.at : s.at+length])
+		s.at += length + 1
+		r, ok := s.escape()
+		if !ok {
+			return "", false
+		}
+		value.WriteRune(r)
+	}
+	return value.String(), true
+}
+
+// escape reads what follows a backslash.
+func (s *scanner) escape() (rune, bool) {
+	if s.at == len(s.text) {
+		return 0, false
+	}
+	c := s.text[s.at]
+	s.at++
+	switch c {
+	case '"', '\\', '/':
+		return rune(c), true
+	case 'b':
+		return '\b', true
+	case 'f':
+		return '\f', true
+	case 'n':
+		return '\n', true
+	case 'r':
+		return '\r', true
+	case 't':
+		return '\t', true
+	case 'u':
+		first, ok := s.codeUnit()
+		if !ok || !utf16.IsSurrogate(first) {
+			return first, ok
+		}
+		// Half a character: the other half follows, or it stands for none.
+		before := s.at
+		if strings.HasPrefix(s.text[s.at:], `\u`) {
+			s.at += 2
+			second, ok := s.codeUnit()
+			if !ok {
+				return 0, false
+			}
+			if r := utf16.DecodeRune(first, second); r != unicode.ReplacementChar {
+				return r, true
+			}
+		}
+		s.at = before
+		return unicode.ReplacementChar, true
+	}
+	return 0, false
+}
+
+// codeUnit reads the four hexadecimal digits of \u.
+func (s *scanner) codeUnit() (rune, bool) {
+	if len(s.text)-s.at < 4 {
+		return 0, false
+	}
+	unit, err := strconv.ParseUint(s.text[s.at:s.at+4], 16, 16)
+	s.at += 4
+	return rune(unit), err == nil
 }
 
 // skip passes over a value of any kind.
