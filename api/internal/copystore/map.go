@@ -52,7 +52,10 @@ func (m *Map[V]) Get(_ context.Context, key string) (Held[V], error) {
 	}
 	s := element.Value.(*slot[V])
 	if !s.present {
-		return Held[V]{Withheld: s.withheld()}, nil
+		if s.withheld() {
+			return Held[V]{Withheld: true}, nil
+		}
+		return Held[V]{Version: s.version}, nil
 	}
 	m.recency.MoveToFront(element)
 	m.weigh(s, m.size(s.value))

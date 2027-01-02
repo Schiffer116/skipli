@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -116,6 +117,27 @@ func TestANameIsNotKeptWhileItsWriteIsInDoubt(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Reads that overlap without a gap must not keep each other's finds out.
+func TestANameAskedForWithoutAPauseIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := (&Store{}).Remember()
+		var reads atomic.Int64
+		read := func(context.Context, []auth.User, bool) (map[string]string, error) {
+			reads.Add(1)
+			time.Sleep(10 * time.Millisecond)
+			return map[string]string{"u1": "Ann"}, nil
+		}
+		for range 1000 {
+			go s.memory.names(t.Context(), people[:1], read)
+			time.Sleep(time.Millisecond)
+		}
+		synctest.Wait()
+		if reads := reads.Load(); reads > 11 {
+			t.Errorf("read the name %d times", reads)
+		}
+	})
 }
 
 func TestAPanicDuringAChangeDropsTheName(t *testing.T) {

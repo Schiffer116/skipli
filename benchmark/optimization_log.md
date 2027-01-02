@@ -664,3 +664,21 @@ Against the step before (187ed11), memory on in both, 6 measurements each, on on
   time before, and now take little, so more of what it counts waits for the one core.
 - **With 24 at once**, a server alone (4 measurements): 695 -> 1,125 requests/s, p95
   33 -> 47 ms. So this step answers more than the one before did with 64, and sooner.
+
+## Kept, off by default: short cards in memory compressed together
+
+With `BOARD_MEMORY=on` each card was compressed by itself, and a card without tasks gets
+hardly any shorter that way. Now cards that follow each other are compressed together, up
+to about 4 KB of text. 200 cards without tasks, 18.4 KB, are sent as 5.7 KB; as one piece
+they would be 5.4 KB.
+
+Against the step before (9d6bc4c), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 867 -> 895 (p=0.39) | 1,150 -> 1,147 |
+| Kilobytes per answer | 2.74 -> 2.71 | 2.39 -> 2.35 |
+
+So it costs and brings no speed. Groups of 16 KB made answers another 4% smaller, with no
+clear change of speed (1,164 -> 1,198 requests/s, runs from 1,128 to 1,261). An edit would
+compress four times as much again, so the groups stay at 4 KB.

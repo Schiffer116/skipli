@@ -32,20 +32,23 @@ func (s *Store) Remember() *Store {
 func (m *memory) names(ctx context.Context, users []auth.User, read func(context.Context, []auth.User, bool) (map[string]string, error)) (map[string]string, error) {
 	names := make(map[string]string, len(users))
 	var missing []auth.User
+	var from []copystore.Version
 	for _, u := range users {
 		if held, _ := m.held.Get(ctx, u.ID); held.Present {
 			names[u.ID] = held.Value
 		} else {
-			missing = append(missing, u)
+			// Ahead of the read, so that a change meanwhile keeps an old name out.
+			// Others may be reading the name already. Their version serves for this
+			// read too: a new one would keep out what they find.
+			version := held.Version
+			if version == 0 {
+				version, _ = m.held.Drop(ctx, u.ID, 0)
+			}
+			missing, from = append(missing, u), append(from, version)
 		}
 	}
 	if missing == nil {
 		return names, nil
-	}
-	// Ahead of the read, so that a change meanwhile keeps an old name out.
-	from := make([]copystore.Version, len(missing))
-	for i, u := range missing {
-		from[i], _ = m.held.Drop(ctx, u.ID, 0)
 	}
 	found, err := read(ctx, missing, true)
 	if err != nil {

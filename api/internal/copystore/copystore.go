@@ -36,7 +36,8 @@ type Held[V any] struct {
 	// are its content: a store may keep those alone and give back an equal value,
 	// not the same one.
 	Value V
-	// Version is what Replace has to start from. It is set if Present is.
+	// Version is what Replace has to start from. It is set if Present is. Without a
+	// value a store may set it too, to what the last Drop gave back.
 	Version Version
 	Present bool
 	// Withheld says that a Drop keeps every value out for now. So there is no use

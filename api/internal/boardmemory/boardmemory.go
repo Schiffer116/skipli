@@ -91,7 +91,7 @@ func (m *Memory) open(ctx context.Context, boardID, userID string) (*Copy, int, 
 		return shown(c.Value, userID)
 	}
 	if usable {
-		if c, status, err, done := m.load(ctx, boardID, userID); done {
+		if c, status, err, done := m.load(ctx, boardID, userID, m.waitLimit); done {
 			return c, status, err
 		}
 	}
@@ -130,8 +130,8 @@ func (m *Memory) look(ctx context.Context, boardID string) (held copystore.Held[
 // load reads a board and keeps it. Of many who open a board at once, one reads
 // it, and the others wait and share what it found. done is false if the table has
 // to be read without keeping the board.
-func (m *Memory) load(ctx context.Context, boardID, userID string) (c *Copy, status int, err error, done bool) {
-	turn := m.lock(ctx, boardID)
+func (m *Memory) load(ctx context.Context, boardID, userID string, waitLimit time.Duration) (c *Copy, status int, err error, done bool) {
+	turn := m.locks.wait(ctx, boardID, waitLimit)
 	if turn == nil {
 		return nil, 0, nil, false
 	}
@@ -163,13 +163,28 @@ func (m *Memory) load(ctx context.Context, boardID, userID string) (c *Copy, sta
 	return c, status, err, true
 }
 
-// Access answers whether someone may open a board, as access.Check does.
+// accessWaitLimit is how long Access waits for others of the same board. Longer
+// than that, and asking the table costs less than waiting.
+const accessWaitLimit = 250 * time.Millisecond
+
+// Access answers whether someone may open a board, as access.Check does. It loads
+// the board if it can be kept, as who asks this mostly opens it too. Otherwise, or
+// while a write of Exclusive takes long, it reads the membership alone.
 func (m *Memory) Access(ctx context.Context, boardID, userID string) (int, error) {
 	if m.check {
 		return access.Check(ctx, m.db, m.table, boardID, userID)
 	}
-	_, status, err := m.open(ctx, boardID, userID)
-	return status, err
+	c, usable := m.look(ctx, boardID)
+	if c.Present {
+		_, status, err := shown(c.Value, userID)
+		return status, err
+	}
+	if usable {
+		if _, status, err, done := m.load(ctx, boardID, userID, min(m.waitLimit, accessWaitLimit)); done {
+			return status, err
+		}
+	}
+	return access.CheckNow(ctx, m.db, m.table, boardID, userID)
 }
 
 // errUnavailable asks the app to send a change again: it does so after any 5xx,
