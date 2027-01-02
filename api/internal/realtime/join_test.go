@@ -218,10 +218,10 @@ func TestARemovedMemberLosesThatBoardOnly(t *testing.T) {
 	}
 }
 
-// The removal ends before the membership is looked up, just after that, or once the
-// WebSocket is on the board.
+// The removal ends before the membership is looked up, or just after, the first time or
+// the second.
 func TestJoiningDuringARemovalNeverStaysOnTheBoard(t *testing.T) {
-	for _, moment := range []string{"before answer 3", "after answer 3", "before answer 4"} { // the first two are for b1
+	for _, moment := range []string{"before answer 3", "after answer 3", "before answer 4", "after answer 4"} { // the first two are for b1
 		t.Run(moment, func(t *testing.T) {
 			f, members, _, conn := onServer(t)
 			at, question := members.during, 3
@@ -230,6 +230,8 @@ func TestJoiningDuringARemovalNeverStaysOnTheBoard(t *testing.T) {
 				at = members.after
 			case "before answer 4":
 				question = 4
+			case "after answer 4":
+				at, question = members.after, 4
 			}
 			at[question] = func() {
 				members.remove("b2")
