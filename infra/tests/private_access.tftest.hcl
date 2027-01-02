@@ -4,6 +4,12 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{}" }
   }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+  mock_data "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::111111111111:policy/SkipliRoleBoundary" }
+  }
   mock_resource "aws_acm_certificate" {
     defaults = {
       arn                       = "arn:aws:acm:us-east-1:111111111111:certificate/a"
@@ -31,13 +37,14 @@ mock_provider "random" {
 
 # Production's settings, as in env/prod.tfvars.
 variables {
-  environment     = "prod"
-  region          = "ap-southeast-1"
-  state_bucket    = "state"
-  state_region    = "ap-southeast-1"
-  ui_domain       = "skipli.schifferarchitecture.com"
-  dns_role_arn    = "arn:aws:iam::111111111111:role/SkipliDns"
-  email_from_name = "Skipli"
+  environment       = "prod"
+  region            = "ap-southeast-1"
+  state_bucket      = "state"
+  state_region      = "ap-southeast-1"
+  ui_domain         = "skipli.schifferarchitecture.com"
+  dns_role_arn      = "arn:aws:iam::111111111111:role/SkipliDnsProduction"
+  dns_read_role_arn = "arn:aws:iam::111111111111:role/SkipliDnsRead"
+  email_from_name   = "Skipli"
 }
 
 run "public_without_link" {

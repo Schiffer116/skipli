@@ -19,7 +19,12 @@ variable "state_region" {
 }
 
 variable "dns_role_arn" {
-  description = "Role in the Development account that may change records in the hosted zone, which both environments share."
+  description = "Role in the Development account that may change this environment's records in the hosted zone, which both environments share."
+  type        = string
+}
+
+variable "dns_read_role_arn" {
+  description = "Role in the Development account that may read the hosted zone."
   type        = string
 }
 
