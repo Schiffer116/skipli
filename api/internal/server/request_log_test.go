@@ -166,7 +166,7 @@ func newLoggedAPI(t *testing.T) *loggedAPI {
 	api.sockets = realtime.NewHandler(cfg, db, "Skipli", aws4.URL, tokens)
 	api.local = realtime.NewHandler(cfg, db, "Skipli", "", tokens)
 	api.router = newRouter(db, cognitoidentityprovider.NewFromConfig(cfg), tokens, "us-east-1_test", testClientID, "Skipli",
-		func(context.Context, string) bool { return true }, api.sockets, api.sockets, testDecoder,
+		func(context.Context, string) bool { return true }, api.sockets, api.sockets, testDecoder, testCopies(),
 		invitation.NewMailer(sesv2.NewFromConfig(cfg), db, "Skipli", "Skipli <secret-sender@example.com>", "https://skipli.test"))
 	sign := func(id, email string) string {
 		token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
@@ -325,7 +325,10 @@ func TestARequestIsLoggedWithItsIds(t *testing.T) {
 	if got := rec.Header().Get("X-Request-Id"); got != loggedRequest {
 		t.Errorf("answered with the id %q", got)
 	}
-	all := lines.take(t, "")
+	// Boards in memory log that their store fails, where the tests make it.
+	all := slices.DeleteFunc(lines.take(t, ""), func(line map[string]any) bool {
+		return line["msg"] == "failed to drop a board from memory, reading the table for it"
+	})
 	if len(all) != 2 || all[0]["msg"] != "broadcast" || all[1]["msg"] != "request" {
 		t.Fatalf("logged %v, want the broadcast and the request", all)
 	}
@@ -437,6 +440,9 @@ func TestAPanicInASocketIsAnErrorWithItsStackAndIds(t *testing.T) {
 	for _, operation := range []string{"BatchGetItem", "GetItem"} {
 		for _, place := range []string{"Lambda", "server"} {
 			t.Run(operation+" on a "+place, func(t *testing.T) {
+				if copies := testCopies(); operation == "GetItem" && copies.store != nil && !copies.check {
+					t.Skip("the membership is in memory")
+				}
 				lines := collectLog(t)
 				api := newLoggedAPI(t)
 				api.panicAt = operation

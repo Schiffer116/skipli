@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 )
@@ -21,7 +22,14 @@ func BenchmarkEntityTag(b *testing.B) {
 		whole.Cards = append(whole.Cards, card)
 	}
 	first := httptest.NewRecorder()
-	writeIfChanged(first, httptest.NewRequest("GET", "/", nil), whole)
+	send := func(w http.ResponseWriter, req *http.Request) {
+		answer, err := encode(whole)
+		if err != nil {
+			b.Fatal(err)
+		}
+		answer.send(w, req)
+	}
+	send(first, httptest.NewRequest("GET", "/", nil))
 	b.Logf("%d bytes", first.Body.Len())
 
 	for name, held := range map[string]string{"whole": "", "unchanged": first.Header().Get("ETag")} {
@@ -29,7 +37,7 @@ func BenchmarkEntityTag(b *testing.B) {
 			req := httptest.NewRequest("GET", "/", nil)
 			req.Header.Set("If-None-Match", held)
 			for b.Loop() {
-				writeIfChanged(httptest.NewRecorder(), req, whole)
+				send(httptest.NewRecorder(), req)
 			}
 		})
 	}

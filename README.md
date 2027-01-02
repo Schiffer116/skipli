@@ -368,6 +368,39 @@ aws logs filter-log-events --log-group-name /aws/lambda/SkipliAPI \
 Copies start with the first requests after a change. On a server, set the variable
 and restart it: `BOARD_DECODER=sdk make -C api run`.
 
+### Keep boards in a server's memory
+
+A server can keep the boards that people open, so that it doesn't read the table
+each time. This is off everywhere, and can't be switched on for the Lambda.
+
+| Variable | Values |
+|---|---|
+| `BOARD_MEMORY` | `off` (default), `check` or `on` |
+| `BOARD_MEMORY_LIMIT` | how many MiB of boards to keep, 350 by default. The ones unused the longest go first |
+
+`check` keeps the boards too, but answers from the table and logs where the two
+differ (`differs from the table`). It shows whether the memory can be trusted, and may
+run with Development's table: `BOARD_MEMORY=check make -C api run`. What somebody else
+writes there is logged as a difference as well. It is for Development and tests, not for
+a busy server: an open costs twice the read units, as it reads consistently, and people
+who open the same board wait for each other, as do its edits.
+
+**With `on` the server has to be the only one that writes to its table.** If a Lambda or
+another server writes too, people are shown old boards. So never switch it on with
+Development's table, as `make -C api run` uses it: only with a table of its own, such
+as the stand-in of `benchmark/compare_revisions.sh`.
+
+With `on` the server also takes from memory who may open a WebSocket or see who is
+present, and people's names, which it keeps apart from the boards (up to 32 MiB).
+
+An edit is still saved in the table before the app is told so. What is kept is only
+a copy, and is dropped whenever it is in doubt (`api/internal/boardmemory`). The
+copies are kept behind a small interface, `copystore.Store`, whose only
+implementation is a map in the process. An external cache such as Valkey could take
+its place, but that is more than a setting: several servers would need something
+instead of the rule of the one writer, and a way to pass live updates to each other.
+It would also cost a round trip for each open, and its own price.
+
 ### Bootstrap
 
 `infra/bootstrap` creates what the pipeline needs, once per account: the state
