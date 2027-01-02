@@ -192,7 +192,7 @@ func TestLocalRelayForgetsABoardWhenTheLastConnectionCloses(t *testing.T) {
 	connections := func() int {
 		f.handler.mu.Lock()
 		defer f.handler.mu.Unlock()
-		return len(f.handler.rooms["b1"])
+		return len(f.handler.rooms["b1"].peers)
 	}
 
 	first, second := f.dial(t, srv.URL), f.dial(t, srv.URL)

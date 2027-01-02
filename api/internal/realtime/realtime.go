@@ -24,7 +24,6 @@ import (
 	gwtypes "github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi/types"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/coder/websocket"
 
 	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
@@ -65,9 +64,9 @@ type Handler struct {
 	// when the connections are the local relay's.
 	gateway Gateway
 
-	// The local relay's connections, by board, and who each belongs to.
+	// The local relay's connections, by board.
 	mu    sync.Mutex
-	rooms map[string]map[*websocket.Conn]broadcast.Person
+	rooms map[string]*room
 }
 
 // NewHandler serves the connections of the API Gateway stage at endpoint (its
@@ -89,7 +88,7 @@ func newHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, g
 		tokens:   tokens,
 		profiles: profile.NewStore(db, table),
 		gateway:  gateway,
-		rooms:    map[string]map[*websocket.Conn]broadcast.Person{},
+		rooms:    map[string]*room{},
 	}
 }
 
@@ -314,6 +313,10 @@ func (h *Handler) person(ctx context.Context, user auth.User) broadcast.Person {
 
 // sendPresence tells the board's connections, but for one, who is there now.
 func (h *Handler) sendPresence(ctx context.Context, boardID, except string) {
+	if h.gateway == nil {
+		h.sendPresenceLocal(ctx, boardID)
+		return
+	}
 	h.send(ctx, boardID, broadcast.Message{Type: broadcast.PresenceChanged, People: h.Present(ctx, boardID)}, except)
 }
 
@@ -363,7 +366,7 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 	if err != nil {
 		return err
 	}
-	h.disconnectLocal(ctx, boardID, userID, data)
+	h.disconnectLocal(boardID, userID, data)
 	if h.gateway == nil {
 		return nil
 	}
@@ -466,7 +469,7 @@ func (h *Handler) send(ctx context.Context, boardID string, message broadcast.Me
 
 	started := time.Now()
 	var reached deliveries
-	h.broadcastLocal(ctx, boardID, data, &reached)
+	h.broadcastLocal(boardID, data, &reached)
 	if h.gateway != nil {
 		h.broadcastGateway(ctx, boardID, data, except, &reached)
 	}
@@ -499,11 +502,11 @@ func (d *deliveries) log(ctx context.Context, boardID, kind string, took time.Du
 // Present lists the people with the board open, each once.
 func (h *Handler) Present(ctx context.Context, boardID string) []broadcast.Person {
 	people := []broadcast.Person{}
-	h.mu.Lock()
-	for _, person := range h.rooms[boardID] {
-		people = append(people, person)
+	if r := h.room(boardID); r != nil {
+		r.mu.Lock()
+		people = r.people()
+		r.mu.Unlock()
 	}
-	h.mu.Unlock()
 	if h.gateway != nil {
 		for _, conn := range h.connections(ctx, boardID) {
 			if conn.UserID != "" {
@@ -511,6 +514,11 @@ func (h *Handler) Present(ctx context.Context, boardID string) []broadcast.Perso
 			}
 		}
 	}
+	return inOrder(people)
+}
+
+// inOrder sorts people by name, and keeps one of each.
+func inOrder(people []broadcast.Person) []broadcast.Person {
 	slices.SortStableFunc(people, func(a, b broadcast.Person) int { return strings.Compare(a.ID, b.ID) })
 	people = slices.CompactFunc(people, func(a, b broadcast.Person) bool { return a.ID == b.ID })
 	slices.SortStableFunc(people, func(a, b broadcast.Person) int {

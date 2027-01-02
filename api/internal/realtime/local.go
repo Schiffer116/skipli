@@ -3,6 +3,7 @@ package realtime
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -79,28 +80,19 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		return
 	}
 
-	conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{OriginPatterns: []string{"localhost:*"}})
+	peer, err := accept(w, req)
 	if err != nil {
-		// Accept has answered already, with a status that it doesn't tell.
+		// accept has answered already, with a status that it doesn't tell.
 		record.Finish(ctx, "socket_refused", http.StatusBadRequest, connection)
 		return
 	}
+	conn := peer.socket
 	defer conn.CloseNow()
 	conn.SetReadLimit(limits.Frame)
 
-	h.mu.Lock()
-	if h.rooms[boardID] == nil {
-		h.rooms[boardID] = map[*websocket.Conn]broadcast.Person{}
-	}
-	h.rooms[boardID][conn] = person
-	h.mu.Unlock()
+	h.join(boardID, peer, person)
 	defer func() {
-		h.mu.Lock()
-		delete(h.rooms[boardID], conn)
-		if len(h.rooms[boardID]) == 0 {
-			delete(h.rooms, boardID)
-		}
-		h.mu.Unlock()
+		h.leave(boardID, peer)
 		h.sendPresence(context.WithoutCancel(ctx), boardID, "")
 	}()
 	// As in connect: someone removed meanwhile is found by disconnectLocal or here.
@@ -122,6 +114,9 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	code := websocket.StatusCode(-1)
 	defer func() {
 		limit, _ := closedFor.Load().(string)
+		if peer.unread() {
+			limit = errSlow.Error()
+		}
 		slog.LogAttrs(ctx, slog.LevelInfo, "socket_closed", connection,
 			slog.Float64("open_s", time.Since(opened).Round(time.Second).Seconds()),
 			slog.Int("close_code", int(code)), slog.String("limit", cmp.Or(limit, "none")))
@@ -133,6 +128,8 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	goAway := func(limit string) func() {
 		return func() {
 			closedFor.Store(limit)
+			// Nothing may follow the close frame.
+			h.leave(boardID, peer)
 			conn.Close(websocket.StatusGoingAway, "Going away")
 		}
 	}
@@ -148,58 +145,127 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		}
 		idle.Reset(limits.Idle)
 		if isPing(data) {
-			answering, cancel := context.WithTimeout(ctx, broadcastTimeout)
-			conn.Write(answering, websocket.MessageText, pong)
-			cancel()
+			peer.send(pongFrame)
 		}
 	}
 }
 
-func (h *Handler) broadcastLocal(ctx context.Context, boardID string, data []byte, reached *deliveries) {
-	h.mu.Lock()
-	peers := make([]*websocket.Conn, 0, len(h.rooms[boardID]))
-	for peer := range h.rooms[boardID] {
-		peers = append(peers, peer)
-	}
-	h.mu.Unlock()
+var pongFrame = textFrame(pong)
 
-	var wg sync.WaitGroup
-	for _, peer := range peers {
-		wg.Go(func() {
-			err := peer.Write(ctx, websocket.MessageText, data)
-			switch {
-			case err == nil:
-				reached.delivered.Add(1)
-			case ctx.Err() != nil:
-				reached.failed.Add(1)
-			default:
-				reached.gone.Add(1)
-			}
-		})
+// room is the WebSockets that a server holds open on one board.
+type room struct {
+	// mu is held while a message is passed to everyone, which waits for nobody. So
+	// all get the board's messages in the same order, that of the calls, and who
+	// has been taken out gets none that come later.
+	mu    sync.Mutex
+	peers map[*peer]broadcast.Person
+}
+
+// room is nil when nobody has the board open.
+func (h *Handler) room(boardID string) *room {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.rooms[boardID]
+}
+
+func (h *Handler) join(boardID string, p *peer, person broadcast.Person) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.rooms[boardID]
+	if r == nil {
+		r = &room{peers: map[*peer]broadcast.Person{}}
+		h.rooms[boardID] = r
 	}
-	wg.Wait()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.peers[p] = person
+}
+
+func (h *Handler) leave(boardID string, p *peer) {
+	h.takeOut(boardID, func(r *room) { delete(r.peers, p) })
+}
+
+// takeOut changes who is in a room, and forgets one that is empty afterwards.
+func (h *Handler) takeOut(boardID string, change func(*room)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.rooms[boardID]
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	change(r)
+	if len(r.peers) == 0 {
+		delete(h.rooms, boardID)
+	}
+}
+
+func (h *Handler) broadcastLocal(boardID string, data []byte, reached *deliveries) {
+	r := h.room(boardID)
+	if r == nil {
+		return
+	}
+	frame := textFrame(data)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.send(frame, reached)
+}
+
+// sendPresenceLocal names those present while nobody can join or leave, so that
+// the last list that anyone gets is the latest.
+func (h *Handler) sendPresenceLocal(ctx context.Context, boardID string) {
+	r := h.room(boardID)
+	if r == nil {
+		return
+	}
+	started := time.Now()
+	var reached deliveries
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	data, err := json.Marshal(broadcast.Message{Type: broadcast.PresenceChanged, People: inOrder(r.people())})
+	if err != nil {
+		requestlog.Warn(ctx, "failed to encode message", err)
+		return
+	}
+	r.send(textFrame(data), &reached)
+	reached.log(ctx, boardID, broadcast.PresenceChanged, time.Since(started))
+}
+
+// people is one Person for each WebSocket. It is called with mu held.
+func (r *room) people() []broadcast.Person {
+	people := make([]broadcast.Person, 0, len(r.peers))
+	for _, person := range r.peers {
+		people = append(people, person)
+	}
+	return people
+}
+
+// send is called with mu held. A message that a slow peer has yet to take counts
+// as delivered.
+func (r *room) send(frame []byte, reached *deliveries) {
+	for p := range r.peers {
+		if p.send(frame) == nil {
+			reached.delivered.Add(1)
+		} else {
+			reached.gone.Add(1)
+		}
+	}
 }
 
 // disconnectLocal takes someone's connections out of the board's, then sends
 // them a last message and closes them.
-func (h *Handler) disconnectLocal(ctx context.Context, boardID, userID string, data []byte) {
-	h.mu.Lock()
-	var theirs []*websocket.Conn
-	for conn, person := range h.rooms[boardID] {
-		if person.ID == userID {
-			theirs = append(theirs, conn)
-			delete(h.rooms[boardID], conn)
-		}
-	}
-	h.mu.Unlock()
-
-	var wg sync.WaitGroup
-	for _, conn := range theirs {
-		wg.Go(func() {
-			conn.Write(ctx, websocket.MessageText, data)
+func (h *Handler) disconnectLocal(boardID, userID string, data []byte) {
+	frame := textFrame(data)
+	h.takeOut(boardID, func(r *room) {
+		for p, person := range r.peers {
+			if person.ID != userID {
+				continue
+			}
+			delete(r.peers, p)
+			p.send(frame)
 			// It waits for the app to close its end, which may take seconds.
-			go conn.Close(websocket.StatusPolicyViolation, "Not a member")
-		})
-	}
-	wg.Wait()
+			go p.socket.Close(websocket.StatusPolicyViolation, "Not a member")
+		}
+	})
 }
