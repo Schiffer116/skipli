@@ -2,6 +2,7 @@ package boardmemory
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/Schiffer116/skipli/api/internal/board"
@@ -32,5 +33,30 @@ func TestCheckingLooksAtTheFinishedAnswer(t *testing.T) {
 		if what := answerDifference(spoiled, want); what != part {
 			t.Errorf("finds %q, want %q", what, part)
 		}
+	}
+}
+
+func TestCheckingDropsABoardThatWouldBeAnsweredOtherwise(t *testing.T) {
+	m, table, _ := newMemory(t, newMap(), nil)
+	NewCheck(m)
+	put(table, "b1", 1, "text")
+	names := func(_ context.Context, members []board.Member) ([]string, error) { return make([]string, len(members)), nil }
+	open := func() *Copy {
+		if _, status, err := m.Open(t.Context(), "b1", "u-member", names); err != nil || status != http.StatusOK {
+			t.Fatal(status, err)
+		}
+		held, _ := m.look(t.Context(), "b1")
+		return held.Value
+	}
+	open()
+	held := open()
+	if held == nil || open() != held {
+		t.Fatal("does not keep the board")
+	}
+	spoiled := *held.latest.Load()
+	spoiled.tag = "other"
+	held.latest.Store(&spoiled)
+	if open() != nil {
+		t.Error("keeps the board although its answer is wrong")
 	}
 }
