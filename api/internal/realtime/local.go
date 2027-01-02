@@ -94,11 +94,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 	defer conn.CloseNow()
 	conn.SetReadLimit(limits.Frame)
 
-	defer func() {
-		for _, boardID := range h.leaveAll(peer) {
-			h.sendPresence(context.WithoutCancel(ctx), boardID, "")
-		}
-	}()
+	defer h.leaveAll(context.WithoutCancel(ctx), peer)
 	h.join(boardID, peer, person)
 	if status := h.confirm(ctx, boardID, peer, user); status != http.StatusOK {
 		record.Finish(ctx, "socket_refused", status, connection)
@@ -128,7 +124,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		return func() {
 			closedFor.Store(limit)
 			// Nothing may follow the close frame.
-			h.leaveAll(peer)
+			h.leaveAll(context.WithoutCancel(ctx), peer)
 			conn.Close(websocket.StatusGoingAway, "Going away")
 		}
 	}
@@ -150,9 +146,7 @@ func (h *Handler) serveLocal(w http.ResponseWriter, req *http.Request, limits Li
 		case "join":
 			h.answerJoin(ctx, peer, cookies, message, connection)
 		case "leave":
-			if h.leave(message.BoardID, peer) {
-				h.sendPresence(ctx, message.BoardID, "")
-			}
+			h.leave(ctx, message.BoardID, peer)
 		}
 	}
 }
@@ -206,15 +200,15 @@ func (h *Handler) joinLater(ctx context.Context, p *peer, cookies, boardID strin
 	return h.confirm(ctx, boardID, p, user)
 }
 
-// confirm takes someone who has just joined a board out again if they are no
-// longer a member. As in connect: someone removed meanwhile is found by
+// confirm lets someone who has just joined a board have its messages, unless they
+// are no longer a member. As in connect: someone removed meanwhile is found by
 // disconnectLocal or here.
 func (h *Handler) confirm(ctx context.Context, boardID string, p *peer, user auth.User) (status int) {
 	member, err := h.isMember(ctx, boardID, user.ID)
-	if err == nil && member {
+	if err == nil && member && h.enter(boardID, p) {
 		return http.StatusOK
 	}
-	h.leave(boardID, p)
+	h.leave(ctx, boardID, p)
 	if err != nil {
 		requestlog.Error(ctx, "failed to check membership again", err)
 		return http.StatusInternalServerError
@@ -232,6 +226,9 @@ type room struct {
 	// has been taken out gets none that come later.
 	mu    sync.Mutex
 	peers map[*peer]broadcast.Person
+	// newcomers have joined, but their membership is still looked up again. They
+	// are not present yet, and what is sent meanwhile is held for them.
+	newcomers map[*peer]*newcomer
 
 	// collected is the frames that wait to go out together, in their order, and
 	// presence whether the list of who is present is to follow them. flush is set
@@ -239,6 +236,12 @@ type room struct {
 	collected []byte
 	presence  bool
 	flush     *time.Timer
+}
+
+type newcomer struct {
+	person broadcast.Person
+	held   [][]byte
+	length int
 }
 
 const (
@@ -261,7 +264,7 @@ func (h *Handler) room(boardID string) *room {
 }
 
 // join adds a board to those of a WebSocket, unless that has enough, or is being
-// closed.
+// closed. Until enter it gets nothing of the board.
 func (h *Handler) join(boardID string, p *peer, person broadcast.Person) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -270,14 +273,16 @@ func (h *Handler) join(boardID string, p *peer, person broadcast.Person) bool {
 	}
 	r := h.rooms[boardID]
 	if r == nil {
-		r = &room{boardID: boardID, peers: map[*peer]broadcast.Person{}}
+		r = &room{boardID: boardID, peers: map[*peer]broadcast.Person{}, newcomers: map[*peer]*newcomer{}}
 		h.rooms[boardID] = r
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// What was saved before is not for the newcomer, who loads the board after this.
 	r.sendCollected()
-	r.peers[p] = person
+	if _, already := r.peers[p]; !already {
+		r.newcomers[p] = &newcomer{person: person}
+	}
 	if p.boards == nil {
 		p.boards = map[string]struct{}{}
 	}
@@ -285,32 +290,56 @@ func (h *Handler) join(boardID string, p *peer, person broadcast.Person) bool {
 	return true
 }
 
-// leave says whether the WebSocket was on the board.
-func (h *Handler) leave(boardID string, p *peer) (left bool) {
-	h.takeOut(boardID, func(r *room) {
-		_, left = r.peers[p]
-		r.remove(p)
-	})
-	return left
+// enter makes a newcomer one of those present and sends what was held. It is false
+// if they have been taken out meanwhile.
+func (h *Handler) enter(boardID string, p *peer) bool {
+	r := h.room(boardID)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, present := r.peers[p]
+	if n := r.newcomers[p]; n != nil {
+		r.sendCollected()
+		for _, frame := range n.held {
+			p.send(frame)
+		}
+		delete(r.newcomers, p)
+		r.peers[p] = n.person
+		present = true
+	}
+	return present
 }
 
-// leaveAll takes a WebSocket that ends off its boards, and names them. It joins
-// none any more.
-func (h *Handler) leaveAll(p *peer) (boardIDs []string) {
+// leave takes a WebSocket off a board, and tells the others.
+func (h *Handler) leave(ctx context.Context, boardID string, p *peer) {
+	present := false
+	h.takeOut(boardID, func(r *room) { present = r.remove(p) })
+	if present {
+		h.sendPresence(ctx, boardID, "")
+	}
+}
+
+// leaveAll takes a WebSocket that ends off its boards. It joins none any more.
+func (h *Handler) leaveAll(ctx context.Context, p *peer) {
 	h.mu.Lock()
 	p.leaving = true
-	boardIDs = slices.Collect(maps.Keys(p.boards))
+	boardIDs := slices.Collect(maps.Keys(p.boards))
 	h.mu.Unlock()
 	for _, boardID := range boardIDs {
-		h.leave(boardID, p)
+		h.leave(ctx, boardID, p)
 	}
-	return boardIDs
 }
 
-// remove is called with the handler's mu and the room's held.
-func (r *room) remove(p *peer) {
+// remove says whether the WebSocket was one of those present. It is called with the
+// handler's mu and the room's held.
+func (r *room) remove(p *peer) (present bool) {
+	_, present = r.peers[p]
 	delete(r.peers, p)
+	delete(r.newcomers, p)
 	delete(p.boards, r.boardID)
+	return present
 }
 
 // takeOut changes who is in a room, and forgets one that is empty afterwards.
@@ -324,7 +353,7 @@ func (h *Handler) takeOut(boardID string, change func(*room)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	change(r)
-	if len(r.peers) == 0 {
+	if len(r.peers)+len(r.newcomers) == 0 {
 		delete(h.rooms, boardID)
 	}
 }
@@ -431,18 +460,25 @@ func (r *room) send(frame []byte, reached *deliveries) {
 			reached.gone.Add(1)
 		}
 	}
+	for p, n := range r.newcomers {
+		if n.length += len(frame); n.length > maximumWaiting {
+			n.held = nil
+			p.end(errWaiting)
+			continue
+		}
+		n.held = append(n.held, frame)
+	}
 }
 
 // disconnectLocal takes someone's connections off the board, then sends them a
-// last message. One that has no other board is closed.
-func (h *Handler) disconnectLocal(boardID, userID string, data []byte) {
+// last message, and the others who is still present. One that has no other board is
+// closed.
+func (h *Handler) disconnectLocal(ctx context.Context, boardID, userID string, data []byte) {
 	frame := textFrame(data)
+	wasPresent := false
 	h.takeOut(boardID, func(r *room) {
-		for p, person := range r.peers {
-			if person.ID != userID {
-				continue
-			}
-			r.remove(p)
+		takeOut := func(p *peer) {
+			wasPresent = r.remove(p) || wasPresent
 			p.send(frame)
 			if len(p.boards) == 0 {
 				p.leaving = true
@@ -450,5 +486,18 @@ func (h *Handler) disconnectLocal(boardID, userID string, data []byte) {
 				go p.socket.Close(websocket.StatusPolicyViolation, "Not a member")
 			}
 		}
+		for p, person := range r.peers {
+			if person.ID == userID {
+				takeOut(p)
+			}
+		}
+		for p, n := range r.newcomers {
+			if n.person.ID == userID {
+				takeOut(p)
+			}
+		}
 	})
+	if wasPresent {
+		h.sendPresenceLocal(ctx, boardID)
+	}
 }

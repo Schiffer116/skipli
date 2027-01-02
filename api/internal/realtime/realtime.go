@@ -377,7 +377,7 @@ func (h *Handler) Disconnect(ctx context.Context, boardID, userID string) error 
 	if err != nil {
 		return err
 	}
-	h.disconnectLocal(boardID, userID, data)
+	h.disconnectLocal(ctx, boardID, userID, data)
 	if h.gateway == nil {
 		return nil
 	}

@@ -179,10 +179,10 @@ func TestTheLastPresenceIsTheLatest(t *testing.T) {
 	for n, p := range ours {
 		moving.Go(func() {
 			f.handler.join("b1", p, broadcast.Person{ID: fmt.Sprint("u", n), Name: "x"})
+			f.handler.enter("b1", p)
 			f.handler.sendPresence(t.Context(), "b1", "")
 			if n%2 == 0 {
-				f.handler.leave("b1", p)
-				f.handler.sendPresence(t.Context(), "b1", "")
+				f.handler.leave(t.Context(), "b1", p)
 			}
 		})
 	}
@@ -215,6 +215,7 @@ func (f *fixture) inRoom(t *testing.T, count int) (ours []*peer, theirs []*webso
 	ours, theirs = peers(t, count)
 	for n, p := range ours {
 		f.handler.join("b1", p, broadcast.Person{ID: fmt.Sprint("u", n), Name: fmt.Sprintf("%02d", n)})
+		f.handler.enter("b1", p)
 	}
 	return ours, theirs
 }
@@ -304,7 +305,8 @@ func TestFewGetEachMessageAtOnce(t *testing.T) {
 	}
 }
 
-// While messages wait, one person is removed, and another comes.
+// While messages wait, one person is removed, of which the others are told, and another
+// comes.
 func TestWhatIsCollectedGoesToThoseWhoAreStillThereOnly(t *testing.T) {
 	f := setup(t)
 	_, theirs := f.inRoom(t, crowd)
@@ -315,6 +317,7 @@ func TestWhatIsCollectedGoesToThoseWhoAreStillThereOnly(t *testing.T) {
 	f.handler.Broadcast(t.Context(), "b1", change("2"))
 	arrived, hears := peers(t, 1)
 	f.handler.join("b1", arrived[0], broadcast.Person{ID: "late"})
+	f.handler.enter("b1", arrived[0])
 	f.handler.Broadcast(t.Context(), "b1", change("3"))
 
 	if got := next(t, theirs[0]); got != broadcast.MemberRemoved {
@@ -323,7 +326,7 @@ func TestWhatIsCollectedGoesToThoseWhoAreStillThereOnly(t *testing.T) {
 	if _, _, err := theirs[0].Read(t.Context()); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Errorf("the one removed got %v, want the connection closed", err)
 	}
-	for _, want := range []string{"1", "2", "3"} {
+	for _, want := range []string{"1", "2", broadcast.PresenceChanged, "3"} {
 		if got := next(t, theirs[1]); got != want {
 			t.Errorf("one who stayed got %s, want %s", got, want)
 		}

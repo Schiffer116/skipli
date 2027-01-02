@@ -197,6 +197,15 @@ func (p *peer) writeWaiting() {
 	}
 }
 
+// end is fail for others.
+func (p *peer) end(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.failed == nil {
+		p.fail(err)
+	}
+}
+
 // fail ends the connection, which its reader then finds closed. It is called with
 // mu held.
 func (p *peer) fail(err error) error {
