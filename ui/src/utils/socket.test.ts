@@ -17,10 +17,19 @@ const requested: string[] = [];
 // Who the server says has the board open.
 let presenceBody: unknown[] = [];
 vi.mock("@/utils/apiFetch", () => ({
-  apiFetch: async (url: string, { owner }: { owner: string | null }) => {
+  ANSWER_LIMIT: 15_000,
+  apiFetch: async (
+    url: string,
+    { owner, answerWithin }: { owner: string | null; answerWithin?: number },
+  ) => {
     owners.push(owner);
     requested.push(url);
-    await answers;
+    await Promise.race([
+      answers,
+      new Promise((_, reject) => {
+        if (answers && answerWithin) setTimeout(reject, answerWithin);
+      }),
+    ]);
     return new Response(
       url.endsWith("/presence") ? JSON.stringify(presenceBody) : "",
       {
@@ -657,7 +666,7 @@ describe("the heartbeat", () => {
   it("goes on with one replacement when the silent socket closes meanwhile", async () => {
     const silent = await findSilent();
     silent.close();
-    await minutes(1);
+    await vi.advanceTimersByTimeAsync(14_000);
     expect(FakeWebSocket.all).toHaveLength(2);
     last().close();
     await vi.advanceTimersByTimeAsync(2_000);
@@ -667,25 +676,28 @@ describe("the heartbeat", () => {
   it.each([
     ["the server closed the connection", (ws: FakeWebSocket) => ws.close()],
     ["the connection fell silent", () => show("visible")],
-  ])("opens no other for someone removed when %s, and says so", async (_, end) => {
-    const removed = vi.fn(() => {
-      // By then nothing of the board is left open.
+  ])(
+    "opens no other for someone removed when %s, and says so",
+    async (_, end) => {
+      const removed = vi.fn(() => {
+        // By then nothing of the board is left open.
+        expect(ws.readyState).toBe(3);
+        expect(socket.presentAt("b1")).toEqual([]);
+      });
+      socket.onRemoved(removed);
+      const ws = await openQuietly();
+      boardStatus = 403;
+      end(ws);
+      await minutes(10);
+      show("visible");
+      await minutes(10);
+      expect(requested).toHaveLength(1);
+      expect(FakeWebSocket.all).toHaveLength(1);
       expect(ws.readyState).toBe(3);
       expect(socket.presentAt("b1")).toEqual([]);
-    });
-    socket.onRemoved(removed);
-    const ws = await openQuietly();
-    boardStatus = 403;
-    end(ws);
-    await minutes(10);
-    show("visible");
-    await minutes(10);
-    expect(requested).toHaveLength(1);
-    expect(FakeWebSocket.all).toHaveLength(1);
-    expect(ws.readyState).toBe(3);
-    expect(socket.presentAt("b1")).toEqual([]);
-    expect(removed.mock.calls).toEqual([["b1", "alice"]]);
-  });
+      expect(removed.mock.calls).toEqual([["b1", "alice"]]);
+    },
+  );
 
   it("never replaces a socket whose server answers no ping, as older ones", async () => {
     join("b1");
@@ -732,6 +744,289 @@ describe("the heartbeat", () => {
     show("visible");
     expect(pings(silent)).toBe(2);
     expect(FakeWebSocket.all).toHaveLength(2);
+  });
+});
+
+describe("a question without an answer", () => {
+  const seconds = (count: number) => vi.advanceTimersByTimeAsync(count * 1000);
+  const answerNow = async () => {
+    answers = null;
+    answer!();
+    await flush();
+  };
+
+  // Lost, and asked about over a connection that has died.
+  const loseIt = async () => {
+    join("b1");
+    last().accept();
+    await flush();
+    requested.length = 0;
+    holdAnswers();
+    last().close();
+    await seconds(2);
+    expect(requested).toHaveLength(1);
+  };
+  // Silent, and asked about the same way.
+  const fallSilent = async () => {
+    join("b1");
+    const silent = last();
+    silent.accept();
+    silent.reply({ type: "pong" });
+    await seconds(60);
+    requested.length = 0;
+    holdAnswers();
+    show("visible");
+    await seconds(3);
+    expect(requested).toHaveLength(1);
+    return silent;
+  };
+
+  it.each([
+    ["lost", loseIt],
+    ["silent", fallSilent],
+  ])("doesn't hold up the next socket of a %s one", async (_, lose) => {
+    await lose();
+    await seconds(2.9);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    await seconds(0.1);
+    expect(FakeWebSocket.all).toHaveLength(2);
+    last().accept();
+    await answerNow();
+    await seconds(60);
+    expect(FakeWebSocket.all).toHaveLength(2);
+    expect(last().readyState).toBe(1);
+  });
+
+  it("opens one socket when the answer takes as long as a Lambda's start", async () => {
+    await loseIt();
+    await seconds(1.5);
+    await answerNow();
+    await seconds(10);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  it("opens no second one when the answer comes while it opens", async () => {
+    await loseIt();
+    await seconds(3);
+    await answerNow();
+    await seconds(3);
+    expect(FakeWebSocket.all).toHaveLength(2);
+    // Refused after all: the usual wait, then asked again.
+    requested.length = 0;
+    last().close();
+    await seconds(5);
+    expect(requested).toHaveLength(1);
+  });
+
+  it.each([
+    ["lost", loseIt],
+    ["silent", fallSilent],
+  ])(
+    "leaves it to the answer when the next socket of a %s one is refused",
+    async (_, lose) => {
+      const removed = vi.fn();
+      socket.onRemoved(removed);
+      await lose();
+      await seconds(3);
+      last().close();
+      await seconds(5);
+      // Nothing is tried meanwhile.
+      expect(FakeWebSocket.all).toHaveLength(2);
+      expect(requested).toHaveLength(1);
+      boardStatus = 403;
+      await answerNow();
+      expect(removed).toHaveBeenCalledOnce();
+      await seconds(60);
+      expect(FakeWebSocket.all).toHaveLength(2);
+      expect(FakeWebSocket.all.every((ws) => ws.readyState === 3)).toBe(true);
+    },
+  );
+
+  it("closes the socket still opening when the answer is that the person was removed", async () => {
+    const silent = await fallSilent();
+    await seconds(3);
+    boardStatus = 403;
+    await answerNow();
+    expect(silent.readyState).toBe(3);
+    expect(last().readyState).toBe(3);
+    await seconds(60);
+    expect(FakeWebSocket.all).toHaveLength(2);
+  });
+
+  // Counts the sockets neither closed nor refused.
+  const left = () => FakeWebSocket.all.filter((ws) => ws.readyState !== 3);
+
+  it("gives up a socket that doesn't open, and tries again after the usual wait", async () => {
+    join("b1");
+    await seconds(14.9);
+    expect(last().readyState).toBe(0);
+    await seconds(0.1);
+    expect(last().readyState).toBe(3);
+    expect(requested).toHaveLength(0);
+    await seconds(2);
+    expect(requested).toHaveLength(1);
+    expect(left()).toHaveLength(1);
+    last().accept();
+    await seconds(60);
+    expect(last().readyState).toBe(1);
+  });
+
+  it("gives up one that doesn't open beside an open one just the same", async () => {
+    const silent = await fallSilent();
+    await answerNow();
+    holdAnswers();
+    await seconds(15);
+    expect(FakeWebSocket.all[1].readyState).toBe(3);
+    expect(silent.readyState).toBe(1);
+    await seconds(5);
+    expect(FakeWebSocket.all).toHaveLength(3);
+  });
+
+  it.each([
+    ["lost", loseIt],
+    ["silent", fallSilent],
+  ])(
+    "opens another instead of one opening for long once a %s one may be replaced",
+    async (_, lose) => {
+      await lose();
+      await seconds(3);
+      const stuck = last();
+      await seconds(5);
+      await answerNow();
+      expect(stuck.readyState).toBe(3);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      last().accept();
+      await seconds(60);
+      expect(left()).toEqual([last()]);
+      expect(FakeWebSocket.all).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    ["lost", loseIt],
+    ["silent", fallSilent],
+  ])(
+    "opens another instead of one opening for long once the question about a %s one is given up",
+    async (_, lose) => {
+      await lose();
+      await seconds(3);
+      const stuck = last();
+      await seconds(11.9);
+      expect(FakeWebSocket.all).toHaveLength(2);
+      await seconds(0.1);
+      expect(stuck.readyState).toBe(3);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      last().accept();
+      await seconds(60);
+      expect(left()).toEqual([last()]);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      expect(requested.filter((url) => url.endsWith("/presence"))).toHaveLength(
+        2,
+      );
+    },
+  );
+
+  it("asks again after the usual wait when that one doesn't open either", async () => {
+    await loseIt();
+    await seconds(15);
+    expect(requested).toHaveLength(1);
+    await seconds(4);
+    expect(requested).toHaveLength(2);
+    await seconds(3);
+    expect(FakeWebSocket.all).toHaveLength(4);
+    expect(left()).toEqual([last()]);
+  });
+
+  it.each([0.5, 5])(
+    "keeps the one heard %s s after that, and leaves none behind",
+    async (after) => {
+      const slow = await fallSilent();
+      await seconds(15);
+      expect(FakeWebSocket.all).toHaveLength(3);
+      await seconds(after);
+      const opened = FakeWebSocket.all.length;
+      slow.reply({ type: "pong" });
+      await seconds(60);
+      expect(FakeWebSocket.all).toHaveLength(opened);
+      expect(left()).toEqual([slow]);
+      leaves.splice(0).forEach((leave) => leave());
+      expect(left()).toHaveLength(0);
+    },
+  );
+
+  it("leaves one that began opening just before a few seconds more", async () => {
+    await loseIt();
+    await seconds(3);
+    const opening = last();
+    await seconds(1);
+    await answerNow();
+    await seconds(3.9);
+    expect(opening.readyState).toBe(0);
+    await seconds(0.1);
+    expect(opening.readyState).toBe(3);
+    expect(FakeWebSocket.all).toHaveLength(3);
+    last().accept();
+    await seconds(60);
+    expect(left()).toEqual([last()]);
+  });
+
+  it.each([1, 5])(
+    "keeps the one heard meanwhile when the answer comes %i s after another began opening",
+    async (age) => {
+      const slow = await fallSilent();
+      await seconds(3);
+      slow.reply({ type: "pong" });
+      await seconds(age);
+      await answerNow();
+      await seconds(60);
+      expect(FakeWebSocket.all).toHaveLength(2);
+      expect(left()).toEqual([slow]);
+      slow.reply({ type: "pong" });
+      leaves.splice(0).forEach((leave) => leave());
+      expect(left()).toHaveLength(0);
+    },
+  );
+
+  it("leaves no socket behind when someone else is signed in", async () => {
+    await loseIt();
+    await seconds(3);
+    boardStatus = 412;
+    await answerNow();
+    expect(left()).toHaveLength(0);
+    boardStatus = 200;
+    holdAnswers();
+    show("visible");
+    await seconds(3);
+    last().accept();
+    await answerNow();
+    expect(left()).toHaveLength(1);
+    leaves.splice(0).forEach((leave) => leave());
+    expect(left()).toHaveLength(0);
+  });
+
+  it("is given up, and asked again", async () => {
+    await loseIt();
+    await seconds(3);
+    last().close();
+    await seconds(12);
+    expect(requested).toHaveLength(1);
+    await seconds(4);
+    expect(requested).toHaveLength(2);
+  });
+
+  it("keeps the socket that is heard meanwhile, and asks no more", async () => {
+    const slow = await fallSilent();
+    slow.reply({ type: "pong" });
+    await seconds(60);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    expect(requested).toHaveLength(1);
+  });
+
+  it("opens nothing once the board is closed", async () => {
+    await loseIt();
+    leaves.splice(0).forEach((leave) => leave());
+    await seconds(60);
+    expect(FakeWebSocket.all).toHaveLength(1);
   });
 });
 

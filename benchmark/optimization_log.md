@@ -522,3 +522,42 @@ by count, an open board sends the 12 pings an hour it sent before, and each now 
 more message back. On the public site that is one call to API Gateway per ping, and no
 read or write of DynamoDB. A connection that doesn't answer costs two reads of who is
 present, one WebSocket and one load of the board.
+
+## A dead HTTP connection no longer holds up the new WebSocket
+
+When the whole network died without closing, Chromium keeps using its HTTP/2 connection.
+It checks it only when a request is made after 10 quiet seconds, and replaces it 10 seconds
+after that. Giving a request up and sending it again changes nothing, as the next one uses
+the same connection. A WebSocket has its own, so it is now opened when the question who is
+present has no answer after 3 seconds. Seconds from the return to the board, in Chromium
+through a tunnel that stops passing bytes, on local stand-ins behind HTTP/2:
+
+| | Before | After |
+|---|---|---|
+| Live again | 13.2 | 6.2 to 6.4 |
+| The missed change shows | 13.2 | 13.2 |
+| Live again, if an HTTP answer came just before | median 62.0, worst not within 90 | 6.3, 6.3 |
+| The missed change shows, in that case | median 61.9, worst not within 90 | 28.1, 28.2 |
+
+The missed change needs the whole board over HTTP, so it still waits for the browser. That
+request, and the question, are now given up after 15 seconds without an answer and sent
+again. On Development, before the change, the missed change showed after 14.3.
+
+The WebSocket may itself begin while the network is still dead, and then never get an
+answer. It gives way to another once the question is answered, or is itself given up after 15
+seconds without an answer, and is given up after 15 seconds of its own. Seconds until live
+again, with the network dead for a while after the return, as median and worst of the runs:
+
+| | Before | After |
+|---|---|---|
+| Dead for 8 s, connections begun meanwhile are never answered | 13.2, 13.2 (5 runs) | 13.5, 18.2 (5 runs) |
+| Dead for 14 s, never answered | 35.2, 44.8 (3 runs) | 18.2, 18.4 (5 runs) |
+| Dead for 20 s, never answered | 44.5 (1 run) | 22.7, 22.9 (3 runs) |
+| Dead for 8 s, answered once the network is back | 13.2 (1 run) | 8.3 (1 run) |
+| Dead for 20 s, answered once it is back | 20.1 (1 run) | 20.1 (1 run) |
+
+What decides is whether Chromium's next HTTP connection begins while the network is still
+dead. It begins after 13 seconds, or sooner when the laptop's network interfaces change, as
+they did during these runs: then the question is never answered, and the last rule is what
+helps. That happened in both 18-second runs of the first row, and in none of those before the
+change, though once in an earlier run (not within 25).
