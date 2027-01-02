@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
+	"github.com/Schiffer116/skipli/api/internal/boardmemory"
+	"github.com/Schiffer116/skipli/api/internal/copystore"
 	"github.com/Schiffer116/skipli/api/internal/realtime"
 )
 
@@ -31,6 +33,11 @@ type gatewayRemoval struct {
 	// hangs says which calls are answered only once hung is closed.
 	hangs func(op string, body map[string]any) bool
 	hung  chan struct{}
+	// forbids says whether the write of the membership is refused, and loses
+	// whether its answer is lost after it took effect.
+	forbids, loses bool
+	// keepIn makes the router again with boards kept in a store.
+	keepIn func(copystore.Store[*boardmemory.Copy])
 }
 
 func newGatewayRemoval(t *testing.T) *gatewayRemoval {
@@ -63,7 +70,14 @@ func newGatewayRemoval(t *testing.T) *gatewayRemoval {
 			g.calls++
 			refused = g.refuses(g.calls, op)
 		}
+		transaction := op == "TransactWriteItems"
+		refused = refused || transaction && g.forbids
+		loses := transaction && g.loses
 		g.mu.Unlock()
+		if loses {
+			g.table.Respond(op, body)
+			return 500, map[string]any{"__type": "InternalServerError"}
+		}
 		if g.hangs != nil && g.hangs(op, body) {
 			<-g.hung
 		}
@@ -75,7 +89,10 @@ func newGatewayRemoval(t *testing.T) *gatewayRemoval {
 	fake := awsfake.New(t, respond)
 	cfg := aws.Config{Region: "us-east-1", Credentials: aws.AnonymousCredentials{}, RetryMaxAttempts: 1}
 	rt := realtime.NewHandler(cfg, fake.DynamoDB(), "Skipli", gateway.URL, g.tokens)
-	g.router = newRouter(fake.DynamoDB(), fake.Cognito(), g.tokens, "us-east-1_test", testClientID, "Skipli", nil, rt, rt, testDecoder, nil)
+	g.keepIn = func(copies copystore.Store[*boardmemory.Copy]) {
+		g.router = newRouter(fake.DynamoDB(), fake.Cognito(), g.tokens, "us-east-1_test", testClientID, "Skipli", nil, rt, rt, testDecoder, copies, nil)
+	}
+	g.keepIn(testCopies())
 	return g
 }
 
@@ -161,5 +178,84 @@ func TestRemovalThatAPIGatewayRefusesCanBeRepeated(t *testing.T) {
 	}
 	if left := g.left(); !slices.Equal(left, onlyTheOwners) {
 		t.Errorf("repeated, left %v open, want %v", left, onlyTheOwners)
+	}
+}
+
+// The write of the membership too, which others of the same board may wait for.
+func TestRemovalAnswersInTimeAlthoughItsWriteHangs(t *testing.T) {
+	g := newGatewayRemoval(t)
+	hung := make(chan struct{})
+	g.hangs = func(op string, _ map[string]any) bool { return op == "TransactWriteItems" }
+	g.hung = hung
+	t.Cleanup(func() { close(hung) })
+	if got := g.removeWithin(900*time.Millisecond, "u-owner", "u-member"); got != 500 {
+		t.Errorf("got %d, want 500", got)
+	}
+}
+
+// A board held from before the removal must not let the person in, whatever part of
+// the removal failed.
+func TestRemovalWithTheBoardInMemory(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// fails prepares the first attempt, which is answered with want.
+		fails func(g *gatewayRemoval)
+		want  int
+		// ends says whether the first attempt ends the membership.
+		ends bool
+	}{
+		{"the table refuses every write after it", func(g *gatewayRemoval) {
+			g.refuses = func(_ int, op string) bool { return op != "GetItem" && op != "Query" && op != "BatchGetItem" }
+		}, 204, true},
+		{"the WebSockets can't be closed", func(g *gatewayRemoval) { g.closes = false }, 500, true},
+		{"the answer of its write is lost", func(g *gatewayRemoval) { g.loses = true }, 500, true},
+		{"its write is refused", func(g *gatewayRemoval) { g.forbids = true }, 500, false},
+	} {
+		for _, kind := range []string{"", "map", "serialized"} {
+			t.Run(c.name+", copies: "+kind, func(t *testing.T) {
+				t.Parallel()
+				g := newGatewayRemoval(t)
+				g.keepIn(newCopies(kind))
+				enters := func(when string, want bool) {
+					t.Helper()
+					for _, r := range []struct {
+						method, path, body string
+						member             int
+					}{
+						{"GET", "/api/boards/b1", "", 200},
+						{"GET", "/api/boards/b1/presence", "", 200},
+						{"POST", "/api/boards/b1/changes", `{"type":"updateCard","boardId":"b1","cardId":"c1","name":"x"}`, 204},
+					} {
+						expected := 403
+						if want {
+							expected = r.member
+						}
+						if got := g.request("u-member", r.method, r.path, r.body).Code; got != expected {
+							t.Errorf("%s, %s %s gets %d, want %d", when, r.method, r.path, got, expected)
+						}
+					}
+				}
+				enters("before", true)
+				g.set(func() { c.fails(g) })
+				if got := g.removeWithin(900*time.Millisecond, "u-owner", "u-member"); got != c.want {
+					t.Errorf("got %d, want %d", got, c.want)
+				}
+				if left := g.left(); c.want == 204 && !slices.Equal(left, onlyTheOwners) {
+					t.Errorf("left %v open, want %v", left, onlyTheOwners)
+				}
+				enters("after the first attempt", !c.ends)
+				g.set(func() {
+					g.refuses, g.closes = func(int, string) bool { return false }, true
+					g.loses, g.forbids = false, false
+				})
+				if got := g.remove("u-owner", "u-member"); got != 204 {
+					t.Errorf("repeated, got %d, want 204", got)
+				}
+				if left := g.left(); !slices.Equal(left, onlyTheOwners) {
+					t.Errorf("repeated, left %v open, want %v", left, onlyTheOwners)
+				}
+				enters("repeated", false)
+			})
+		}
 	}
 }

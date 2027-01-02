@@ -71,7 +71,7 @@ func (s *Store) findExistingTask(ctx context.Context, c Change) (t sibling, ok b
 	if err != nil || ok || s.consistentReads {
 		return t, ok, err
 	}
-	return s.withConsistentReads().findTask(ctx, c.BoardID, c.CardID, c.TaskID)
+	return s.WithConsistentReads().findTask(ctx, c.BoardID, c.CardID, c.TaskID)
 }
 
 func (s *Store) createTask(ctx context.Context, c Change) error {
