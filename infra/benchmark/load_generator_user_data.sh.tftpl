@@ -1,0 +1,54 @@
+#!/bin/bash
+# Runs the whole Benchmark at first boot and uploads its results.
+# results/status is "complete" or "failed" once it is over.
+set -euo pipefail
+shutdown -h +120
+
+export AWS_REGION=${region}
+mkdir -p /opt/benchmark/results
+cd /opt/benchmark
+
+finish() {
+  local status=failed
+  if [ "$1" -eq 0 ]; then status=complete; fi
+  cp /var/log/cloud-init-output.log results/load_generator.log || true
+  aws s3 cp --recursive --only-show-errors results "s3://${bucket}/results/" || status=failed
+  echo "$status" | aws s3 cp --only-show-errors - "s3://${bucket}/results/status"
+}
+trap 'finish $?' EXIT
+
+K6_VERSION=2.4.0
+K6_SHA256=7bb415f59d81ad649a86f6da6b3e1bd2e4e64e84909deef13e9bca70608abccb
+curl -fsSL --retry 5 --retry-all-errors -o k6.tar.gz \
+  "https://github.com/grafana/k6/releases/download/v$K6_VERSION/k6-v$K6_VERSION-linux-arm64.tar.gz"
+echo "$K6_SHA256  k6.tar.gz" | sha256sum --check
+tar -xzf k6.tar.gz -C /usr/local/bin --strip-components=1 "k6-v$K6_VERSION-linux-arm64/k6"
+dnf install -y -q jq
+
+for script in record_utilization.sh run_load_steps.sh workload.js; do
+  aws s3 cp --only-show-errors "s3://${bucket}/artifacts/$script" "$script"
+done
+chmod 755 ./*.sh
+ulimit -n 1048576
+./record_utilization.sh results/load_generator_utilization.csv &
+
+SERVER_URLS=
+PROFILE_URLS=
+for address in ${server_addresses}; do
+  SERVER_URLS+="http://$address:3000 "
+%{ if profile_seconds > 0 ~}
+  PROFILE_URLS+="http://$address:6060 "
+%{ endif ~}
+done
+export SERVER_URLS PROFILE_URLS
+export SERVER_COUNTS="${server_counts}"
+export REQUEST_RATE=${request_rate}
+export HOLD_SECONDS=${hold_seconds}
+export PROFILE_SECONDS=${profile_seconds}
+export USER_COUNT=${user_count}
+export UNCHANGED_SHARE=${unchanged_share}
+USER_PASSWORD=$(aws ssm get-parameter --name "${password_parameter}" --with-decryption \
+  --query Parameter.Value --output text)
+export USER_PASSWORD
+export USER_POOL_CLIENT_ID=${user_pool_client_id}
+./run_load_steps.sh results

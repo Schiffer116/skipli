@@ -10,6 +10,9 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 
 import { Button } from "@/components/ui/button";
+import UnsentMark from "@/components/UnsentMark";
+import { useListItemOpacity } from "@/utils/dropPreview";
+import { usePending } from "@/offline/pending";
 import {
   Card,
   CardContent,
@@ -47,8 +50,12 @@ export default function CardView(props: CardType & { staticTasks?: boolean }) {
   const style = {
     transform: CSS.Translate.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
+    opacity: useListItemOpacity(isDragging),
   };
+
+  // The keyboard picks it up where focus is, on the whole card; a pointer,
+  // by its header.
+  const { onKeyDown, ...pointer } = listeners ?? {};
 
   return (
     <DummyCard
@@ -56,7 +63,8 @@ export default function CardView(props: CardType & { staticTasks?: boolean }) {
       style={style}
       {...props}
       {...attributes}
-      listeners={listeners}
+      onKeyDown={onKeyDown as React.KeyboardEventHandler<HTMLDivElement>}
+      listeners={pointer}
     />
   );
 }
@@ -113,25 +121,22 @@ const CardBody = memo(function CardBody(
   const { id, name, description, tasks, listeners, staticTasks } = props;
   const { createTaskFormId, setCreateTaskFormId, setShowCreateCardForm } =
     useContext(BoardContext)!;
+  const unsent = usePending().waitingIds.has(id);
 
   return (
     <Card className="bg-card gap-0 py-0 overflow-hidden">
       <CardHeader
-        className="cursor-grab flex items-center justify-between px-4 py-3 bg-muted border-b"
+        className={`flex items-center justify-between px-4 py-3 [.border-b]:pb-3 bg-muted border-b cursor-grab`}
         {...listeners}
       >
-        <CardTitle className="text-base font-bold text-card-foreground w-full">
+        <CardTitle className="text-base font-bold text-heading w-full">
           {name}
           <span className="ml-2 font-normal text-muted-foreground">
             ({tasks.length})
           </span>
         </CardTitle>
-        <EditCardDialog
-          id={id}
-          name={name}
-          description={description}
-          tasks={tasks}
-        />
+        {unsent && <UnsentMark className="mr-1" />}
+        <EditCardDialog id={id} name={name} description={description} />
       </CardHeader>
       <CardContent className={tasks.length ? "px-3 pt-3" : "px-3"}>
         {staticTasks ? (

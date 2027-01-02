@@ -1,11 +1,10 @@
 import { createContext } from "react";
 
-import type { CardType } from "./Card";
+import type { BoardChange } from "@/offline/changes";
 
 type BoardContextType = {
-  cards: CardType[];
-  setCards: React.Dispatch<React.SetStateAction<CardType[]>>;
-  showCreateCardForm: boolean;
+  // Makes a Board change: the only way the board's cards change.
+  make: (change: BoardChange) => Promise<void>;
   setShowCreateCardForm: React.Dispatch<React.SetStateAction<boolean>>;
   createTaskFormId: string | null;
   setCreateTaskFormId: React.Dispatch<React.SetStateAction<string | null>>;

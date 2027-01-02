@@ -9,7 +9,14 @@ import (
 
 	"github.com/Schiffer116/skipli/api/internal/auth"
 	"github.com/Schiffer116/skipli/api/internal/awsfake"
+	"github.com/Schiffer116/skipli/api/internal/broadcast"
 )
+
+type noBroadcast struct{}
+
+func (noBroadcast) Broadcast(context.Context, string, broadcast.Message) {}
+
+func (noBroadcast) Disconnect(context.Context, string, string) error { return nil }
 
 func newInviteTest(t *testing.T) (*awsfake.Server, *Handler) {
 	fake := awsfake.New(t, func(op string, body map[string]any) (int, any) {
@@ -25,7 +32,7 @@ func newInviteTest(t *testing.T) (*awsfake.Server, *Handler) {
 		return 200, map[string]any{}
 	})
 	idp := fake.Cognito()
-	return fake, NewHandler(fake.DynamoDB(), "Skipli", nil, auth.NewDirectory(idp, "pool"), nil, auth.CanReceiveMail)
+	return fake, NewHandler(fake.DynamoDB(), "Skipli", nil, auth.NewDirectory(idp, "pool"), nil, auth.CanReceiveMail, noBroadcast{}, testDecoder, nil)
 }
 
 func invite(h *Handler, email string) *httptest.ResponseRecorder {
@@ -70,8 +77,8 @@ func TestInviteNormalizesEmail(t *testing.T) {
 		return true
 	}
 
-	if rec := invite(h, "  Friend@Example.COM "); rec.Code != http.StatusNoContent {
-		t.Fatalf("got %d %q, want 204", rec.Code, rec.Body.String())
+	if rec := invite(h, "  Friend@Example.COM "); rec.Code != http.StatusOK {
+		t.Fatalf("got %d %q, want 200", rec.Code, rec.Body.String())
 	}
 	if checked != "friend@example.com" {
 		t.Errorf("checked %q, want friend@example.com", checked)

@@ -1,0 +1,5 @@
+# The machine's boot output; its results are also in steps.jsonl.
+load_generator.log
+# Large, and they reveal how and where the API was built.
+profiles/
+*.pprof

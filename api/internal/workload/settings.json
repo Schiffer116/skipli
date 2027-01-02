@@ -1,0 +1,106 @@
+{
+  "users": {
+    "small": 50,
+    "realistic": 5000,
+    "reason": "Each has a token of their own. One server at 500 requests per second serves 5,000 people who each send a request every 10 seconds."
+  },
+  "returningShare": {
+    "small": 1,
+    "realistic": 0.62,
+    "reason": "Share of requests from someone this server has answered before. 26 servers answer in turn, so each gets 2.4 of the 63 requests of a session, and the first of those is from a stranger. One server alone would have 0.98."
+  },
+  "servedShare": {
+    "small": 0,
+    "realistic": 0.66,
+    "variation": 0.99,
+    "reason": "Share of the board opens that go to a board this server has served before, which a cache of boards lives on. Simulated with this file: 0.66 after 200,000 requests to one of 26 servers with 130,000 users, 0.99 where one server has all 5,000. A run by itself has about 0.3, so more boards are opened before it. Only boards the run needs are, so how large a cache must be has to be judged separately."
+  },
+  "unchangedShare": {
+    "small": 0,
+    "realistic": 0.8,
+    "variation": 0,
+    "reason": "Share of the board opens by a browser that holds the board as it is and says so in If-None-Match. An estimate from 49 opens to 12 edits (benchmark/conditional_board_response.md). Slightly fewer are answered with 304, as edits during the run change boards (unchanged-%)."
+  },
+  "liveShare": {
+    "small": 0,
+    "realistic": 1,
+    "variation": 0,
+    "reason": "Share of the board opens after which the app connects a WebSocket, closing that of the board before, and asks who is present. The app always does. Both come with the open and are not counted as requests, so that requests per second still give the number of people served."
+  },
+  "boardsPerUser": {
+    "small": 2,
+    "realistic": 2,
+    "variation": 4,
+    "reason": "Boards a user owns; with memberships a user sees about 8. A guess. The board list fails for someone with more than 50."
+  },
+  "membersPerBoard": {
+    "small": [{"share": 1, "value": 1}],
+    "realistic": [
+      {"share": 0.5, "value": 1},
+      {"share": 0.3, "value": 3},
+      {"share": 0.15, "value": 8},
+      {"share": 0.05, "value": 25}
+    ],
+    "reason": "Private boards, small teams, and a few that a whole department shares. A guess."
+  },
+  "boardSizes": {
+    "small": [{"share": 1, "value": {"cards": 5, "tasksPerCard": 10}}],
+    "realistic": [
+      {"share": 0.1, "value": {"cards": 0, "tasksPerCard": 0}},
+      {"share": 0.45, "value": {"cards": 4, "tasksPerCard": 5}},
+      {"share": 0.3, "value": {"cards": 5, "tasksPerCard": 15}},
+      {"share": 0.125, "value": {"cards": 8, "tasksPerCard": 30}},
+      {"share": 0.023, "value": {"cards": 10, "tasksPerCard": 80}},
+      {"share": 0.002, "value": {"cards": 10, "tasksPerCard": 600}}
+    ],
+    "reason": "Most boards are small, and nothing limits their growth: the largest take three pages of a Query, 1 MB each. A guess, with about 80 tasks on average."
+  },
+  "boardPopularity": {
+    "small": 0,
+    "realistic": 0.8,
+    "reason": "A user opens their boards in proportion to 1/rank^this, and boards rank the same for everyone; 0 is evenly. Requests for web pages follow 0.64 to 0.83 (Breslau et al., Web Caching and Zipf-like Distributions, 1999)."
+  },
+  "descriptionLengths": {
+    "small": [{"share": 1, "value": 120}],
+    "realistic": [
+      {"share": 0.4, "value": 0},
+      {"share": 0.4, "value": 120},
+      {"share": 0.15, "value": 500},
+      {"share": 0.05, "value": 2000}
+    ],
+    "reason": "Bytes. Many tasks have only a name, a few hold a page of notes. A guess."
+  },
+  "vocabulary": {
+    "small": 1,
+    "realistic": 2000,
+    "reason": "Different words in the descriptions. One word repeated compresses far better than text does."
+  },
+  "escapedShare": {
+    "small": 0,
+    "realistic": 0.1,
+    "reason": "Share of words replaced by a line break, quotes, markup or letters outside ASCII, which JSON has to escape or check. About one line break or quotation per sentence."
+  },
+  "requestShares": {
+    "small": {"Profile": 1, "BoardList": 1, "EditTask": 12, "OpenBoard": 49},
+    "realistic": {"Profile": 1, "BoardList": 1, "EditTask": 12, "OpenBoard": 49},
+    "variation": {"Profile": 1, "BoardList": 1, "EditTask": 30, "OpenBoard": 31},
+    "reason": "The 63 requests of a Concurrent User's ten minutes (GLOSSARY.md): the app opened once, then a request every 10 seconds, 80% opening boards and 20% editing tasks."
+  },
+  "databaseDelays": {
+    "small": [{"share": 1, "value": 0}],
+    "realistic": [
+      {"share": 0.55, "value": 1.5},
+      {"share": 0.41, "value": 2.5},
+      {"share": 0.03, "value": 4},
+      {"share": 0.01, "value": 8}
+    ],
+    "variation": [{"share": 1, "value": 10}],
+    "reason": "Milliseconds from a call to DynamoDB until its answer. Fitted to our run on AWS (benchmark/results/2026-12-28T1442Z, 200 requests per second): with 1.8 ms of processor time and two calls in turn, these give the 5.5, 7.4 and 11 ms it measured for p50, p95 and p99. AWS names no figure but single-digit milliseconds. Answers of a megabyte take longer in reality."
+  },
+  "sockets": {
+    "small": 0,
+    "realistic": 0,
+    "variation": 4000,
+    "reason": "WebSockets open besides those of liveShare, on boards nobody leaves. Off, as they take seconds to open before every measurement. One server at 400 requests per second would have about 4,000, one for each person using it."
+  }
+}

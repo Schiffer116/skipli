@@ -34,7 +34,7 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.DEV_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.DEV_APPLY_ROLE_ARN }}
           aws-region: ${{ vars.DEV_AWS_REGION }}
           role-skip-session-tagging: true
 
@@ -43,7 +43,16 @@ jobs:
           terraform init -backend-config=env/dev.s3.tfbackend
           terraform apply -auto-approve -var-file=env/dev.tfvars
 
-      - run: aws s3 sync ui/dist "s3://${{ vars.DEV_UI_BUCKET }}/ui" --delete
+      # Hashed assets first, so the new index.html never points at a file
+      # that isn't uploaded yet. Their names change with their content, so
+      # browsers may keep them forever; every other file (index.html, the
+      # service worker, the manifest) must be checked on each load, or a
+      # deploy takes up to CloudFront's default hour to show up.
+      - run: |
+          aws s3 sync ui/dist/assets "s3://${{ vars.DEV_UI_BUCKET }}/ui/assets" --delete \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 sync ui/dist "s3://${{ vars.DEV_UI_BUCKET }}/ui" --delete --exclude "assets/*" \
+            --cache-control "no-cache"
 
   prod-plan:
     if: github.ref_name == 'master'
@@ -58,14 +67,17 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.PROD_PLAN_ROLE_ARN }}
           aws-region: ${{ vars.PROD_AWS_REGION }}
           role-skip-session-tagging: true
 
+      # This role can write nothing, so neither the state's lock. Deploys of a
+      # branch run one at a time, and Terraform refuses to apply a plan if the
+      # state has changed since.
       - working-directory: infra
         run: |
           terraform init -backend-config=env/prod.s3.tfbackend
-          terraform plan -var-file=env/prod.tfvars -out=tfplan
+          terraform plan -lock=false -var-file=env/prod.tfvars -out=tfplan
           {
             echo '```'
             terraform show -no-color tfplan
@@ -96,7 +108,7 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.PROD_APPLY_ROLE_ARN }}
           aws-region: ${{ vars.PROD_AWS_REGION }}
           role-skip-session-tagging: true
 
@@ -105,4 +117,13 @@ jobs:
           terraform init -backend-config=env/prod.s3.tfbackend
           terraform apply tfplan
 
-      - run: aws s3 sync ui/dist "s3://${{ vars.PROD_UI_BUCKET }}/ui" --delete
+      # Hashed assets first, so the new index.html never points at a file
+      # that isn't uploaded yet. Their names change with their content, so
+      # browsers may keep them forever; every other file (index.html, the
+      # service worker, the manifest) must be checked on each load, or a
+      # deploy takes up to CloudFront's default hour to show up.
+      - run: |
+          aws s3 sync ui/dist/assets "s3://${{ vars.PROD_UI_BUCKET }}/ui/assets" --delete \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 sync ui/dist "s3://${{ vars.PROD_UI_BUCKET }}/ui" --delete --exclude "assets/*" \
+            --cache-control "no-cache"

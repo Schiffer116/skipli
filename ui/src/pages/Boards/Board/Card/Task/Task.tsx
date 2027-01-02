@@ -7,10 +7,10 @@ import type { SyntheticListenerMap } from "@dnd-kit/core/dist/hooks/utilities";
 import { CheckCircle2, Circle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useParams } from "react-router";
-import { socket } from "@/utils/socket";
-import { updateTask } from "@/utils/updateCard";
 import { BoardContext } from "../../BoardContext";
-import { apiFetch } from "@/utils/apiFetch";
+import { usePending } from "@/offline/pending";
+import UnsentMark from "@/components/UnsentMark";
+import { useListItemOpacity } from "@/utils/dropPreview";
 
 export type TaskType = {
   id: string;
@@ -37,8 +37,12 @@ export default function Task(props: TaskType) {
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
+    opacity: useListItemOpacity(isDragging),
   };
+
+  // The keyboard picks it up where focus is, on the whole task; a pointer,
+  // by its name.
+  const { onKeyDown, ...pointer } = listeners ?? {};
 
   return (
     <DummyTask
@@ -46,7 +50,8 @@ export default function Task(props: TaskType) {
       style={style}
       {...props}
       {...attributes}
-      listeners={listeners}
+      onKeyDown={onKeyDown as React.KeyboardEventHandler<HTMLDivElement>}
+      listeners={pointer}
     />
   );
 }
@@ -63,7 +68,7 @@ export const DummyTask = forwardRef<HTMLDivElement, DummyTaskProps>(
       <Card
         ref={ref}
         {...rest}
-        className="min-h-10 p-0 cursor-grab shadow-none rounded-md hover:border-link hover:bg-accent/40"
+        className="min-h-10 p-0 shadow-none rounded-md cursor-grab hover:border-link hover:bg-accent"
       >
         <TaskBody
           id={id}
@@ -83,40 +88,27 @@ const TaskBody = memo(function TaskBody(
 ) {
   const { id, name, description, status, listeners, cardId } = props;
   const { boardId } = useParams();
-  const { setCards } = useContext(BoardContext)!;
+  const { make } = useContext(BoardContext)!;
+  const unsent = usePending().waitingIds.has(id);
 
-  const toggleStatus = async () => {
-    const res = await apiFetch(
-      `/api/boards/${boardId}/cards/${cardId}/tasks/${id}`,
-      {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          id,
-          name,
-          description,
-          status: status === "done" ? "pending" : "done",
-        }),
-      },
-    );
-
-    if (!res.ok) {
-      return;
-    }
-
-    const updatedTask = await res.json();
-    socket.emit("update task", updatedTask);
-    setCards(updateTask(updatedTask));
+  const toggleStatus = () => {
+    void make({
+      type: "updateTask",
+      boardId: boardId!,
+      cardId,
+      taskId: id,
+      status: status === "done" ? "pending" : "done",
+    });
   };
 
   return (
     <CardHeader className="relative group flex items-center p-0 pr-2 h-full">
       <Button
-        className={`size-6 ml-2 transition-colors ${status === "done" ? "visible" : "invisible group-hover:visible pointer-coarse:visible"}`}
+        // Hidden until hovered, but still reachable by keyboard.
+        className={`size-6 ml-2 transition-colors ${status === "done" ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"}`}
         variant="ghost"
         size="icon"
+        aria-label={status === "done" ? "Mark not done" : "Mark done"}
         onClick={toggleStatus}
       >
         {status === "done" ? (
@@ -131,12 +123,12 @@ const TaskBody = memo(function TaskBody(
       >
         <span className="break-words">{name}</span>
       </CardTitle>
+      {unsent && <UnsentMark className="mr-1" />}
       <EditTaskDialog
         id={id}
         cardId={cardId}
         name={name}
         description={description}
-        status={status}
       />
     </CardHeader>
   );

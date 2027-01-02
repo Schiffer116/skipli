@@ -1,6 +1,6 @@
 .env
 .envrc
 .*.env
-*parameters.json
+*.log
 docs
 CONTEXT.md

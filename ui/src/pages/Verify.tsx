@@ -1,26 +1,50 @@
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import CodeInput from "@/components/CodeInput";
+import { Label } from "@/components/ui/label";
 import { CircleAlert, Loader2, Mail } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
+import AuthShell from "@/components/AuthShell";
+import { stopPending } from "@/offline/pending";
+import {
+  activeUser,
+  guestState,
+  setActiveUser,
+  setGuestState,
+  setSignOutPending,
+} from "@/offline/session";
+import { requestSessionCookies } from "@/utils/sessionCookies";
+import {
+  arriveAt,
+  keepBoard,
+  keptBoard,
+  signInAddress,
+} from "./boardAfterSignIn";
+import { forgetMe } from "./Boards/loaders";
+import { sendCode } from "./sendCode";
+
+const CODE_LENGTH = 8;
+
 type VerifyError = { title: string; message: string };
+
+const SESSION_EXPIRED: VerifyError = {
+  title: "Session expired",
+  message: "Go back and enter your email again to get a new code.",
+};
 
 export default function Verify() {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
   const [email] = useState(() => sessionStorage.getItem("email"));
-  const [session] = useState(() => sessionStorage.getItem("session"));
+  const [session, setSession] = useState(() =>
+    sessionStorage.getItem("session"),
+  );
   const [code, setCode] = useState("");
   const [error, setError] = useState<VerifyError | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resent, setResent] = useState(false);
 
   const fail = (error: VerifyError) => {
     setError(error);
@@ -29,26 +53,56 @@ export default function Verify() {
     inputRef.current?.select();
   };
 
+  const handleResend = async () => {
+    if (!email) {
+      fail(SESSION_EXPIRED);
+      return;
+    }
+
+    setResending(true);
+    setError(null);
+    const result = await sendCode(email).finally(() => setResending(false));
+    if (!result.ok) {
+      setResent(false);
+      fail({ title: "Couldn't resend the code", message: result.message });
+      return;
+    }
+    sessionStorage.setItem("session", result.session);
+    setSession(result.session);
+    setCode("");
+    setResent(true);
+    inputRef.current?.focus();
+  };
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
     if (!email || !session) {
-      fail({
-        title: "Session expired",
-        message: "Go back and enter your email again to get a new code.",
-      });
+      fail(SESSION_EXPIRED);
       return;
     }
 
     setSubmitting(true);
     setError(null);
+    const before = activeUser();
     try {
-      const res = await fetch("/api/auth/verify", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email, code: code.trim(), session }),
+      // Waits for a sign-out under way, which would end the new session.
+      const res = await requestSessionCookies(async (signal) => {
+        const res = await fetch("/api/auth/verify", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ email, code: code.trim(), session }),
+          signal,
+        });
+        // A new session replaces any left over from signing out offline.
+        if (res.ok) {
+          setSignOutPending(false);
+          // Until it is known whose it is, signing out in any tab ends it.
+          setActiveUser(null);
+        }
+        return res;
       });
 
       if (res.status === 401) {
@@ -67,7 +121,16 @@ export default function Verify() {
         return;
       }
 
-      navigate("/boards");
+      // A guest's boards move into the account once it's loaded.
+      if (guestState() === "active") {
+        setGuestState("moving");
+        stopPending();
+      }
+      forgetMe();
+      const board = keptBoard();
+      keepBoard(null);
+      if (board) arriveAt(board, before);
+      navigate(board ? `/boards/${board}` : "/boards");
     } catch {
       fail({
         title: "Couldn't reach the server",
@@ -79,76 +142,93 @@ export default function Verify() {
   };
 
   return (
-    <div className="w-full min-h-screen bg-background border-t-[3rem] border-nav flex justify-center items-center text-center">
-      <Card className="w-full max-w-md border-t-4 border-t-primary">
-        <CardHeader>
-          <CardTitle>Email Verification</CardTitle>
-          <CardDescription>
-            Enter the 6-digit code we emailed you
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {/* Same shape as the error box below, so the two read as a pair:
-              where the code went, then (if needed) what went wrong. */}
-          {email && (
-            <div className="flex items-center gap-3 rounded-md border bg-muted px-3 py-2 text-left">
-              <Mail
-                className="size-5 shrink-0 text-muted-foreground"
-                aria-hidden
-              />
-              <p className="min-w-0 flex-1 text-sm">
-                <span className="block text-xs text-muted-foreground">
-                  Code sent to
-                </span>
-                <span className="block font-bold [overflow-wrap:anywhere]">
-                  {email}
-                </span>
-              </p>
-              <Link to="/login" className="text-sm font-bold text-link">
-                Change
+    <AuthShell>
+      <div className="flex flex-col gap-3">
+        <h2 className="text-[34px] leading-tight font-bold tracking-tight text-nav-foreground">
+          Check your email
+        </h2>
+        <p className="text-nav-muted">
+          Enter the {CODE_LENGTH}-digit code we just sent you.
+        </p>
+      </div>
+      {email && (
+        <div className="flex items-center gap-3 rounded-lg border bg-muted px-3 py-2.5">
+          <Mail className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+          <p className="min-w-0 flex-1">
+            <span className="block text-xs text-muted-foreground">
+              Code sent to
+            </span>
+            <span className="block text-sm font-bold [overflow-wrap:anywhere]">
+              {email}
+            </span>
+          </p>
+          <Link
+            to={signInAddress(keptBoard())}
+            className="text-sm font-bold text-link"
+          >
+            Change
+          </Link>
+        </div>
+      )}
+      {error && (
+        <div
+          id="code-error"
+          role="alert"
+          className="flex gap-3 rounded-md border-2 border-destructive bg-destructive/10 px-3 py-2"
+        >
+          <CircleAlert
+            className="size-5 shrink-0 text-destructive"
+            aria-hidden
+          />
+          <div className="space-y-1">
+            <p className="font-bold text-destructive">{error.title}</p>
+            <p className="text-sm">{error.message}</p>
+            {error === SESSION_EXPIRED && (
+              <Link
+                to={signInAddress(keptBoard())}
+                className="text-sm font-bold text-link"
+              >
+                Back to sign in
               </Link>
-            </div>
-          )}
-          {error && (
-            <div
-              role="alert"
-              className="flex gap-3 rounded-md border-2 border-destructive bg-destructive/10 px-3 py-2 text-left"
-            >
-              <CircleAlert
-                className="size-5 shrink-0 text-destructive"
-                aria-hidden
-              />
-              <div className="space-y-1">
-                <p className="font-bold text-destructive">{error.title}</p>
-                <p className="text-sm">{error.message}</p>
-                {error.title === "Session expired" && (
-                  <Link to="/login" className="text-sm font-bold text-link">
-                    Back to sign in
-                  </Link>
-                )}
-              </div>
-            </div>
-          )}
-          <form onSubmit={handleSubmit} className="space-y-3">
-            <Input
-              ref={inputRef}
-              placeholder="Enter verification code"
-              className="w-full aria-invalid:border-2"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              autoFocus
-              aria-invalid={error !== null}
-              aria-label="Verification code"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-            <Button className="w-full" type="submit" disabled={submitting}>
-              {submitting && <Loader2 className="animate-spin" />}
-              {submitting ? "Verifying…" : "Verify"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
+            )}
+          </div>
+        </div>
+      )}
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+        <Label htmlFor="code">Verification code</Label>
+        <CodeInput
+          id="code"
+          ref={inputRef}
+          length={CODE_LENGTH}
+          autoFocus
+          aria-invalid={error !== null}
+          aria-describedby={error ? "code-error" : undefined}
+          value={code}
+          onValueChange={(code) => {
+            setCode(code);
+            setResent(false);
+          }}
+        />
+        <Button
+          className="mt-2 h-12 text-base font-bold"
+          type="submit"
+          disabled={submitting}
+        >
+          {submitting && <Loader2 className="animate-spin" />}
+          {submitting ? "Verifying…" : "Verify"}
+        </Button>
+      </form>
+      <p className="text-center text-sm text-nav-muted">
+        {resent ? "A new code is on its way." : "Didn't get it?"}{" "}
+        <button
+          type="button"
+          onClick={handleResend}
+          disabled={resending}
+          className="rounded-sm px-0.5 py-1 font-bold text-link outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50"
+        >
+          {resending ? "Sending…" : "Resend code"}
+        </button>
+      </p>
+    </AuthShell>
   );
 }

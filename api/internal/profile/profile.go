@@ -3,7 +3,6 @@ package profile
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"strings"
 
@@ -12,7 +11,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const maxNameLength = 50
@@ -26,11 +27,9 @@ func NewStore(db *dynamodb.Client, table string) *Store {
 	return &Store{db: db, table: table}
 }
 
-func key(userID string) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{
-		"PK": &types.AttributeValueMemberS{Value: "USER#" + userID},
-		"SK": &types.AttributeValueMemberS{Value: "PROFILE"},
-	}
+// Key is where a user's profile is in the table.
+func Key(userID string) map[string]types.AttributeValue {
+	return access.Key("USER#"+userID, "PROFILE")
 }
 
 func DefaultName(email string) string {
@@ -47,7 +46,7 @@ func (s *Store) Names(ctx context.Context, users []auth.User) (map[string]string
 	for start := 0; start < len(users); start += 100 {
 		var keys []map[string]types.AttributeValue
 		for _, u := range users[start:min(start+100, len(users))] {
-			keys = append(keys, key(u.ID))
+			keys = append(keys, Key(u.ID))
 		}
 
 		for len(keys) > 0 {
@@ -105,7 +104,7 @@ func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
 
 	names, err := h.store.Names(ctx, []auth.User{user})
 	if err != nil {
-		log.Printf("failed to get profile: %v", err)
+		requestlog.Error(ctx, "failed to get profile", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -140,10 +139,10 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	item := key(user.ID)
+	item := Key(user.ID)
 	item["Name"] = &types.AttributeValueMemberS{Value: name}
 	if _, err := h.store.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(h.store.table), Item: item}); err != nil {
-		log.Printf("failed to save profile: %v", err)
+		requestlog.Error(ctx, "failed to save profile", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

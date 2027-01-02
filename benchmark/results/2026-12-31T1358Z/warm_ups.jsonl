@@ -1,0 +1,3 @@
+{"rate":200,"servers":1,"started":1798725683,"seconds":60,"requests":12000,"unsent":0,"failed_share":0,"p50":4.5886065,"p95":7.030924549999998,"p99":9.708312169999992}
+{"rate":400,"servers":2,"started":1798726434,"seconds":60,"requests":24001,"unsent":0,"failed_share":0,"p50":4.591,"p95":6.632544,"p99":9.495175}
+{"rate":800,"servers":4,"started":1798727187,"seconds":60,"requests":48001,"unsent":0,"failed_share":0,"p50":4.460962,"p95":6.59434,"p99":10.209043}

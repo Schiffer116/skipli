@@ -29,6 +29,7 @@ jobs:
           node-version: "26"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm test
       - run: pnpm build
 
   infra:
@@ -44,17 +45,28 @@ jobs:
           terraform_version: 1.15.9
           terraform_wrapper: false
 
+      - run: node --test scripts/query-logs.test.mjs
+
       - run: terraform fmt -check -recursive infra
 
       - working-directory: infra
         run: |
           terraform init -backend=false
           terraform validate -no-color
+          terraform test -no-color
+          node --test tests/cloudfront_functions.test.mjs
 
       - working-directory: infra/bootstrap
         run: |
           terraform init -backend=false
           terraform validate -no-color
+          terraform test -no-color
+
+      - working-directory: infra/benchmark
+        run: |
+          terraform init -backend=false
+          terraform validate -no-color
+          terraform test -no-color
 
   api:
     runs-on: ubuntu-latest

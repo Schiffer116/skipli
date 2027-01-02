@@ -1,42 +1,3 @@
-# Abuse limits for the public API. API Gateway throttles are account-wide per
-# route rather than per client, and reserved concurrency caps how many copies of
-# each Lambda can run at once, which bounds cost if the API is flooded.
-variable "api_throttle_rate_limit" {
-  description = "Steady-state requests per second allowed across every HTTP API route."
-  type        = number
-  default     = 25
-}
-
-variable "api_throttle_burst_limit" {
-  description = "Burst of requests allowed across every HTTP API route."
-  type        = number
-  default     = 50
-}
-
-variable "auth_send_throttle_rate_limit" {
-  description = "Steady-state requests per second allowed on POST /api/auth/send, which sends a sign-in email."
-  type        = number
-  default     = 1
-}
-
-variable "auth_send_throttle_burst_limit" {
-  description = "Burst of requests allowed on POST /api/auth/send."
-  type        = number
-  default     = 5
-}
-
-variable "api_reserved_concurrency" {
-  description = "Maximum concurrent executions of the HTTP API Lambda."
-  type        = number
-  default     = null
-}
-
-variable "realtime_reserved_concurrency" {
-  description = "Maximum concurrent executions of the WebSocket Lambda."
-  type        = number
-  default     = null
-}
-
 resource "aws_dynamodb_table" "skipli" {
   name         = "Skipli"
   billing_mode = "PAY_PER_REQUEST"
@@ -98,7 +59,7 @@ resource "aws_dynamodb_table" "skipli" {
   }
 }
 
-data "aws_iam_policy_document" "assume_role" {
+data "aws_iam_policy_document" "api_assume_role" {
   statement {
     effect = "Allow"
 
@@ -141,9 +102,17 @@ data "aws_iam_policy_document" "dynamodb_access" {
   }
 }
 
+# infra/bootstrap creates it. The deploy may create and change only roles that
+# have it, so every role here needs it. Reading it makes the plan fail, before
+# anything changes, in an account where infra/bootstrap was not applied.
+data "aws_iam_policy" "role_boundary" {
+  arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/SkipliRoleBoundary"
+}
+
 resource "aws_iam_role" "lambda" {
-  name               = "SkipliLambdaExecutionRole"
-  assume_role_policy = data.aws_iam_policy_document.assume_role.json
+  name                 = "SkipliLambdaExecutionRole"
+  assume_role_policy   = data.aws_iam_policy_document.api_assume_role.json
+  permissions_boundary = data.aws_iam_policy.role_boundary.arn
 }
 
 resource "aws_iam_role_policy_attachment" "logs" {
@@ -171,6 +140,26 @@ resource "aws_iam_role_policy" "cognito_access" {
   policy = data.aws_iam_policy_document.cognito_access.json
 }
 
+data "aws_iam_policy_document" "email_access" {
+  statement {
+    effect    = "Allow"
+    actions   = ["ses:SendEmail"]
+    resources = [aws_sesv2_email_identity.domain.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ses:FromAddress"
+      values   = [local.email_address]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "email_access" {
+  name   = "SkipliEmailAccess"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.email_access.json
+}
+
 data "aws_iam_policy_document" "realtime_access" {
   statement {
     effect    = "Allow"
@@ -185,31 +174,79 @@ resource "aws_iam_role_policy" "realtime_access" {
   policy = data.aws_iam_policy_document.realtime_access.json
 }
 
-data "archive_file" "zip_archive" {
+data "archive_file" "api" {
   type        = "zip"
   source_file = "${path.module}/../api/bin/bootstrap"
   output_path = "${path.module}/../api/bin/api.zip"
 }
 
+locals {
+  api_function_name  = "SkipliAPI"
+  api_log_group_name = "/aws/lambda/${local.api_function_name}"
+}
+
+# Lambda creates its log group at the first run if nobody else has, and then
+# keeps the logs for ever. So the group may exist before Terraform knows it, or
+# not, as in a new environment: import it only if it is there.
+data "aws_cloudwatch_log_groups" "api" {
+  log_group_name_prefix = local.api_log_group_name
+}
+
+import {
+  for_each = setintersection(data.aws_cloudwatch_log_groups.api.log_group_names, [local.api_log_group_name])
+  to       = aws_cloudwatch_log_group.api
+  id       = each.value
+}
+
+resource "aws_cloudwatch_log_group" "api" {
+  name              = local.api_log_group_name
+  retention_in_days = 30
+
+  # Undoing this, or deploying an older release, leaves the group and its logs.
+  skip_destroy = true
+
+  # An existing group keeps its tags, so that only the retention changes.
+  lifecycle {
+    ignore_changes = [tags, tags_all]
+  }
+}
+
+# One function serves both the HTTP API and the WebSocket API; it tells their
+# events apart by shape (api/cmd/skipli).
 resource "aws_lambda_function" "skipli" {
-  filename      = data.archive_file.zip_archive.output_path
-  function_name = "SkipliAPI"
+  filename      = data.archive_file.api.output_path
+  function_name = local.api_function_name
   role          = aws_iam_role.lambda.arn
 
-  handler          = "foo"
+  # Custom runtimes run the file named bootstrap, whatever the handler says.
+  handler          = "bootstrap"
   runtime          = "provided.al2023"
   architectures    = ["arm64"]
-  source_code_hash = data.archive_file.zip_archive.output_base64sha256
+  source_code_hash = data.archive_file.api.output_base64sha256
 
   reserved_concurrent_executions = var.api_reserved_concurrency
 
+  # CPU comes with memory: at the default 128 MB a cold start and each new TLS
+  # connection to DynamoDB and Cognito crawl, and opening a board or making a
+  # Board change waits on it.
+  memory_size = 512
+
   environment {
-    variables = {
+    variables = merge({
       USER_POOL_ID        = aws_cognito_user_pool.skipli.id
       USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.skipli.id
       TABLE_NAME          = aws_dynamodb_table.skipli.name
-    }
+      BOARD_DECODER       = var.board_decoder
+      # Invitation emails: whom they are from, and the app they link to.
+      EMAIL_FROM = local.email_sender
+      APP_URL    = "https://${var.ui_domain}"
+      # Where the HTTP handlers push what they save to a board's WebSockets.
+      REALTIME_ENDPOINT = replace(aws_apigatewayv2_stage.realtime.invoke_url, "wss://", "https://")
+    }, var.public_access ? {} : { ORIGIN_SECRET = random_password.origin_secret[0].result })
   }
+
+  # In a new environment, or the first run could create the group first.
+  depends_on = [aws_cloudwatch_log_group.api]
 }
 
 # The HTTP API is declared piece by piece rather than through quick create
@@ -265,7 +302,7 @@ resource "aws_apigatewayv2_stage" "skipli" {
   }
 }
 
-resource "aws_lambda_permission" "apigw" {
+resource "aws_lambda_permission" "http_api" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.skipli.function_name
   principal     = "apigateway.amazonaws.com"
@@ -274,28 +311,6 @@ resource "aws_lambda_permission" "apigw" {
   # The old API keeps invoking the Lambda until CloudFront moves off it.
   lifecycle {
     create_before_destroy = true
-  }
-}
-
-resource "aws_lambda_function" "realtime" {
-  filename      = data.archive_file.zip_archive.output_path
-  function_name = "SkipliRealtime"
-  role          = aws_iam_role.lambda.arn
-
-  handler          = "bootstrap"
-  runtime          = "provided.al2023"
-  architectures    = ["arm64"]
-  source_code_hash = data.archive_file.zip_archive.output_base64sha256
-
-  reserved_concurrent_executions = var.realtime_reserved_concurrency
-
-  environment {
-    variables = {
-      WEBSOCKET           = "1"
-      USER_POOL_ID        = aws_cognito_user_pool.skipli.id
-      USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.skipli.id
-      TABLE_NAME          = aws_dynamodb_table.skipli.name
-    }
   }
 }
 
@@ -309,11 +324,13 @@ resource "aws_apigatewayv2_integration" "realtime" {
   api_id             = aws_apigatewayv2_api.realtime.id
   integration_type   = "AWS_PROXY"
   integration_method = "POST"
-  integration_uri    = aws_lambda_function.realtime.invoke_arn
+  integration_uri    = aws_lambda_function.skipli.invoke_arn
 }
 
+# The socket carries news out only: members connect and disconnect, and the app
+# pings on $default to keep an idle connection open. Changes are HTTP requests.
 resource "aws_apigatewayv2_route" "realtime" {
-  for_each  = toset(["$connect", "$default"])
+  for_each  = toset(["$connect", "$disconnect", "$default"])
   api_id    = aws_apigatewayv2_api.realtime.id
   route_key = each.key
   target    = "integrations/${aws_apigatewayv2_integration.realtime.id}"
@@ -327,7 +344,7 @@ resource "aws_apigatewayv2_stage" "realtime" {
 
 resource "aws_lambda_permission" "realtime" {
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.realtime.function_name
+  function_name = aws_lambda_function.skipli.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.realtime.execution_arn}/*"
 }

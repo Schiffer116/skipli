@@ -1,0 +1,59 @@
+#!/bin/bash
+# Runs the API binary. Output is in /var/log/cloud-init-output.log.
+set -euo pipefail
+shutdown -h +120
+
+useradd --system --no-create-home --shell /usr/sbin/nologin skipli
+mkdir -p /opt/skipli
+cd /opt/skipli
+for artifact in api.zip record_utilization.sh; do
+  aws s3 cp --region ${region} --only-show-errors "s3://${bucket}/artifacts/$artifact" "$artifact"
+done
+python3 -m zipfile -e api.zip .
+chmod 755 bootstrap record_utilization.sh
+install --directory --owner=skipli profiles
+
+# benchmark/run_benchmark.sh has this run once the load is over: during it, an
+# upload would take processor time from the API.
+cat > upload_results.sh <<'EOF'
+#!/bin/bash
+set -euo pipefail
+cd /opt/skipli
+aws s3 cp --region ${region} --only-show-errors utilization.csv "s3://${bucket}/results/server_${server_number}_utilization.csv"
+aws s3 cp --region ${region} --only-show-errors --recursive profiles "s3://${bucket}/results/profiles/"
+EOF
+chmod 755 upload_results.sh
+
+cat > /etc/systemd/system/skipli.service <<'EOF'
+[Unit]
+Description=Skipli API
+
+[Service]
+User=skipli
+ExecStart=/opt/skipli/bootstrap
+Environment=AWS_REGION=${region}
+Environment=PORT=3000
+Environment=TABLE_NAME=${table_name}
+Environment=USER_POOL_ID=${user_pool_id}
+Environment=USER_POOL_CLIENT_ID=${user_pool_client_id}
+Environment=REQUEST_LOG_SHARE=${request_log_share}
+%{ if profiling ~}
+Environment=PROFILE_ADDRESS=:6060
+Environment=PROFILE_DIRECTORY=/opt/skipli/profiles
+%{ endif ~}
+Restart=always
+RestartSec=2
+LimitNOFILE=1048576
+EOF
+
+cat > /etc/systemd/system/record-utilization.service <<'EOF'
+[Unit]
+Description=Processor and memory utilization record
+
+[Service]
+ExecStart=/opt/skipli/record_utilization.sh /opt/skipli/utilization.csv
+Restart=always
+EOF
+
+systemctl daemon-reload
+systemctl start skipli record-utilization

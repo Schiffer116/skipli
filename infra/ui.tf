@@ -1,41 +1,7 @@
-data "aws_iam_policy_document" "origin_bucket_policy" {
-  statement {
-    sid    = "AllowCloudFrontServicePrincipalReadWrite"
-    effect = "Allow"
-
-    principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
-    }
-
-    actions = ["s3:GetObject"]
-
-    resources = [
-      "${data.aws_s3_bucket.skipli.arn}/ui/*",
-    ]
-
-    condition {
-      test     = "StringEquals"
-      variable = "AWS:SourceArn"
-      values   = [aws_cloudfront_distribution.skipli.arn]
-    }
-  }
-}
-
-resource "aws_s3_bucket_policy" "b" {
-  region = var.state_region
-  bucket = data.aws_s3_bucket.skipli.id
-  policy = data.aws_iam_policy_document.origin_bucket_policy.json
-}
-
 locals {
   s3_origin_id       = "S3Origin"
   apigw_origin_id    = "APIGatewayOrigin"
   realtime_origin_id = "RealtimeOrigin"
-}
-
-variable "ui_domain" {
-  type = string
 }
 
 resource "aws_acm_certificate" "ui_domain" {
@@ -50,11 +16,11 @@ resource "aws_acm_certificate" "ui_domain" {
 
 data "aws_route53_zone" "hosted_zone" {
   provider     = aws.dns
-  name         = "schifferarchitecture.com"
+  name         = var.hosted_zone
   private_zone = false
 }
 
-resource "aws_route53_record" "domain_record" {
+resource "aws_route53_record" "certificate_validation" {
   provider = aws.dns
   for_each = {
     for dvo in aws_acm_certificate.ui_domain.domain_validation_options : dvo.domain_name => {
@@ -72,14 +38,14 @@ resource "aws_route53_record" "domain_record" {
   zone_id         = data.aws_route53_zone.hosted_zone.zone_id
 }
 
-resource "aws_acm_certificate_validation" "certificate_validation" {
+resource "aws_acm_certificate_validation" "ui_domain" {
   region                  = "us-east-1"
   certificate_arn         = aws_acm_certificate.ui_domain.arn
-  validation_record_fqdns = [for record in aws_route53_record.domain_record : record.fqdn]
+  validation_record_fqdns = [for record in aws_route53_record.certificate_validation : record.fqdn]
 }
 
-resource "aws_cloudfront_origin_access_control" "default" {
-  name                              = "default-oac"
+resource "aws_cloudfront_origin_access_control" "ui" {
+  name                              = "skipli-ui"
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
   signing_protocol                  = "sigv4"
@@ -92,7 +58,7 @@ resource "aws_cloudfront_function" "redirect_to_index" {
   code    = <<-EOF
     function handler(event) {
       var req = event.request;
-      if (req.uri.indexOf('.') === -1) req.uri = '/index.html';
+      ${local.refuse_without_cookie}if (req.uri.indexOf('.') === -1) req.uri = '/index.html';
       return req;
     }
   EOF
@@ -105,7 +71,7 @@ resource "aws_cloudfront_function" "realtime_path" {
   code    = <<-EOF
     function handler(event) {
       var req = event.request;
-      req.uri = '/${aws_apigatewayv2_stage.realtime.name}';
+      ${local.refuse_without_cookie}req.uri = '/${aws_apigatewayv2_stage.realtime.name}';
       return req;
     }
   EOF
@@ -116,12 +82,12 @@ resource "aws_cloudfront_distribution" "skipli" {
   depends_on = [
     aws_apigatewayv2_stage.skipli,
     aws_apigatewayv2_route.default,
-    aws_lambda_permission.apigw,
+    aws_lambda_permission.http_api,
   ]
 
   origin {
-    domain_name              = data.aws_s3_bucket.skipli.bucket_regional_domain_name
-    origin_access_control_id = aws_cloudfront_origin_access_control.default.id
+    domain_name              = data.aws_s3_bucket.state.bucket_regional_domain_name
+    origin_access_control_id = aws_cloudfront_origin_access_control.ui.id
     origin_id                = local.s3_origin_id
     origin_path              = "/ui"
   }
@@ -129,6 +95,14 @@ resource "aws_cloudfront_distribution" "skipli" {
   origin {
     domain_name = trimprefix(aws_apigatewayv2_api.skipli.api_endpoint, "https://")
     origin_id   = local.apigw_origin_id
+
+    dynamic "custom_header" {
+      for_each = random_password.origin_secret
+      content {
+        name  = "X-Origin-Secret"
+        value = custom_header.value.result
+      }
+    }
 
     custom_origin_config {
       http_port              = 80
@@ -141,6 +115,14 @@ resource "aws_cloudfront_distribution" "skipli" {
   origin {
     domain_name = trimprefix(aws_apigatewayv2_api.realtime.api_endpoint, "wss://")
     origin_id   = local.realtime_origin_id
+
+    dynamic "custom_header" {
+      for_each = random_password.origin_secret
+      content {
+        name  = "X-Origin-Secret"
+        value = custom_header.value.result
+      }
+    }
 
     custom_origin_config {
       http_port              = 80
@@ -169,7 +151,8 @@ resource "aws_cloudfront_distribution" "skipli" {
       }
     }
 
-    viewer_protocol_policy = "allow-all"
+    # The access cookie is sent over HTTPS only.
+    viewer_protocol_policy = var.private_link_version == null ? "allow-all" : "redirect-to-https"
     min_ttl                = 0
     default_ttl            = 3600
     max_ttl                = 86400
@@ -177,6 +160,14 @@ resource "aws_cloudfront_distribution" "skipli" {
     function_association {
       event_type   = "viewer-request"
       function_arn = aws_cloudfront_function.redirect_to_index.arn
+    }
+
+    dynamic "function_association" {
+      for_each = aws_cloudfront_function.renew_access
+      content {
+        event_type   = "viewer-response"
+        function_arn = function_association.value.arn
+      }
     }
   }
 
@@ -205,6 +196,14 @@ resource "aws_cloudfront_distribution" "skipli" {
     viewer_protocol_policy   = "redirect-to-https"
     cache_policy_id          = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # CachingDisabled
     origin_request_policy_id = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AllViewerExceptHostHeader
+
+    dynamic "function_association" {
+      for_each = aws_cloudfront_function.private_access
+      content {
+        event_type   = "viewer-request"
+        function_arn = function_association.value.arn
+      }
+    }
   }
 
   price_class = "PriceClass_200"
@@ -217,7 +216,7 @@ resource "aws_cloudfront_distribution" "skipli" {
   }
 
   viewer_certificate {
-    acm_certificate_arn = aws_acm_certificate_validation.certificate_validation.certificate_arn
+    acm_certificate_arn = aws_acm_certificate_validation.ui_domain.certificate_arn
     ssl_support_method  = "sni-only"
   }
 }

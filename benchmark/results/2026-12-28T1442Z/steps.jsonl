@@ -1,0 +1,6 @@
+{"rate":200,"seconds":60,"requests":12000,"unsent":0,"failed_share":0,"p50":5.494048,"p95":7.380843749999998,"p99":10.59162847,"run":1,"started":1798469141,"ended":1798469225,"passed":true}
+{"rate":400,"seconds":60,"requests":24001,"unsent":0,"failed_share":0,"p50":5.705481,"p95":8.532683,"p99":11.248372,"run":1,"started":1798469235,"ended":1798469320,"passed":true}
+{"rate":800,"seconds":60,"requests":38122,"unsent":9879,"failed_share":0,"p50":1276.1242200000002,"p95":1359.95282615,"p99":1655.81632496,"run":1,"started":1798469330,"ended":1798469416,"passed":false}
+{"rate":600,"seconds":60,"requests":36001,"unsent":0,"failed_share":0,"p50":9.55515,"p95":23.234957,"p99":28.265683,"run":1,"started":1798469426,"ended":1798469510,"passed":true}
+{"rate":700,"seconds":60,"requests":37886,"unsent":4114,"failed_share":0,"p50":1125.7116885,"p95":1183.947206,"p99":1404.39144175,"run":1,"started":1798469520,"ended":1798469605,"passed":false}
+{"rate":650,"seconds":60,"requests":39001,"unsent":0,"failed_share":0,"p50":13.053626,"p95":30.385774,"p99":92.153894,"run":1,"started":1798469615,"ended":1798469701,"passed":true}

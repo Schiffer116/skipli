@@ -1,26 +1,20 @@
-import { useLoaderData, useParams } from "react-router";
+import { useNavigate, useParams, useRevalidator } from "react-router";
 import { Columns3, LayoutDashboard, Plus } from "lucide-react";
 
-import {
-  DndContext,
-  DragOverlay,
-  MouseSensor,
-  TouchSensor,
-} from "@dnd-kit/core";
-import { useSensor, useSensors } from "@dnd-kit/core";
+import { DndContext, DragOverlay } from "@dnd-kit/core";
 import {
   horizontalListSortingStrategy,
   SortableContext,
-  sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 
 import { Button } from "@/components/ui/button";
 
 import useDnd from "@/hooks/useDnd";
+import useDragSensors from "@/hooks/useDragSensors";
+import { useSettledOrder } from "@/hooks/useSettledOrder";
 import { useSwipeSnap } from "@/hooks/useSwipeSnap";
-import { OwnKeyboardSensor } from "@/utils/keyboardSensor";
-import useSocket from "@/hooks/useSocket";
 import {
+  CREATE_CARD_KEY,
   measureMasonryTarget,
   useBoardLayout,
   useMasonry,
@@ -30,71 +24,78 @@ import Card, { DummyCard, type CardType } from "./Card/Card";
 import { DummyTask, type TaskType } from "./Card/Task/Task";
 import { useState } from "react";
 import CreateCardForm from "./Card/CreateCardForm";
-import type { boardViewLoader } from "../loaders";
+import type { BoardViewData } from "../loaders";
 import { BoardContext } from "./BoardContext";
+import EditBoardDialog from "../EditBoardDialog";
 import FavoriteButton from "../FavoriteButton";
+import { useGuest, useMe } from "../favorites";
 import CleanUpButton from "./CleanUpButton";
-import RebalanceButton from "./RebalanceButton";
+import PresenceAvatars from "./PresenceAvatars";
+import ShareDialog from "./ShareDialog";
+import usePresence from "@/board/usePresence";
+import { useOffline } from "@/offline/network";
+import { ago } from "@/offline/time";
+import useOpenBoard from "@/board/useOpenBoard";
+import type { FetchedBoard } from "@/board/fetch";
 
-export default function Board() {
-  const [cards, setCards] = useState(
-    useLoaderData<typeof boardViewLoader>().cardsWithTasks,
-  );
-  const { name, description, owner } = useLoaderData<typeof boardViewLoader>();
+export default function Board({
+  board,
+  onFresh,
+}: {
+  board: BoardViewData;
+  onFresh: (board: FetchedBoard | "gone") => void;
+}) {
+  const { name, description, owner, members, savedAt } = board;
   const { boardId } = useParams();
+  const [activeTask, setActiveTask] = useState<TaskType | null>(null);
+  const [activeCard, setActiveCard] = useState<CardType | null>(null);
+  const { cards, make } = useOpenBoard(boardId!, {
+    cards: board.cards,
+    // Newer cards from the server wait for a drag to end.
+    held: activeCard !== null || activeTask !== null,
+    onFresh,
+    fetchedAt: board.fetchedAt,
+  });
+  const offline = useOffline();
+  const others = usePresence(boardId!);
+  // Like the board list, only the owner can edit or delete the board.
+  const editable = owner === useMe().id;
+  // A guest's boards can't be shared, and are never anywhere but here.
+  const guest = useGuest();
+  const { revalidate } = useRevalidator();
+  const navigate = useNavigate();
   const [layout, setLayout] = useBoardLayout();
+  const masonry = layout === "masonry";
   const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
   const [masonryElement, setMasonryElement] = useState<HTMLDivElement | null>(
     null,
   );
 
-  const [activeTask, setActiveTask] = useState<TaskType | null>(null);
-  const [activeCard, setActiveCard] = useState<CardType | null>(null);
   const [showCreateCardForm, setShowCreateCardForm] = useState(false);
   const [createTaskFormId, setCreateTaskFormId] = useState<string | null>(null);
 
-  const boardContextValue = {
+  // While dragging, the cards as they'd be if dropped here.
+  const { shown, ...dragHandling } = useDnd(
     cards,
-    setCards,
-    showCreateCardForm,
+    make,
+    activeCard,
+    setActiveCard,
+    activeTask,
+    setActiveTask,
+    masonry,
+  );
+
+  const boardContextValue = {
+    make,
     setShowCreateCardForm,
     createTaskFormId,
     setCreateTaskFormId,
   };
 
-  const sensors = useSensors(
-    useSensor(MouseSensor, {
-      activationConstraint: { distance: 5 },
-    }),
-    useSensor(TouchSensor, {
-      activationConstraint: { delay: 250, tolerance: 5 },
-    }),
-    useSensor(OwnKeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
-
-  const {
-    collisionDetection,
-    onDragStart,
-    onDragOver,
-    onDragMove,
-    onDragEnd,
-    onDragCancel,
-  } = useDnd(
-    cards,
-    setCards,
-    activeCard,
-    setActiveCard,
-    activeTask,
-    setActiveTask,
-    layout === "masonry",
-  );
-
-  useSocket(boardId!, setCards);
+  const sensors = useDragSensors();
 
   const createCard = (
-    <div key="create-card" className="flex-shrink-0 w-80">
+    <div key={CREATE_CARD_KEY} className="flex-shrink-0 w-80">
       {showCreateCardForm ? (
         <CreateCardForm />
       ) : (
@@ -113,19 +114,23 @@ export default function Board() {
     </div>
   );
 
+  const settledOrder = useSettledOrder(
+    shown.map((card) => card.id),
+    activeCard !== null,
+  );
+  // Masonry places cards by transform, whatever order they are rendered in.
+  const rendered = masonry
+    ? settledOrder.map((id) => shown.find((card) => card.id === id)!)
+    : shown;
   const items = [
-    ...cards.map((card) => (
+    ...rendered.map((card) => (
       <Card key={card.id} {...card} staticTasks={activeCard !== null} />
     )),
     createCard,
   ];
-  const masonryLayout = useMasonry(
-    masonryElement,
-    items.map((item) => String(item.key)),
-  );
-  const columnCount = masonryLayout.columns;
-
-  const masonry = layout === "masonry";
+  const tasks = cards.flatMap((card) => card.tasks);
+  const doneCount = tasks.filter((task) => task.status === "done").length;
+  const masonryLayout = useMasonry(masonry ? masonryElement : null, shown);
   useSwipeSnap(listElement, !masonry && !activeCard && !activeTask);
   const toggleLabel = masonry
     ? "Show cards in one scrolling row"
@@ -137,9 +142,20 @@ export default function Board() {
         <div className="flex flex-col h-full">
           <header className="mb-6">
             <div className="flex items-center gap-1 mb-1">
-              <h1 className="text-2xl font-bold">{name}</h1>
+              <h1 className="text-2xl font-bold min-w-0 break-words">{name}</h1>
               <FavoriteButton board={{ id: boardId!, name, owner }} />
-              <div className="ml-auto flex items-center gap-2">
+              {editable && (
+                <EditBoardDialog
+                  id={boardId!}
+                  name={name}
+                  description={description}
+                  // Loads again for the new name, here and in the favorites.
+                  onSaved={() => void revalidate()}
+                  onDeleted={() => void navigate("/boards")}
+                />
+              )}
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {!guest && <PresenceAvatars people={others} />}
                 <Button
                   variant="outline"
                   size="icon"
@@ -149,44 +165,45 @@ export default function Board() {
                 >
                   {masonry ? <Columns3 /> : <LayoutDashboard />}
                 </Button>
-                {masonry && columnCount > 1 && (
-                  <RebalanceButton
+                <CleanUpButton boardId={boardId!} cards={cards} />
+                {!guest && (
+                  <ShareDialog
                     boardId={boardId!}
-                    cards={cards}
-                    setCards={setCards}
-                    columns={columnCount}
+                    name={name}
+                    owner={owner}
+                    members={members}
                   />
                 )}
-                <CleanUpButton
-                  boardId={boardId!}
-                  cards={cards}
-                  setCards={setCards}
-                />
               </div>
             </div>
             {description && (
-              <p className="text-sm text-muted-foreground max-w-prose break-words">
+              <p className="text-sm text-muted-foreground max-w-prose break-words whitespace-pre-wrap">
                 {description}
+              </p>
+            )}
+            <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+              {doneCount} / {tasks.length} done
+            </p>
+            {/* Loaded online, the board was live until the connection
+                dropped, so there's no "last updated" to show. */}
+            {offline && !guest && savedAt !== undefined && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Last updated {ago(savedAt)}.
               </p>
             )}
           </header>
 
           <DndContext
             sensors={sensors}
-            collisionDetection={collisionDetection}
             measuring={{ droppable: { measure: measureMasonryTarget } }}
-            onDragStart={onDragStart}
-            onDragOver={onDragOver}
-            onDragMove={onDragMove}
-            onDragEnd={onDragEnd}
-            onDragCancel={onDragCancel}
+            {...dragHandling}
           >
             <div
               ref={setListElement}
-              className={`flex gap-4 pb-6 flex-1 min-h-0 items-start -mx-4 px-4 md:-mx-8 md:px-8 ${masonry ? "overflow-y-auto" : "overflow-auto touch-pan-y max-md:*:w-full"}`}
+              className={`flex gap-4 pb-6 flex-1 min-h-0 items-start -mx-4 px-4 md:-mx-8 md:px-8 ${masonry ? "overflow-y-auto [scrollbar-gutter:stable]" : "overflow-auto touch-pan-y max-md:*:w-full"}`}
             >
               <SortableContext
-                items={cards}
+                items={shown}
                 strategy={masonry ? () => null : horizontalListSortingStrategy}
               >
                 {masonry ? (
@@ -195,29 +212,35 @@ export default function Board() {
                     className="relative w-full shrink-0"
                     style={{ height: masonryLayout.height }}
                   >
-                    {items.map((item, i) => {
-                      const { x, y, width } = masonryLayout.positions[i];
-                      return (
-                        <div
-                          key={item.key}
-                          ref={masonryLayout.measure}
-                          data-key={item.key}
-                          className={`absolute top-0 left-0 *:w-full ${masonryLayout.measured ? "transition-transform duration-200 ease-out" : ""}`}
-                          style={{
-                            width,
-                            transform: `translate(${x}px, ${y}px)`,
-                          }}
-                        >
-                          {item}
-                        </div>
-                      );
-                    })}
+                    {/* Cards mount once the width is known: measured at no
+                        width their text wraps tall, and they would slide
+                        to their real heights a frame later. Each stays
+                        hidden until its own height is known. */}
+                    {masonryLayout.count > 0 &&
+                      items.map((item) => {
+                        const key = String(item.key);
+                        const { x, y, width } = masonryLayout.positions[key];
+                        return (
+                          <div
+                            key={item.key}
+                            ref={masonryLayout.measure}
+                            data-key={item.key}
+                            className={`absolute top-0 left-0 *:w-full ${masonryLayout.ready ? "transition-transform duration-225 ease-out" : ""} ${masonryLayout.measured(key) ? "" : "invisible"}`}
+                            style={{
+                              width,
+                              transform: `translate(${x}px, ${y}px)`,
+                            }}
+                          >
+                            {item}
+                          </div>
+                        );
+                      })}
                   </div>
                 ) : (
                   items
                 )}
 
-                <DragOverlay>
+                <DragOverlay className="rounded-lg shadow-xl dark:shadow-black/60">
                   {activeTask ? (
                     <DummyTask {...activeTask} />
                   ) : activeCard ? (

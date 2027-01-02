@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -18,8 +16,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/Schiffer116/skipli/api/internal/access"
 	"github.com/Schiffer116/skipli/api/internal/auth"
+	"github.com/Schiffer116/skipli/api/internal/broadcast"
+	"github.com/Schiffer116/skipli/api/internal/clientid"
+	"github.com/Schiffer116/skipli/api/internal/invitation"
 	"github.com/Schiffer116/skipli/api/internal/profile"
+	"github.com/Schiffer116/skipli/api/internal/requestlog"
 )
 
 const memberIndexName = "Member"
@@ -31,25 +34,28 @@ type Handler struct {
 	users          *auth.Directory
 	profiles       *profile.Store
 	canReceiveMail func(context.Context, string) bool
+	broadcaster    broadcast.Broadcaster
+	decoder        Decoder
+	invitations    *invitation.Mailer
 }
 
 // NewHandler builds the board routes. canReceiveMail vets invite addresses
 // before a user is created for them; production passes auth.CanReceiveMail.
-func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, users *auth.Directory, profiles *profile.Store, canReceiveMail func(context.Context, string) bool) *Handler {
-	return &Handler{db: db, table: table, tokens: tokens, users: users, profiles: profiles, canReceiveMail: canReceiveMail}
+func NewHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, users *auth.Directory, profiles *profile.Store, canReceiveMail func(context.Context, string) bool, broadcaster broadcast.Broadcaster, decoder Decoder, invitations *invitation.Mailer) *Handler {
+	return &Handler{db: db, table: table, tokens: tokens, users: users, profiles: profiles, canReceiveMail: canReceiveMail, broadcaster: broadcaster, decoder: decoder, invitations: invitations}
 }
 
 func (h *Handler) RegisterRoutes(router *http.ServeMux) {
 	router.HandleFunc("GET /boards", h.tokens.RequireAuth(h.list))
-	router.HandleFunc("GET /boards/{id}", h.member(h.get))
-	router.HandleFunc("GET /boards/{id}/members", h.member(h.members))
+	router.HandleFunc("GET /boards/{id}", h.tokens.RequireAuth(h.get))
 	router.HandleFunc("POST /boards", h.tokens.RequireAuth(h.create))
 	router.HandleFunc("PUT /boards/order", h.tokens.RequireAuth(h.order))
+	router.HandleFunc("PUT /boards/favorites/order", h.tokens.RequireAuth(h.orderFavorites))
 	router.HandleFunc("PUT /boards/{id}", h.member(h.put))
 	router.HandleFunc("PUT /boards/{id}/favorite", h.member(h.favorite))
 	router.HandleFunc("POST /boards/{id}/invite", h.member(h.invite))
 	router.HandleFunc("DELETE /boards/{id}", h.member(h.delete))
-	router.HandleFunc("POST /boards/{id}/cleanup", h.member(h.cleanup))
+	router.HandleFunc("DELETE /boards/{id}/members/{memberId}", h.tokens.RequireAuth(h.removeMember))
 }
 
 func (h *Handler) member(next http.HandlerFunc) http.HandlerFunc {
@@ -58,8 +64,8 @@ func (h *Handler) member(next http.HandlerFunc) http.HandlerFunc {
 
 // RequireMember is tokens.RequireAuth plus a check that the caller is a
 // member of the board named by the {param} path value. Every route under a
-// board goes through it: a non-member gets 403, and a board that doesn't
-// exist gets 404.
+// board goes through it, except opening the board, whose own Query finds the
+// members: a non-member gets 403, and a board that doesn't exist gets 404.
 func RequireMember(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, param string, next http.HandlerFunc) http.HandlerFunc {
 	return tokens.RequireAuth(func(w http.ResponseWriter, req *http.Request) {
 		ctx := req.Context()
@@ -71,49 +77,31 @@ func RequireMember(db *dynamodb.Client, table string, tokens *auth.TokenVerifier
 			return
 		}
 
-		member, err := itemExists(ctx, db, table, boardID, "MEMBER#"+user.ID)
-		if err != nil {
-			log.Printf("failed to check membership: %v", err)
+		switch status, err := access.Check(ctx, db, table, boardID, user.ID); {
+		case err != nil:
+			requestlog.Error(ctx, "failed to check membership", err)
 			http.Error(w, "failed to check membership", http.StatusInternalServerError)
-			return
-		}
-		if member {
+		case status == http.StatusOK:
 			next(w, req)
-			return
+		default:
+			refuse(w, req, status)
 		}
-
-		// Members are deleted along with their board, so this read only
-		// happens for callers who are about to be turned away.
-		exists, err := itemExists(ctx, db, table, boardID, "META")
-		if err != nil {
-			log.Printf("failed to get board: %v", err)
-			http.Error(w, "failed to check membership", http.StatusInternalServerError)
-			return
-		}
-		if !exists {
-			http.NotFound(w, req)
-			return
-		}
-		http.Error(w, "not a member of this board", http.StatusForbidden)
 	})
 }
 
-func itemExists(ctx context.Context, db *dynamodb.Client, table, pk, sk string) (bool, error) {
-	out, err := db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(table),
-		Key: map[string]types.AttributeValue{
-			"PK": &types.AttributeValueMemberS{Value: pk},
-			"SK": &types.AttributeValueMemberS{Value: sk},
-		},
-		ProjectionExpression: aws.String("PK"),
-	})
-	if err != nil {
-		return false, err
+// refuse answers someone who may not open the board: 404 when it doesn't
+// exist, otherwise 403.
+func refuse(w http.ResponseWriter, req *http.Request, status int) {
+	if status == http.StatusNotFound {
+		http.NotFound(w, req)
+		return
 	}
-	return out.Item != nil, nil
+	http.Error(w, "not a member of this board", http.StatusForbidden)
 }
 
 type CreateRequest struct {
+	// ID is optional: the app names boards it creates offline.
+	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 }
@@ -126,7 +114,6 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "missing user in context", http.StatusInternalServerError)
 		return
 	}
-	log.Println("owner's email:", user.Email)
 
 	var r CreateRequest
 	if err := json.NewDecoder(req.Body).Decode(&r); err != nil {
@@ -135,10 +122,12 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 	}
 	defer req.Body.Close()
 
-	log.Printf("got: %+v", r)
-
-	id := uuid.New().String()
-	_, err := h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+	id, err := clientid.Pick(r.ID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_, err = h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
 			{
 				Put: &types.Put{
@@ -151,6 +140,7 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 						"Name":        &types.AttributeValueMemberS{Value: r.Name},
 						"Description": &types.AttributeValueMemberS{Value: r.Description},
 					},
+					ConditionExpression: aws.String("attribute_not_exists(PK)"),
 				},
 			},
 			{
@@ -169,123 +159,19 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 	})
 
 	if err != nil {
-		log.Printf("failed to create board: %v", err)
+		if clientid.Taken(err) {
+			http.Error(w, "an item with this id already exists", http.StatusConflict)
+			return
+		}
+		requestlog.Error(ctx, "failed to create board", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	requestlog.SetBoard(ctx, id)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(Board{ID: id, Owner: user.ID, Name: r.Name, Description: r.Description})
-}
-
-func (h *Handler) get(w http.ResponseWriter, req *http.Request) {
-	ctx := req.Context()
-
-	id := req.PathValue("id")
-
-	response, err := h.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(h.table),
-		Key: map[string]types.AttributeValue{
-			"PK": &types.AttributeValueMemberS{Value: id},
-			"SK": &types.AttributeValueMemberS{Value: "META"},
-		},
-	})
-	if err != nil {
-		log.Printf("failed to get item: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	if response.Item == nil {
-		http.NotFound(w, req)
-		return
-	}
-
-	var board Board
-	if err := attributevalue.UnmarshalMap(response.Item, &board); err != nil {
-		log.Printf("failed to unmarshal item: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(board)
-}
-
-func (h *Handler) members(w http.ResponseWriter, req *http.Request) {
-	ctx := req.Context()
-	id := req.PathValue("id")
-
-	response, err := h.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(h.table),
-		Key: map[string]types.AttributeValue{
-			"PK": &types.AttributeValueMemberS{Value: id},
-			"SK": &types.AttributeValueMemberS{Value: "META"},
-		},
-	})
-	if err != nil {
-		log.Printf("failed to get board: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if response.Item == nil {
-		http.NotFound(w, req)
-		return
-	}
-
-	keyEx := expression.Key("PK").Equal(expression.Value(id)).
-		And(expression.Key("SK").BeginsWith("MEMBER#"))
-	expr, err := expression.NewBuilder().WithKeyCondition(keyEx).Build()
-	if err != nil {
-		log.Printf("failed to build query expression: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	queryOutput := dynamodb.NewQueryPaginator(h.db, &dynamodb.QueryInput{
-		TableName:                 aws.String(h.table),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
-		KeyConditionExpression:    expr.KeyCondition(),
-	})
-
-	var users []auth.User
-	for queryOutput.HasMorePages() {
-		page, err := queryOutput.NextPage(ctx)
-		if err != nil {
-			log.Printf("failed to list members: %v", err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		var pageMembers []struct{ Member, Email string }
-		if err := attributevalue.UnmarshalListOfMaps(page.Items, &pageMembers); err != nil {
-			log.Printf("failed to unmarshal members: %v", err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		for _, m := range pageMembers {
-			users = append(users, auth.User{ID: m.Member, Email: m.Email})
-		}
-	}
-
-	names, err := h.profiles.Names(ctx, users)
-	if err != nil {
-		log.Printf("failed to get member names: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	members := []Member{}
-	for _, u := range users {
-		members = append(members, Member{ID: u.ID, Email: u.Email, Name: names[u.ID]})
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(members)
 }
 
 type Member struct {
@@ -300,44 +186,11 @@ type Board struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Favorite    bool   `json:"favorite" dynamodbav:"-"`
-	TaskCount   int    `json:"taskCount" dynamodbav:"-"`
-	DoneCount   int    `json:"doneCount" dynamodbav:"-"`
-}
-
-func (h *Handler) countTasks(ctx context.Context, board *Board) error {
-	expr, err := expression.NewBuilder().
-		WithKeyCondition(expression.Key("PK").Equal(expression.Value(board.ID)).
-			And(expression.Key("SK").BeginsWith("TASK#"))).
-		WithProjection(expression.NamesList(expression.Name("Status"))).
-		Build()
-	if err != nil {
-		return err
-	}
-
-	pages := dynamodb.NewQueryPaginator(h.db, &dynamodb.QueryInput{
-		TableName:                 aws.String(h.table),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
-		KeyConditionExpression:    expr.KeyCondition(),
-		ProjectionExpression:      expr.Projection(),
-	})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			return err
-		}
-		var tasks []struct{ Status string }
-		if err := attributevalue.UnmarshalListOfMaps(page.Items, &tasks); err != nil {
-			return err
-		}
-		for _, t := range tasks {
-			board.TaskCount++
-			if t.Status == "done" {
-				board.DoneCount++
-			}
-		}
-	}
-	return nil
+	// Where the caller's favorites bar puts this board; 0 for a favorite
+	// from before the bar had its own order.
+	FavoriteOrder float64 `json:"favoriteOrder" dynamodbav:"-"`
+	TaskCount     int     `json:"taskCount" dynamodbav:"-"`
+	DoneCount     int     `json:"doneCount" dynamodbav:"-"`
 }
 
 type boardItem struct {
@@ -345,7 +198,8 @@ type boardItem struct {
 	PK         string
 	SK         string
 	Order      float64
-	IsFavorite bool `dynamodbav:"Favorite"`
+	IsFavorite bool    `dynamodbav:"Favorite"`
+	FavoriteAt float64 `dynamodbav:"FavoriteOrder"`
 }
 
 type ListResponse struct {
@@ -365,7 +219,7 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	keyEx := expression.Key("Member").Equal(expression.Value(user.ID))
 	expr, err := expression.NewBuilder().WithKeyCondition(keyEx).Build()
 	if err != nil {
-		log.Printf("failed to build query expression: %v", err)
+		requestlog.Error(ctx, "failed to build query expression", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -383,7 +237,7 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	for queryOutput.HasMorePages() {
 		page, err := queryOutput.NextPage(ctx)
 		if err != nil {
-			log.Printf("failed to get next page for boards: %v", err)
+			requestlog.Error(ctx, "failed to get next page for boards", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -403,7 +257,7 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// The Member index is KEYS_ONLY, so it only gives back which boards this
-	// member belongs to — fetch each board's META item for the full data, and
+	// member belongs to: fetch each board's META item for the full data, and
 	// the caller's own MEMBER# item for their Order. BatchGetItem caps at 100
 	// keys per call (so 50 boards, at two keys each) and can return
 	// UnprocessedKeys under throttling; neither is handled here yet.
@@ -415,13 +269,13 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 			},
 		})
 		if err != nil {
-			log.Printf("failed to batch get boards: %v", err)
+			requestlog.Error(ctx, "failed to batch get boards", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 
 		if err := attributevalue.UnmarshalListOfMaps(batchOutput.Responses[h.table], &items); err != nil {
-			log.Printf("failed to unmarshal boards: %v", err)
+			requestlog.Error(ctx, "failed to unmarshal boards", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -430,21 +284,28 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	memberBoards := []Board{}
 	orders := map[string]float64{}
 	favorites := map[string]bool{}
+	favoriteOrders := map[string]float64{}
 	for _, item := range items {
-		if item.SK == "META" {
-			memberBoards = append(memberBoards, item.Board)
-		} else {
+		if item.SK != "META" {
 			orders[item.PK] = item.Order
 			favorites[item.PK] = item.IsFavorite
+			favoriteOrders[item.PK] = item.FavoriteAt
+		}
+	}
+	for _, item := range items {
+		// The index may still name a board that the caller has just left.
+		if _, member := orders[item.PK]; member && item.SK == "META" {
+			memberBoards = append(memberBoards, item.Board)
 		}
 	}
 	for i := range memberBoards {
 		memberBoards[i].Favorite = favorites[memberBoards[i].ID]
-		if err := h.countTasks(ctx, &memberBoards[i]); err != nil {
-			log.Printf("failed to count tasks: %v", err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
+		memberBoards[i].FavoriteOrder = favoriteOrders[memberBoards[i].ID]
+	}
+	if err := h.countTasks(ctx, memberBoards); err != nil {
+		requestlog.Error(ctx, "failed to count tasks", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	// Memberships from before Order existed read as 0 and sort first; name
@@ -486,6 +347,18 @@ type OrderRequest struct {
 // than a single before/after midpoint (like cards) keeps it correct for
 // memberships that predate Order, which would all tie at 0.
 func (h *Handler) order(w http.ResponseWriter, req *http.Request) {
+	h.saveOrder(w, req, "Order", 0)
+}
+
+// orderFavorites saves the order of the caller's favorites bar the same way,
+// in its own FavoriteOrder so it doesn't disturb the order of the board
+// list. Positions start at 1: 0 is what a favorite from before this order
+// existed reads as, and those stay ahead of the ones placed since.
+func (h *Handler) orderFavorites(w http.ResponseWriter, req *http.Request) {
+	h.saveOrder(w, req, "FavoriteOrder", 1)
+}
+
+func (h *Handler) saveOrder(w http.ResponseWriter, req *http.Request, attribute string, first int) {
 	ctx := req.Context()
 
 	user, ok := auth.UserFromContext(ctx)
@@ -537,10 +410,10 @@ func (h *Handler) order(w http.ResponseWriter, req *http.Request) {
 				UpdateExpression:    aws.String("SET #order = :order"),
 				ConditionExpression: aws.String("attribute_exists(PK)"),
 				ExpressionAttributeNames: map[string]string{
-					"#order": "Order",
+					"#order": attribute,
 				},
 				ExpressionAttributeValues: map[string]types.AttributeValue{
-					":order": &types.AttributeValueMemberN{Value: strconv.Itoa(i)},
+					":order": &types.AttributeValueMemberN{Value: strconv.Itoa(first + i)},
 				},
 			},
 		})
@@ -559,7 +432,7 @@ func (h *Handler) order(w http.ResponseWriter, req *http.Request) {
 				}
 			}
 		}
-		log.Printf("failed to reorder boards: %v", err)
+		requestlog.Error(ctx, "failed to reorder boards", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -587,20 +460,32 @@ func (h *Handler) favorite(w http.ResponseWriter, req *http.Request) {
 	}
 	defer req.Body.Close()
 
+	// A board favorited now goes last in the bar: the millisecond clock is
+	// past every position the bar has handed out.
+	update := "SET #favorite = :favorite"
+	values := map[string]types.AttributeValue{
+		":favorite": &types.AttributeValueMemberBOOL{Value: r.Favorite},
+	}
+	if r.Favorite {
+		update += ", #order = :order"
+		values[":order"] = &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UnixMilli(), 10)}
+	} else {
+		update = "SET #favorite = :favorite REMOVE #order"
+	}
+
 	_, err := h.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: aws.String(h.table),
 		Key: map[string]types.AttributeValue{
 			"PK": &types.AttributeValueMemberS{Value: req.PathValue("id")},
 			"SK": &types.AttributeValueMemberS{Value: "MEMBER#" + user.ID},
 		},
-		UpdateExpression:    aws.String("SET #favorite = :favorite"),
+		UpdateExpression:    aws.String(update),
 		ConditionExpression: aws.String("attribute_exists(PK)"),
 		ExpressionAttributeNames: map[string]string{
 			"#favorite": "Favorite",
+			"#order":    "FavoriteOrder",
 		},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":favorite": &types.AttributeValueMemberBOOL{Value: r.Favorite},
-		},
+		ExpressionAttributeValues: values,
 	})
 	var notMember *types.ConditionalCheckFailedException
 	if errors.As(err, &notMember) {
@@ -608,7 +493,7 @@ func (h *Handler) favorite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("failed to set favorite: %v", err)
+		requestlog.Error(ctx, "failed to set favorite", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -620,9 +505,21 @@ type InviteRequest struct {
 	Email string `json:"email"`
 }
 
+// InviteResponse says whether the person invited was mailed. They are a member
+// either way.
+type InviteResponse struct {
+	EmailSent bool `json:"emailSent"`
+}
+
+// invite makes someone a member, then mails them unless they were one already.
 func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 	id := req.PathValue("id")
+	user, ok := auth.UserFromContext(ctx)
+	if !ok {
+		http.Error(w, "missing user in context", http.StatusInternalServerError)
+		return
+	}
 
 	var r InviteRequest
 	if err := json.NewDecoder(req.Body).Decode(&r); err != nil {
@@ -641,32 +538,29 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Cognito is as far away, so this is done by the time it has answered.
+	h.invitations.Connect(ctx)
 	invitee, err := h.users.Ensure(ctx, inviteeEmail)
 	if err != nil {
-		log.Printf("failed to look up invitee: %v", err)
+		requestlog.Error(ctx, "failed to look up invitee", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	_, err = h.db.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: aws.String(h.table),
-		Item: map[string]types.AttributeValue{
-			"PK":     &types.AttributeValueMemberS{Value: id},
-			"SK":     &types.AttributeValueMemberS{Value: "MEMBER#" + invitee.ID},
-			"Member": &types.AttributeValueMemberS{Value: invitee.ID},
-			"Email":  &types.AttributeValueMemberS{Value: invitee.Email},
-			"Order":  &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().UnixMilli(), 10)},
-		},
-		ConditionExpression: aws.String("attribute_not_exists(PK)"),
-	})
-	var alreadyMember *types.ConditionalCheckFailedException
-	if err != nil && !errors.As(err, &alreadyMember) {
-		log.Printf("failed to invite member: %v", err)
+	added, status, err := h.addMember(ctx, id, user.ID, invitee)
+	if err != nil {
+		requestlog.Error(ctx, "failed to invite member", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if status != http.StatusOK {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
 
-	w.WriteHeader(http.StatusNoContent)
+	sent := added && h.invitations.Send(ctx, user, id, invitee.Email)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(InviteResponse{EmailSent: sent})
 }
 
 func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
@@ -687,7 +581,7 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 		},
 	})
 	if err != nil {
-		log.Printf("failed to get board: %v", err)
+		requestlog.Error(ctx, "failed to get board", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -697,7 +591,7 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 	}
 	var board Board
 	if err := attributevalue.UnmarshalMap(meta.Item, &board); err != nil {
-		log.Printf("failed to unmarshal board: %v", err)
+		requestlog.Error(ctx, "failed to unmarshal board", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -706,34 +600,25 @@ func (h *Handler) delete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if err := h.deleteItems(ctx, expression.NewBuilder().
-		WithKeyCondition(expression.Key("PK").Equal(expression.Value(id)))); err != nil {
-		log.Printf("failed to delete board: %v", err)
+	if err := h.deleteItems(ctx, id, board.Owner); err != nil {
+		requestlog.Error(ctx, "failed to delete board", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	h.broadcaster.Broadcast(ctx, id, broadcast.Message{Type: broadcast.BoardDeleted, ID: req.Header.Get(broadcast.ChangeIDHeader)})
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) cleanup(w http.ResponseWriter, req *http.Request) {
-	ctx := req.Context()
-	id := req.PathValue("id")
-
-	if err := h.deleteItems(ctx, expression.NewBuilder().
-		WithKeyCondition(expression.Key("PK").Equal(expression.Value(id)).
-			And(expression.Key("SK").BeginsWith("TASK#"))).
-		WithFilter(expression.Name("Status").Equal(expression.Value("done")))); err != nil {
-		log.Printf("failed to clean up board: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *Handler) deleteItems(ctx context.Context, builder expression.Builder) error {
-	expr, err := builder.Build()
+// deleteItems deletes everything a board has. It isn't atomic, but one that
+// fails partway can be repeated: the board item and its owner's membership go
+// last, together, as without either the owner could neither find the board nor
+// delete it again. The other memberships go first, so that nobody is shown, or
+// changes, a board with parts missing.
+func (h *Handler) deleteItems(ctx context.Context, boardID, ownerID string) error {
+	expr, err := expression.NewBuilder().
+		WithKeyCondition(expression.Key("PK").Equal(expression.Value(boardID))).
+		Build()
 	if err != nil {
 		return err
 	}
@@ -742,43 +627,63 @@ func (h *Handler) deleteItems(ctx context.Context, builder expression.Builder) e
 		ExpressionAttributeNames:  expr.Names(),
 		ExpressionAttributeValues: expr.Values(),
 		KeyConditionExpression:    expr.KeyCondition(),
-		FilterExpression:          expr.Filter(),
+		// An item written a moment ago would otherwise be missed and stay in the
+		// table without a board.
+		ConsistentRead: aws.Bool(true),
 	})
 
-	var deletes []types.WriteRequest
+	ownerSK := "MEMBER#" + ownerID
+	var members, deletes []types.WriteRequest
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return err
 		}
-		for _, item := range page.Items {
-			deletes = append(deletes, types.WriteRequest{
-				DeleteRequest: &types.DeleteRequest{Key: map[string]types.AttributeValue{
-					"PK": item["PK"],
-					"SK": item["SK"],
-				}},
-			})
-		}
-	}
-
-	for len(deletes) > 0 {
-		batch := deletes[:min(25, len(deletes))]
-		deletes = deletes[len(batch):]
-
-		out, err := h.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
-			RequestItems: map[string][]types.WriteRequest{h.table: batch},
-		})
-		if err != nil {
+		var keys []struct{ SK string }
+		if err := attributevalue.UnmarshalListOfMaps(page.Items, &keys); err != nil {
 			return err
 		}
-		deletes = append(deletes, out.UnprocessedItems[h.table]...)
+		for _, key := range keys {
+			request := types.WriteRequest{DeleteRequest: &types.DeleteRequest{Key: access.Key(boardID, key.SK)}}
+			switch {
+			case key.SK == "META" || key.SK == ownerSK:
+			case strings.HasPrefix(key.SK, "MEMBER#"):
+				members = append(members, request)
+			default:
+				deletes = append(deletes, request)
+			}
+		}
 	}
-	return nil
+
+	for _, requests := range [][]types.WriteRequest{members, deletes} {
+		for len(requests) > 0 {
+			batch := requests[:min(25, len(requests))]
+			requests = requests[len(batch):]
+
+			out, err := h.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
+				RequestItems: map[string][]types.WriteRequest{h.table: batch},
+			})
+			if err != nil {
+				return err
+			}
+			requests = append(requests, out.UnprocessedItems[h.table]...)
+		}
+	}
+
+	_, err = h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{Delete: &types.Delete{TableName: aws.String(h.table), Key: access.Key(boardID, ownerSK)}},
+			{Delete: &types.Delete{TableName: aws.String(h.table), Key: access.Key(boardID, "META")}},
+		},
+	})
+	return err
 }
 
+// PutBoardRequest carries only the fields changed, so a rename and a
+// teammate's new description both survive.
 type PutBoardRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
 }
 
 func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
@@ -788,33 +693,54 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 
 	var r PutBoardRequest
 	if err := json.NewDecoder(req.Body).Decode(&r); err != nil {
-		log.Printf("failed to decode request body: %v", err)
+		requestlog.Info(ctx, "failed to decode request body", err)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	defer req.Body.Close()
 
-	_, err := h.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	var update expression.UpdateBuilder
+	for name, value := range map[string]*string{"Name": r.Name, "Description": r.Description} {
+		if value != nil {
+			update = update.Set(expression.Name(name), expression.Value(*value))
+		}
+	}
+	if r.Name == nil && r.Description == nil {
+		http.Error(w, "nothing to update", http.StatusBadRequest)
+		return
+	}
+	expr, err := expression.NewBuilder().WithUpdate(update).Build()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	_, err = h.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: aws.String(h.table),
 		Key: map[string]types.AttributeValue{
 			"PK": &types.AttributeValueMemberS{Value: id},
 			"SK": &types.AttributeValueMemberS{Value: "META"},
 		},
-		UpdateExpression: aws.String("SET #name = :name, #description = :description"),
-		ExpressionAttributeNames: map[string]string{
-			"#name":        "Name",
-			"#description": "Description",
-		},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":name":        &types.AttributeValueMemberS{Value: r.Name},
-			":description": &types.AttributeValueMemberS{Value: r.Description},
-		},
+		UpdateExpression:          expr.Update(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+		ConditionExpression:       aws.String("attribute_exists(SK)"),
 	})
+	var missing *types.ConditionalCheckFailedException
+	if errors.As(err, &missing) {
+		http.Error(w, "board not found", http.StatusNotFound)
+		return
+	}
 	if err != nil {
-		log.Printf("failed to update board: %v", err)
+		requestlog.Error(ctx, "failed to update board", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	h.broadcaster.Broadcast(ctx, id, broadcast.Message{
+		Type:  broadcast.BoardUpdated,
+		ID:    req.Header.Get(broadcast.ChangeIDHeader),
+		Board: &broadcast.Detail{Name: r.Name, Description: r.Description},
+	})
 
 	w.WriteHeader(http.StatusNoContent)
 }
