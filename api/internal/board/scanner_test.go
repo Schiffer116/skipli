@@ -20,6 +20,8 @@ func FuzzDecodePage(f *testing.F) {
 		"{ \"Items\" : [ { \"SK\" : { \"S\" : \"META\" } } ] ,\n\"LastEvaluatedKey\":{\"PK\":{\"S\":\"b1\"},\"SK\":{\"S\":\"TASK#1\"}}}",
 		`{"Items":[{"Name":{"S":"a \"quote\", a \\ and \u00e9 \ud83c\udf89\n"},"Description":{"S":"ends in \\"}}]}`,
 		`{"Items":[{"Favorite":{"BOOL":true},"Tags":{"L":[{"S":"x"},{"M":{"k":{"N":"-1e3"}}},{"NULL":true}]},"Order":{"N":"-7"},"ID":{"S":""}}]}`,
+		`{"Items":[{"Name":{"S":"\/\b\f\r\t\"\\\"\u0022\u005C\u0000"},"Status":{"S":"\ud83c \ud83c\u0041 \udf89\ud83c\ud83c\udf89 \ud83c\n"}}]}`,
+		`{"Items":[{"Name":{"S":"\x"}}]}`, `{"Items":[{"Name":{"S":"\u12"}}]}`, `{"Items":[{"Name":{"S":"\u+123"}}]}`, `{"Items":[{"Name":{"S":"\ud83c\u12`, `{"Items":[{"Name":{"S":"\"`,
 		`{"Items":[]}`, `{}`, `{"Items":[{"SK":{"S":"META"}`, `{"Items":[{"Order":{"N":"x"}}]}`, `{"Items":[{"SK":{"S":"\`, `[`, ``,
 		`{"ItemS":[{}]}`, `{"Items":null}`, `{"Items":[{"SK":{"S":null}}]}`, `{"Items":[{}],"Items":[{}]}`,
 	} {
@@ -167,4 +169,17 @@ func answerForm(answer any) bool {
 	}
 	key, ok := root["LastEvaluatedKey"]
 	return !ok || attributes(key, nil)
+}
+
+// Most descriptions have line breaks and quotation marks in them.
+func BenchmarkEscapedText(b *testing.B) {
+	text := `"` + strings.Repeat(`A line of a description with \"a quotation\" in it.\n`, 12) + `"`
+	b.SetBytes(int64(len(text)))
+	b.ReportAllocs()
+	for b.Loop() {
+		s := scanner{text: text}
+		if s.string(); s.err != nil {
+			b.Fatal(s.err)
+		}
+	}
 }
