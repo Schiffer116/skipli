@@ -30,6 +30,9 @@ import (
 const (
 	// defaultWaitLimit is no shorter than what board.Saving gives one save.
 	defaultWaitLimit = 5 * time.Second
+	// maximumID is DynamoDB's limit for the key of a board, in bytes. The table
+	// refuses a longer one, which someone made up, and so nothing is kept for it.
+	maximumID = 2048
 	// uncertainty is how long a board isn't kept after a write whose result is
 	// unknown, as it may still reach the table. It is well above the time that
 	// board.Saving gives a write.
@@ -67,7 +70,7 @@ func (m *Memory) Open(ctx context.Context, boardID, userID string, names board.N
 		if err != nil || status != http.StatusOK {
 			return board.Answer{}, status, err
 		}
-		return whole.Answer(ctx, names)
+		return m.answerChecked(ctx, whole, names)
 	}
 	c, status, err := m.open(ctx, boardID, userID)
 	if err != nil || status != http.StatusOK {
@@ -110,6 +113,9 @@ func shown(c *Copy, userID string) (*Copy, int, error) {
 // look gives back the copy held of a board. Without one, usable says whether it
 // is worth loading one to keep.
 func (m *Memory) look(ctx context.Context, boardID string) (held copystore.Held[*Copy], usable bool) {
+	if len(boardID) > maximumID {
+		return copystore.Held[*Copy]{}, false
+	}
 	if m.doubts.has(boardID) {
 		m.settle(ctx, boardID)
 		return copystore.Held[*Copy]{}, false
@@ -229,6 +235,10 @@ func (m *Memory) follow(ctx context.Context, held copystore.Held[*Copy], c board
 		return
 	}
 	cards, changed, expected := held.Value.reduce(c)
+	if expected == errAmbiguous {
+		m.drop(ctx, c.BoardID, 0)
+		return
+	}
 	if outcome(saved) != outcome(expected) {
 		slog.WarnContext(ctx, "dropped a board from memory, as the table answered a change otherwise",
 			"type", c.Type, "table_status", outcome(saved), "memory_status", outcome(expected))

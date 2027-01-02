@@ -387,6 +387,40 @@ func TestAWriteThatArrivesLateIsShown(t *testing.T) {
 	}
 }
 
+// The Notes say how a board may have come to hold a task twice. The table changes the
+// one in the card that the change names.
+func TestATaskHeldTwiceIsShownAsTheTableHasIt(t *testing.T) {
+	for _, fields := range []string{`"type":"updateTask","status":"done"`, `"type":"deleteTask"`, `"type":"moveTask","newCardId":"c1"`, `"type":"cleanUp","taskIds":["t00"]`} {
+		f := newMemoryFixture(t, newCopies("map"))
+		f.seed("b1")
+		f.table.Put(item(map[string]any{"PK": "b1", "SK": "TASK#c2#t00", "ID": "t00", "CardID": "c2", "Name": "again", "Description": "", "Status": "done", "Order": 9000}))
+		f.do(open("u-member", "b1"))
+		a := change("u-member", "b1", fields+`,"cardId":"c2","taskId":"t00"`)
+		if status := f.do(a); status != 204 {
+			t.Errorf("%s gets %d", a.name, status)
+		}
+		f.compare("b1", a.name)
+	}
+}
+
+func TestMadeUpIDsLeaveTheBoardsInMemory(t *testing.T) {
+	copies := copystore.NewMap(1<<20, (*boardmemory.Copy).Size)
+	f := newMemoryFixture(t, copies)
+	f.seed("b1")
+	f.do(open("u-member", "b1"))
+	before := copies.Bytes()
+	for n := range 30 {
+		for _, a := range []action{open("u-outsider", strings.Repeat("x", 100_000)+fmt.Sprint(n)), presence("u-outsider", strings.Repeat("y", 2_049)+fmt.Sprint(n))} {
+			if status := f.do(a); status < 400 {
+				t.Errorf("gets %d", status)
+			}
+		}
+	}
+	if after := copies.Bytes(); after != before {
+		t.Errorf("holds %d bytes, before %d", after, before)
+	}
+}
+
 // A long answer is still long enough to compress once it is compressed.
 func TestALongBoardInMemoryIsCompressedOnce(t *testing.T) {
 	f := newMemoryFixture(t, newCopies("map"))

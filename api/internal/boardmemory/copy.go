@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"hash/crc32"
 	"slices"
 	"strings"
@@ -24,6 +25,8 @@ type Copy struct {
 	// Board is everything but the cards.
 	Board board.Whole
 	Cards []*Card
+	// groups are all the cards, in their order. They follow from Cards.
+	groups atomic.Pointer[[]*group]
 	// latest is how the board was last answered. Without it the same answer is made
 	// again.
 	latest atomic.Pointer[heading]
@@ -33,28 +36,40 @@ type Copy struct {
 type Card struct {
 	ID   string
 	Text []byte
-	// compressed is the text as a piece of an answer, once someone needed it. Most
+}
+
+// group is cards that follow each other and are compressed together, as a short
+// text by itself gets hardly any shorter.
+type group struct {
+	cards []*Card
+	// length is that of the texts with what separates them.
+	length int
+	// compressed is the texts as a piece of an answer, once someone needed it. Most
 	// people who open a board have it already and are only told so.
 	compressed piece
 }
+
+// groupLength is from when on a group takes no more cards. Longer groups compress
+// better, but an edit makes all of its group again.
+const groupLength = 4 << 10
 
 // piece is compressed when it is first needed. Until then others may do the same
 // work, for the same result.
 type piece struct{ made atomic.Pointer[[]byte] }
 
 // size is how long the piece is, or may become.
-func (p *piece) size(text []byte) int {
+func (p *piece) size(length int) int {
 	if made := p.made.Load(); made != nil {
 		return len(*made)
 	}
-	return len(text)
+	return length
 }
 
-func (p *piece) of(text []byte) []byte {
+func (p *piece) of(texts func() [][]byte) []byte {
 	if made := p.made.Load(); made != nil {
 		return *made
 	}
-	made := compression.Piece(text)
+	made := compression.Piece(texts()...)
 	p.made.Store(&made)
 	return made
 }
@@ -93,6 +108,45 @@ func newCopy(whole board.Whole) *Copy {
 	return c
 }
 
+// grouped gives back the cards in groups. It takes over those of before that have
+// the same cards, for what is compressed already.
+func (c *Copy) grouped(before []*group) []*group {
+	if made := c.groups.Load(); made != nil {
+		return *made
+	}
+	known := make(map[*Card]*group, len(before))
+	for _, g := range before {
+		known[g.cards[0]] = g
+	}
+	var groups []*group
+	for first := 0; first < len(c.Cards); {
+		length, end := len(c.Cards[first].Text), first+1
+		for ; end < len(c.Cards) && length < groupLength; end++ {
+			length += len(separator) + len(c.Cards[end].Text)
+		}
+		cards := c.Cards[first:end]
+		g := known[cards[0]]
+		if g == nil || !slices.Equal(g.cards, cards) {
+			g = &group{cards: slices.Clone(cards), length: length}
+		}
+		groups = append(groups, g)
+		first = end
+	}
+	c.groups.Store(&groups)
+	return groups
+}
+
+func (g *group) texts() [][]byte {
+	texts := make([][]byte, 0, 2*len(g.cards)-1)
+	for i, card := range g.cards {
+		if i > 0 {
+			texts = append(texts, []byte(separator))
+		}
+		texts = append(texts, card.Text)
+	}
+	return texts
+}
+
 func newCard(id string, text []byte) *Card { return &Card{ID: strings.Clone(id), Text: text} }
 
 // encode is for boards and cards, which consist of texts and can't fail.
@@ -113,10 +167,10 @@ func (c *Card) decode() board.Card {
 }
 
 // Size is about how many bytes of memory a copy takes at most, with all that it may
-// remember later. So a card that isn't compressed yet counts as if that saved
+// remember later. So a group that isn't compressed yet counts as if that saved
 // nothing.
 func (c *Copy) Size() int64 {
-	const perBoard, perMember, perCard = 700, 200, 160
+	const perBoard, perMember, perCard, perGroup = 750, 200, 90, 90
 	const longestName = 200 // 50 characters of up to 4 bytes
 	b := &c.Board
 	size := perBoard + 2*(len(b.Name)+len(b.Description))
@@ -124,7 +178,10 @@ func (c *Copy) Size() int64 {
 		size += perMember + longestName + len(m.Email)
 	}
 	for _, card := range c.Cards {
-		size += perCard + len(card.Text) + card.compressed.size(card.Text)
+		size += perCard + len(card.Text)
+	}
+	for _, g := range c.grouped(nil) {
+		size += perGroup + g.compressed.size(g.length)
 	}
 	return int64(size)
 }
@@ -144,8 +201,15 @@ func (c *Copy) answer(names []string) board.Answer {
 	answer := board.Answer{Tag: h.tag, Text: func() []byte { return slices.Concat(c.texts(names)...) }}
 	if h.length >= compression.MinimumLength {
 		answer.Compressed = func() []byte {
-			head := h.compressed.of(c.head(names))
-			return compression.Join(c.parts(head, compressedSeparator, compressedEnding, func(card *Card) []byte { return card.compressed.of(card.Text) }), h.checksum, h.length)
+			groups := c.grouped(nil)
+			pieces := append(make([][]byte, 0, 2*len(groups)+2), h.compressed.of(func() [][]byte { return [][]byte{c.head(names)} }))
+			for i, g := range groups {
+				if i > 0 {
+					pieces = append(pieces, compressedSeparator)
+				}
+				pieces = append(pieces, g.compressed.of(g.texts))
+			}
+			return compression.Join(append(pieces, compressedEnding), h.checksum, h.length)
 		}
 	}
 	return answer
@@ -168,7 +232,14 @@ func (c *Copy) newHeading(names []string) *heading {
 
 // texts is the answer in parts, the heading first.
 func (c *Copy) texts(names []string) [][]byte {
-	return c.parts(c.head(names), []byte(separator), []byte(ending), func(card *Card) []byte { return card.Text })
+	texts := append(make([][]byte, 0, 2*len(c.Cards)+2), c.head(names))
+	for i, card := range c.Cards {
+		if i > 0 {
+			texts = append(texts, []byte(separator))
+		}
+		texts = append(texts, card.Text)
+	}
+	return append(texts, []byte(ending))
 }
 
 // head is the text ahead of the first card.
@@ -176,17 +247,6 @@ func (c *Copy) head(names []string) []byte {
 	whole := c.Board.Named(names)
 	whole.Cards = []board.Card{}
 	return bytes.TrimSuffix(encode(whole), []byte("]}"))
-}
-
-func (c *Copy) parts(head, separator, ending []byte, of func(*Card) []byte) [][]byte {
-	parts := append(make([][]byte, 0, 2*len(c.Cards)+2), head)
-	for i, card := range c.Cards {
-		if i > 0 {
-			parts = append(parts, separator)
-		}
-		parts = append(parts, of(card))
-	}
-	return append(parts, ending)
 }
 
 // whole is the board as objects.
@@ -201,21 +261,32 @@ func (c *Copy) whole() board.Whole {
 
 // reduce gives back the cards after a change, or why it is refused, as
 // boardchange.Reduce does. Of the cards that the change doesn't concern it knows
-// only the ids: those are not in changed.
+// only the ids: those are not in changed. It fails with errAmbiguous for a task that
+// the board has twice, as the table may change the other one.
 func (c *Copy) reduce(change boardchange.Change) (cards []board.Card, changed map[string]bool, err error) {
 	whole := c.Board
 	whole.Cards = make([]board.Card, len(c.Cards))
 	changed = map[string]bool{}
-	task := []byte(`{"id":` + string(encode(change.TaskID)))
+	task, found := []byte(`{"id":`+string(encode(change.TaskID))), 0
 	for i, card := range c.Cards {
 		// Inside a text the quotes would be escaped, so this finds only the task.
-		concerned := change.Type == boardchange.CleanUp || card.ID == change.CardID || card.ID == change.NewCardID ||
-			change.TaskID != "" && bytes.Contains(card.Text, task)
+		tasks := 0
+		if change.TaskID != "" {
+			tasks = bytes.Count(card.Text, task)
+			if card.ID == change.TaskID {
+				tasks-- // the card itself
+			}
+			found += tasks
+		}
+		concerned := change.Type == boardchange.CleanUp || card.ID == change.CardID || card.ID == change.NewCardID || tasks > 0
 		if concerned {
 			whole.Cards[i], changed[card.ID] = card.decode(), true
 		} else {
 			whole.Cards[i] = board.Card{ID: card.ID}
 		}
+	}
+	if found > 1 {
+		return nil, nil, errAmbiguous
 	}
 	if change.Type == boardchange.CreateCard {
 		changed[change.CardID] = true
@@ -223,6 +294,8 @@ func (c *Copy) reduce(change boardchange.Change) (cards []board.Card, changed ma
 	err = boardchange.Reduce(&whole, change)
 	return whole.Cards, changed, err
 }
+
+var errAmbiguous = errors.New("the board has the task twice")
 
 // with is the board with the cards that reduce gave back.
 func (c *Copy) with(cards []board.Card, changed map[string]bool) *Copy {
@@ -240,5 +313,6 @@ func (c *Copy) with(cards []board.Card, changed map[string]bool) *Copy {
 			next.Cards[i] = newCard(card.ID, text)
 		}
 	}
+	next.grouped(c.grouped(nil))
 	return next
 }

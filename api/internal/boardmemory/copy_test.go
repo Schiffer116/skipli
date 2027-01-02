@@ -15,8 +15,11 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/google/uuid"
+
 	"github.com/Schiffer116/skipli/api/internal/board"
 	"github.com/Schiffer116/skipli/api/internal/boardchange"
+	"github.com/Schiffer116/skipli/api/internal/compression"
 	"github.com/Schiffer116/skipli/api/internal/copystore"
 )
 
@@ -141,6 +144,59 @@ func TestAChangedCopyAnswersAsTheChangedBoard(t *testing.T) {
 	}
 }
 
+// An edit compresses only the cards around it again, and a card that is added or
+// taken away only those up to where the groups are as before.
+func TestAnEditKeepsTheOtherGroups(t *testing.T) {
+	names := []string{"Ann", "Bea"}
+	for _, kind := range []string{boardchange.UpdateCard, boardchange.DeleteCard, boardchange.CreateCard} {
+		before := newCopy(example(60, 6))
+		before.answer(names).Compressed()
+		name := "New"
+		cards, changed, err := before.reduce(boardchange.Change{Type: kind, BoardID: "b1", CardID: map[bool]string{true: uuid.NewString(), false: "c30"}[kind == boardchange.CreateCard], Name: &name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, kept := before.with(cards, changed), 0
+		for _, g := range after.grouped(nil) {
+			if g.compressed.made.Load() != nil {
+				kept++
+			}
+		}
+		groups := len(after.grouped(nil))
+		t.Logf("%s keeps %d of %d groups", kind, kept, groups)
+		if groups < 5 || kind != boardchange.DeleteCard && kept < groups-1 || kept < groups/3 {
+			t.Errorf("%s keeps %d of %d groups", kind, kept, groups)
+		}
+	}
+}
+
+// Ids are random, so a board of short cards has little else to compress.
+func TestShortCardsAreCompressedTogether(t *testing.T) {
+	whole := board.Whole{ID: "b1", Owner: "u", Name: "Board", Members: []board.Member{{ID: "u", Email: "e"}}}
+	for n := range 200 {
+		whole.Cards = append(whole.Cards, board.Card{ID: uuid.NewString(), Name: fmt.Sprint("Card ", n), Tasks: []board.Task{}})
+	}
+	answer := newCopy(whole).answer([]string{"Ann"})
+	text := answer.Text()
+	apart, together := len(answer.Compressed()), len(compression.Piece(text))
+	if t.Logf("%d bytes, compressed %d, as one piece %d", len(text), apart, together); apart > together*5/4 {
+		t.Errorf("compressed to %d bytes, as one piece it has %d", apart, together)
+	}
+}
+
+// The table changes the task in the card that the change names, and only it.
+func TestATaskHeldTwiceIsNotChangedInMemory(t *testing.T) {
+	whole := example(3, 3)
+	whole.Cards[2].Tasks[1].ID = "t0-0"
+	status := "done"
+	for _, change := range []boardchange.Change{{Type: boardchange.UpdateTask, Status: &status}, {Type: boardchange.DeleteTask}, {Type: boardchange.MoveTask, NewCardID: "c1"}} {
+		change.BoardID, change.CardID, change.TaskID = "b1", "c2", "t0-0"
+		if _, _, err := newCopy(whole).reduce(change); err != errAmbiguous {
+			t.Errorf("%s gives %v", change.Type, err)
+		}
+	}
+}
+
 // Two people may see different names for a moment, as each open reads them.
 func TestManyAnswersAtOnceFromOneCopy(t *testing.T) {
 	whole := example(3, 5)
@@ -160,13 +216,14 @@ func TestAnAnswerIsMadeOnce(t *testing.T) {
 	c := newCopy(example(3, 5))
 	answer := c.answer([]string{"Ann", "Bea"})
 	latest := c.latest.Load()
-	if c.Cards[0].compressed.made.Load() != nil {
+	first := c.grouped(nil)[0]
+	if first.compressed.made.Load() != nil {
 		t.Error("compressed what nobody asked for")
 	}
 	answer.Compressed()
-	piece := c.Cards[0].compressed.made.Load()
-	if answer.Compressed(); piece == nil || c.Cards[0].compressed.made.Load() != piece {
-		t.Error("compressed a card again")
+	piece := first.compressed.made.Load()
+	if answer.Compressed(); piece == nil || c.grouped(nil)[0] != first || first.compressed.made.Load() != piece {
+		t.Error("compressed cards again")
 	}
 	if c.answer([]string{"Ann", "Bea"}); c.latest.Load() != latest {
 		t.Error("made the same answer again")
@@ -234,8 +291,8 @@ func TestTheLimitCountsWhatACopyHasBecome(t *testing.T) {
 	c.answer([]string{"Ann", "Bea"}).Compressed()
 	store.Get(t.Context(), "b1")
 	compressed := 0
-	for _, card := range c.Cards {
-		compressed += len(card.Text) - len(card.compressed.of(card.Text))
+	for _, g := range c.grouped(nil) {
+		compressed += g.length - len(*g.compressed.made.Load())
 	}
 	if got := reserved - store.Bytes(); got != int64(compressed) || got <= 0 {
 		t.Errorf("counts %d bytes less than reserved, want %d", got, compressed)

@@ -40,14 +40,17 @@ var compressors = sync.Pool{New: func() any {
 	return compressor
 }}
 
-// Piece compresses a part of a body. It refers to no other part and ends on a
-// whole byte, so pieces can be put together in any order.
-func Piece(text []byte) []byte {
+// Piece compresses a part of a body, given as texts that follow each other. It
+// refers to no other part and ends on a whole byte, so pieces can be put together
+// in any order.
+func Piece(texts ...[]byte) []byte {
 	var out bytes.Buffer
 	compressor := compressors.Get().(*flate.Writer)
 	defer compressors.Put(compressor)
 	compressor.Reset(&out)
-	compressor.Write(text) // a bytes.Buffer never fails
+	for _, text := range texts {
+		compressor.Write(text) // a bytes.Buffer never fails
+	}
 	compressor.Flush()
 	return bytes.Clone(out.Bytes())
 }
