@@ -79,7 +79,10 @@ func TestControlFramesComeBetweenMessagesNeverWithin(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if ours[0].length == 0 {
+	ours[0].mu.Lock()
+	waiting := ours[0].length
+	ours[0].mu.Unlock()
+	if waiting == 0 {
 		t.Fatal("nothing waits, so this tests nothing")
 	}
 	var pings sync.WaitGroup
