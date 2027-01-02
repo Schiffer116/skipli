@@ -58,11 +58,18 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 	if end, ok := ctx.Deadline(); ok && end.Add(-answerReserve).Before(disconnectUntil) {
 		disconnectUntil = end.Add(-answerReserve)
 	}
-	// From here on it is finished even if the caller is gone.
+	// From here on it is finished even if the caller is gone, but in time to answer.
+	end, limited := ctx.Deadline()
 	ctx = context.WithoutCancel(ctx)
+	if limited {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-writeReserve))
+		defer cancel()
+	}
 	isMember, changedHands := false, false
 	err = h.boards.Exclusive(ctx, boardID, func(ctx context.Context) (err error) {
-		ctx, cancel := Saving(ctx)
+		// Not Saving, which would go on after the time to answer.
+		ctx, cancel := context.WithTimeout(ctx, savingLimit)
 		defer cancel()
 		isMember, err = access.IsMember(ctx, h.db, h.table, boardID, memberID)
 		if err == nil && isMember {
@@ -99,15 +106,16 @@ func (h *Handler) removeMember(w http.ResponseWriter, req *http.Request) {
 
 // disconnectLimit bounds how long closing the WebSockets of someone removed is
 // tried. On a Lambda, which is stopped at its deadline, that ends answerReserve
-// before it, to still tell the board and answer.
+// before it, to still tell the board, and writeReserve before it all else ends.
 const (
 	disconnectLimit = 5 * time.Second
 	answerReserve   = 500 * time.Millisecond
+	writeReserve    = 100 * time.Millisecond
 )
 
 // disconnect closes someone's WebSockets on the board, and tries again until the
-// given time if that fails: they have vanished from the owner's list of members
-// by then, so nobody would repeat the removal.
+// given time if that fails: they are no longer a member by then, so only a share
+// dialog that was open meanwhile still offers to repeat the removal.
 func (h *Handler) disconnect(ctx context.Context, boardID, userID string, until time.Time) error {
 	if !time.Now().Before(until) {
 		return h.broadcaster.Disconnect(ctx, boardID, userID)

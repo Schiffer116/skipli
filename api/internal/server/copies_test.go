@@ -13,7 +13,10 @@ import (
 // testCopies is where the tests of this package keep boards, named by
 // TEST_BOARD_COPIES: nowhere, unless it is set. `make test` runs them with each.
 func testCopies() boardCopies {
-	kind := os.Getenv("TEST_BOARD_COPIES")
+	return copiesOf(os.Getenv("TEST_BOARD_COPIES"))
+}
+
+func copiesOf(kind string) boardCopies {
 	if kind == "check" {
 		return boardCopies{newCopies("map"), true}
 	}

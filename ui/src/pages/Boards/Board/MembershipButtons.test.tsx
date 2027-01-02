@@ -125,6 +125,46 @@ it("says when removing fails, and can be tried again", async () => {
   expect(people()).toEqual(["Ann (you)", "Cy"]);
 });
 
+// The server tells of the removal before it answers that it didn't finish.
+it("can finish a removal that failed after the person was gone", async () => {
+  vi.mocked(apiFetch).mockImplementationOnce(async () => {
+    act(() => tellRemoved("b1", "u2"));
+    return answer(500);
+  });
+  const user = await openDialog();
+  await user.click(screen.getByRole("button", { name: "Remove Bo" }));
+  await user.click(screen.getByRole("button", { name: "Remove" }));
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Couldn't remove them. Try again.",
+  );
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(people()).toEqual(["Ann (you)", "Cy", "Bo"]);
+
+  await user.click(screen.getByRole("button", { name: "Remove Bo" }));
+  await user.click(screen.getByRole("button", { name: "Remove" }));
+  expect(removals()).toHaveLength(2);
+  expect(people()).toEqual(["Ann (you)", "Cy"]);
+});
+
+it("finishes the removal of someone just invited by the id it had", async () => {
+  const user = await openDialog([ann]);
+  await user.type(
+    screen.getByLabelText("Email address"),
+    "Bo@example.com{Enter}",
+  );
+  vi.mocked(apiFetch)
+    .mockResolvedValueOnce(
+      Response.json({ id: "b1", members: [ann, bo], cards: [] }),
+    )
+    .mockResolvedValueOnce(answer(500));
+  await user.click(screen.getByRole("button", { name: "Remove Bo" }));
+  await user.click(screen.getByRole("button", { name: "Remove" }));
+  await user.click(screen.getByRole("button", { name: "Remove" }));
+  const removal = ["/api/boards/b1/members/u2", "u1"];
+  expect(removals()).toEqual([removal, removal]);
+  expect(people()).toEqual(["Ann (you)"]);
+});
+
 it("removes someone just invited, who is listed by address, by their id", async () => {
   const user = await openDialog([ann]);
   await user.type(

@@ -25,6 +25,7 @@ import (
 // board as it was at first. during runs before the call of the given number.
 type racingTable struct {
 	live, before *awsfake.Table
+	counting     sync.Mutex
 	calls        int
 	during       map[int]func()
 }
@@ -45,8 +46,11 @@ func newRacingTable() *racingTable {
 }
 
 func (r *racingTable) respond(op string, body map[string]any) (int, any) {
+	r.counting.Lock()
 	r.calls++
-	if during := r.during[r.calls]; during != nil {
+	during := r.during[r.calls]
+	r.counting.Unlock()
+	if during != nil {
 		during()
 	}
 	inconsistent := body["ConsistentRead"] != true
@@ -99,18 +103,30 @@ func TestDisconnectTellsAndClosesOnlyTheRemovedPersonsConnections(t *testing.T) 
 	}
 }
 
-func TestDisconnectFailsWhenConnectionsCannotBeListedOrForgotten(t *testing.T) {
-	for _, failing := range []string{"Query", "DeleteItem"} {
+func TestDisconnectFailsWhenAConnectionMayStayOpen(t *testing.T) {
+	for _, c := range []struct {
+		failing string
+		gone    bool
+		fails   bool
+	}{
+		{"Query", false, true},
+		{"DeleteItem", false, false},
+		// It may open after all, and would then get what the board is sent.
+		{"DeleteItem", true, true},
+	} {
 		f := setup(t)
+		if c.gone {
+			f.gateway.closing = func(string) error { return &gwtypes.GoneException{} }
+		}
 		table := newRacingTable()
 		f.handler.db = awsfake.New(t, func(op string, body map[string]any) (int, any) {
-			if op == failing {
+			if op == c.failing {
 				return 400, map[string]any{"__type": "ValidationException", "message": "no"}
 			}
 			return table.respond(op, body)
 		}).DynamoDB()
-		if err := f.handler.Disconnect(context.Background(), "b1", "u-member"); err == nil {
-			t.Errorf("no error although %s fails", failing)
+		if err := f.handler.Disconnect(context.Background(), "b1", "u-member"); (err != nil) != c.fails {
+			t.Errorf("%s fails, gone %t: got %v", c.failing, c.gone, err)
 		}
 	}
 }

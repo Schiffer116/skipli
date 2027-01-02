@@ -1,5 +1,6 @@
 .env
 .envrc
 .*.env
+*.log
 docs
 CONTEXT.md

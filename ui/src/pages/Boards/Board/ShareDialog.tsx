@@ -62,6 +62,12 @@ export default function ShareDialog({
     setShown(loaded);
     setMembers(loaded);
   }
+  // Whose removal isn't finished, and their id once it is known. They stay listed
+  // until it is, as the server may have removed them without closing their
+  // WebSockets: only removing them again does that.
+  const [removals, setRemovals] = useState<{ member: Member; id?: string }[]>(
+    [],
+  );
   const [email, setEmail] = useState("");
   const [failed, setFailed] = useState(false);
   const [inviting, setInviting] = useState(false);
@@ -93,9 +99,22 @@ export default function ShareDialog({
       ({ email }) => email.toLowerCase() === invited.address.toLowerCase(),
     );
 
+  const isSame = (a: Member, b: Member) =>
+    a.email.toLowerCase() === b.email.toLowerCase();
+  const listed = [
+    ...members,
+    ...removals
+      .map(({ member }) => member)
+      .filter((member) => !members.some((other) => isSame(other, member))),
+  ];
+
   const remove = async (member: Member) => {
-    let id: string | undefined = member.id;
-    if (isJustInvited(member)) {
+    const others = removals.filter((removal) => !isSame(removal.member, member));
+    let id: string | undefined = removals.find((removal) =>
+      isSame(removal.member, member),
+    )?.id;
+    if (!isJustInvited(member)) id = member.id;
+    else if (!id) {
       const address = member.email.toLowerCase();
       try {
         const board = await fetchBoard(me.id, boardId);
@@ -104,10 +123,12 @@ export default function ShareDialog({
         return false;
       }
     }
+    setRemovals([...others, { member, id }]);
     // Without an id they have left already.
     if (id && !(await removeMember(me.id, boardId, id))) return false;
     const without = (members: Member[]) =>
       members.filter((other) => other.id !== member.id && other.id !== id);
+    setRemovals(others);
     setMembers(without);
     void updateBoard(me.id, boardId, { members: without(members) });
     return true;
@@ -213,7 +234,7 @@ export default function ShareDialog({
         <section aria-label="People with access" className="min-w-0">
           <h3 className="mb-2 text-sm font-semibold">People with access</h3>
           <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
-            {members.map((member) => (
+            {listed.map((member) => (
               <li key={member.id} className="flex items-center gap-3 py-1">
                 <UserAvatar
                   email={member.email}
