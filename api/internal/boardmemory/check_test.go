@@ -40,7 +40,9 @@ func TestCheckingDropsABoardThatWouldBeAnsweredOtherwise(t *testing.T) {
 	m, table, _ := newMemory(t, newMap(), nil)
 	NewCheck(m)
 	put(table, "b1", 1, "text")
-	names := func(_ context.Context, members []board.Member) ([]string, error) { return make([]string, len(members)), nil }
+	names := func(_ context.Context, members []board.Member) ([]string, error) {
+		return make([]string, len(members)), nil
+	}
 	open := func() *Copy {
 		if _, status, err := m.Open(t.Context(), "b1", "u-member", names); err != nil || status != http.StatusOK {
 			t.Fatal(status, err)
