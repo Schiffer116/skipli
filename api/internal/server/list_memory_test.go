@@ -180,6 +180,7 @@ func TestAListReadAroundAWriteIsNotKept(t *testing.T) {
 	t.Run("the write arrives late", func(t *testing.T) {
 		f := newMemoryFixture(t, newCopies("map"))
 		f.seed("b1")
+		f.do(open("u-member", "b1")) // or the list would read its place again
 		var late map[string]any
 		f.answer(func(op string, body map[string]any) (int, any) {
 			if op == "UpdateItem" {
@@ -199,6 +200,7 @@ func TestAListReadAroundAWriteIsNotKept(t *testing.T) {
 	t.Run("the list was read before", func(t *testing.T) {
 		f := newMemoryFixture(t, newCopies("map"))
 		f.seed("b1")
+		f.do(open("u-member", "b1")) // or the list would read its place again
 		var once atomic.Bool
 		f.answer(func(op string, body map[string]any) (int, any) {
 			status, answer := f.table.Respond(op, body)
