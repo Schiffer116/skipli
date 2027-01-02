@@ -32,6 +32,10 @@ API and `/api/ws` to an API Gateway WebSocket API. One Lambda function, built
 from `api/cmd/skipli`, serves both. Data is in one DynamoDB table; accounts
 are in a Cognito user pool, which sends its emails through SES.
 
+On API Gateway a WebSocket belongs to one board, so the app opens one for each. A
+server of our own (see Server Deployment) names the board in each message, by which
+the app knows that it can join and leave further boards on the WebSocket it has.
+
 The diagram is rendered by [TerraVision](https://github.com/patrickchugh/terravision)
 from a plan of Development (needs AWS access, Graphviz and `uv`). Labels and
 arrows are curated in `infra/terravision.yml`, and `infra/diagram.gvpr` lays it

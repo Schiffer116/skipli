@@ -749,3 +749,33 @@ Against the step before (9d6bc4c), memory on in both, 6 measurements each, on on
 So it costs and brings no speed. Groups of 16 KB made answers another 4% smaller, with no
 clear change of speed (1,164 -> 1,198 requests/s, runs from 1,128 to 1,261). An edit would
 compress four times as much again, so the groups stay at 4 KB.
+
+## Kept: one WebSocket for all boards of a tab, on a server of our own
+
+The app closed its WebSocket and opened another for each board, and then asked over HTTP
+who is present. Now a server of our own names the board in each message. By that the app
+knows that it can join the next board on the WebSocket it has, and that the server says by
+itself who is present. On API Gateway nothing changes. The load generator acts likewise.
+
+Against the step before (33c8c84), memory on in both, on one core:
+
+| | Before | One WebSocket | |
+|---|---|---|---|
+| **People who have a WebSocket**, 1,000 people, 5,000 requests first: requests/s | 1,883 | 2,478 | +32% (p=0.002, n=6) |
+| processor time per request | 479 us | 368 us | -23% |
+| p95, p99 at full load | 55, 77 ms | 57, 83 ms | +3%, +8% |
+| peak memory | 791 MiB | 604 MiB | -24% |
+| **A server alone**, usual settings: requests/s | 1,681 | 1,788 | +6% (p=0.015, n=8) |
+| processor time per request | 541 us | 508 us | -6% |
+| **One of 26 servers**, usual settings: requests/s | 1,034 | 1,061 | no clear change (p=0.74, n=8) |
+
+With the usual settings most people open their first board during the short measurement,
+which needs a new WebSocket either way. A server that has run for a while is closer to the
+first rows.
+
+**10,000 WebSockets** besides the 1,000 people's: the process peaks at 1.1 to 1.25 GB,
+against 0.62 to 0.67 GB without them, so about 55 KB each. That leaves some 0.8 GB of 2 GB
+for the system, whose own buffers for the connections are not counted. Requests/s fall to
+about 1,000, as each request then causes 44 live messages and not 4. Other work, most
+likely the system receiving those messages, took 27% of the core in these runs, so that
+speed is rough.
