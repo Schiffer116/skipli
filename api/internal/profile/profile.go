@@ -21,6 +21,8 @@ const maxNameLength = 50
 type Store struct {
 	db    *dynamodb.Client
 	table string
+	// memory is nil unless Remember was called.
+	memory *memory
 }
 
 func NewStore(db *dynamodb.Client, table string) *Store {
@@ -37,8 +39,17 @@ func DefaultName(email string) string {
 	return name
 }
 
+// Names are the names of users by id, or what stands for the name of someone who
+// has chosen none.
 func (s *Store) Names(ctx context.Context, users []auth.User) (map[string]string, error) {
-	names := map[string]string{}
+	if s.memory != nil {
+		return s.memory.names(ctx, users, s.read)
+	}
+	return s.read(ctx, users, false)
+}
+
+func (s *Store) read(ctx context.Context, users []auth.User, consistent bool) (map[string]string, error) {
+	names := make(map[string]string, len(users))
 	for _, u := range users {
 		names[u.ID] = DefaultName(u.Email)
 	}
@@ -51,7 +62,7 @@ func (s *Store) Names(ctx context.Context, users []auth.User) (map[string]string
 
 		for len(keys) > 0 {
 			out, err := s.db.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
-				RequestItems: map[string]types.KeysAndAttributes{s.table: {Keys: keys}},
+				RequestItems: map[string]types.KeysAndAttributes{s.table: {Keys: keys, ConsistentRead: aws.Bool(consistent)}},
 			})
 			if err != nil {
 				return nil, err
@@ -71,6 +82,20 @@ func (s *Store) Names(ctx context.Context, users []auth.User) (map[string]string
 		}
 	}
 	return names, nil
+}
+
+// save gives a user a name.
+func (s *Store) save(ctx context.Context, userID, name string) error {
+	write := func() error {
+		item := Key(userID)
+		item["Name"] = &types.AttributeValueMemberS{Value: name}
+		_, err := s.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(s.table), Item: item})
+		return err
+	}
+	if s.memory != nil {
+		return s.memory.change(ctx, userID, write)
+	}
+	return write()
 }
 
 type Me struct {
@@ -139,9 +164,7 @@ func (h *Handler) put(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	item := Key(user.ID)
-	item["Name"] = &types.AttributeValueMemberS{Value: name}
-	if _, err := h.store.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(h.store.table), Item: item}); err != nil {
+	if err := h.store.save(ctx, user.ID, name); err != nil {
 		requestlog.Error(ctx, "failed to save profile", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

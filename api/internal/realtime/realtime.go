@@ -59,6 +59,8 @@ type Handler struct {
 	tokens *auth.TokenVerifier
 	// profiles name the people who connect.
 	profiles *profile.Store
+	// memory answers who is a member, or is nil where the table is asked.
+	memory Memory
 	// gateway reaches the connections of the API Gateway stage, or is nil
 	// when the connections are the local relay's.
 	gateway Gateway
@@ -89,6 +91,19 @@ func newHandler(db *dynamodb.Client, table string, tokens *auth.TokenVerifier, g
 		gateway:  gateway,
 		rooms:    map[string]map[*websocket.Conn]broadcast.Person{},
 	}
+}
+
+// Memory is boards kept in front of the table: boardmemory.Memory.
+type Memory interface {
+	// Access answers whether someone may open a board, as access.Check does, but
+	// misses no removal that has ended.
+	Access(ctx context.Context, boardID, userID string) (int, error)
+}
+
+// KeepIn has the handler ask memory who is a member, and profiles how people are
+// called. It is called before the first connection.
+func (h *Handler) KeepIn(memory Memory, profiles *profile.Store) {
+	h.memory, h.profiles = memory, profiles
 }
 
 // A board's connections are listed under one key, and each also has a
@@ -220,7 +235,7 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 	}
 	// Someone removed since admit read the membership: Disconnect either found
 	// the record just stored, or had already run, and then this finds them gone.
-	member, err := access.IsMember(ctx, h.db, h.table, boardID, user.ID)
+	member, err := h.isMember(ctx, boardID, user.ID)
 	if err != nil || !member {
 		h.forget(ctx, boardID, id)
 		h.forgetBoardOf(ctx, id)
@@ -239,6 +254,13 @@ func (h *Handler) connect(ctx context.Context, req events.APIGatewayWebsocketPro
 // admit answers whether a user may open the board's socket, as access.Check does,
 // and how they show to the others on it. For a member, one call reads both.
 func (h *Handler) admit(ctx context.Context, boardID string, user auth.User) (broadcast.Person, int, error) {
+	if h.memory != nil {
+		allowed, err := h.memory.Access(ctx, boardID, user.ID)
+		if err != nil || allowed != http.StatusOK {
+			return broadcast.Person{}, allowed, err
+		}
+		return h.person(ctx, user), allowed, nil
+	}
 	out, err := h.db.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
 		RequestItems: map[string]types.KeysAndAttributes{h.table: {Keys: []map[string]types.AttributeValue{
 			access.Key(boardID, "MEMBER#"+user.ID), profile.Key(user.ID),
@@ -268,6 +290,15 @@ func (h *Handler) admit(ctx context.Context, boardID string, user auth.User) (br
 		return broadcast.Person{}, allowed, err
 	}
 	return h.person(ctx, user), allowed, nil
+}
+
+// isMember says whether someone is a member of the board at this moment.
+func (h *Handler) isMember(ctx context.Context, boardID, userID string) (bool, error) {
+	if h.memory != nil {
+		allowed, err := h.memory.Access(ctx, boardID, userID)
+		return allowed == http.StatusOK, err
+	}
+	return access.IsMember(ctx, h.db, h.table, boardID, userID)
 }
 
 // person is how a signed-in user shows to the others on a board.
