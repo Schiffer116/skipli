@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -37,10 +36,11 @@ const (
 	maxBatchAttempts = 5
 )
 
-// Summaries gives back what the list of boards shows of a board, for a member, or
-// the status that Boards.Open has for anyone else.
+// Summaries gives back what the list of boards shows of a board in memory, for a
+// member, or the status that Boards.Open has for anyone else. The status is 0 for a
+// board that is not in memory.
 type Summaries interface {
-	Summary(ctx context.Context, boardID, userID string) (Board, int, error)
+	Summary(ctx context.Context, boardID, userID string) (Board, int)
 }
 
 // placement is where someone's list has a board. What the board itself adds is in
@@ -95,23 +95,72 @@ func (l *lists) written(ctx context.Context, userID string, err error) {
 	l.changed(ctx, userID, 0)
 }
 
-// listFromMemory gives back the boards of someone and their order by board id.
+// listFromMemory gives back the boards of someone and their order by board id. Boards
+// that are not in memory are read, and their tasks counted, as without it: loading
+// them whole costs more, and few are opened afterwards.
 func (h *Handler) listFromMemory(ctx context.Context, userID string) ([]Board, map[string]float64, error) {
-	placed, err := h.placements(ctx, userID)
-	if err != nil {
-		return nil, nil, err
+	held, _ := h.lists.held.Get(ctx, userID)
+	known := held.Present && time.Since(held.Value.read) < listAge
+	placed := held.Value.of
+	from, read := held.Version, time.Now()
+	if !known {
+		// Ahead of the read, so that a change meanwhile keeps an old list out.
+		if from == 0 {
+			from, _ = h.lists.held.Drop(ctx, userID, 0)
+		}
+		ids, err := h.boardIDs(ctx, userID)
+		if err != nil {
+			return nil, nil, err
+		}
+		placed = make([]placement, len(ids))
+		for i, id := range ids {
+			placed[i].boardID = id
+		}
 	}
+
 	all := make([]Board, len(placed))
-	statuses := make([]int, len(placed))
-	err = atOnce(ctx, len(placed), func(ctx context.Context, i int) (err error) {
-		all[i], statuses[i], err = h.lists.summaries.Summary(ctx, placed[i].boardID, userID)
-		return err
-	})
+	statuses := make([]int, len(placed)) // 0 for a board that is not in memory
+	var keys []map[string]types.AttributeValue
+	for i, p := range placed {
+		all[i], statuses[i] = h.lists.summaries.Summary(ctx, p.boardID, userID)
+		if statuses[i] == 0 {
+			keys = append(keys, access.Key(p.boardID, "META"))
+		}
+		if statuses[i] == 0 || !known {
+			keys = append(keys, access.Key(p.boardID, "MEMBER#"+userID))
+		}
+	}
+	items, err := h.readItems(ctx, keys)
 	if err != nil {
 		return nil, nil, err
 	}
+	if !known {
+		// The index may still name a board that the person has just left.
+		kept := make([]placement, 0, len(placed))
+		for _, p := range placed {
+			if item, member := items[itemKey{p.boardID, false}]; member {
+				kept = append(kept, placement{p.boardID, item.Order, item.IsFavorite, item.FavoriteAt})
+			}
+		}
+		h.lists.held.Replace(ctx, userID, from, placements{kept, read})
+	}
+
 	boards, orders := make([]Board, 0, len(placed)), make(map[string]float64, len(placed))
+	var uncounted []int
 	for i, p := range placed {
+		if statuses[i] == 0 || !known {
+			item, member := items[itemKey{p.boardID, false}]
+			if !member {
+				statuses[i] = http.StatusForbidden
+			}
+			p = placement{p.boardID, item.Order, item.IsFavorite, item.FavoriteAt}
+		}
+		if statuses[i] == 0 {
+			if meta, exists := items[itemKey{p.boardID, true}]; exists {
+				all[i], statuses[i] = meta.Board, http.StatusOK
+				uncounted = append(uncounted, len(boards))
+			}
+		}
 		if statuses[i] != http.StatusOK {
 			// Deleted, or the person was removed: the next list is read again.
 			h.lists.changed(ctx, userID, 0)
@@ -119,54 +168,33 @@ func (h *Handler) listFromMemory(ctx context.Context, userID string) ([]Board, m
 		}
 		all[i].Favorite, all[i].FavoriteOrder = p.favorite, p.favoriteOrder
 		boards = append(boards, all[i])
-		orders[all[i].ID] = p.order
+		orders[p.boardID] = p.order
 	}
-	return boards, orders, nil
+	err = atOnce(ctx, len(uncounted), func(ctx context.Context, i int) error { return h.countBoardTasks(ctx, &boards[uncounted[i]]) })
+	return boards, orders, err
 }
 
-// placements gives back what is held, or reads and keeps it.
-func (h *Handler) placements(ctx context.Context, userID string) ([]placement, error) {
-	held, _ := h.lists.held.Get(ctx, userID)
-	if held.Present && time.Since(held.Value.read) < listAge {
-		return held.Value.of, nil
-	}
-	// Ahead of the read, so that a change meanwhile keeps an old list out.
-	from := held.Version
-	if from == 0 {
-		from, _ = h.lists.held.Drop(ctx, userID, 0)
-	}
-	read := time.Now()
-	ids, err := h.boardIDs(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	placed, err := h.readPlacements(ctx, ids, userID)
-	if err != nil {
-		return nil, err
-	}
-	h.lists.held.Replace(ctx, userID, from, placements{placed, read})
-	return placed, nil
+var errBatchIncomplete = errors.New("the table left out items of a list")
+
+// itemKey names an item that a list is made of: a board's own, or else the
+// person's membership in it.
+type itemKey struct {
+	boardID string
+	meta    bool
 }
 
-var errBatchIncomplete = errors.New("the table left out boards of a list")
-
-// readPlacements reads someone's memberships. A board that they have just left is
-// not among them, although the index may still name it.
-func (h *Handler) readPlacements(ctx context.Context, ids []string, userID string) ([]placement, error) {
-	placed := make([]placement, 0, len(ids))
-	for len(ids) > 0 {
-		batch := ids[:min(len(ids), maxKeys)]
-		ids = ids[len(batch):]
-		keys := make([]map[string]types.AttributeValue, len(batch))
-		for i, id := range batch {
-			keys[i] = access.Key(id, "MEMBER#"+userID)
-		}
-		for attempt := 1; len(keys) > 0; attempt++ {
+// readItems reads those of the keys that exist.
+func (h *Handler) readItems(ctx context.Context, keys []map[string]types.AttributeValue) (map[itemKey]boardItem, error) {
+	found := make(map[itemKey]boardItem, len(keys))
+	for rest := keys; len(rest) > 0; {
+		batch := rest[:min(len(rest), maxKeys)]
+		rest = rest[len(batch):]
+		for attempt := 1; len(batch) > 0; attempt++ {
 			if attempt > maxBatchAttempts {
 				return nil, errBatchIncomplete
 			}
 			if attempt > 1 {
-				requestlog.Warn(ctx, "asking again for boards of a list", errBatchIncomplete)
+				requestlog.Warn(ctx, "asking again for items of a list", errBatchIncomplete)
 				select {
 				case <-ctx.Done():
 					return nil, ctx.Err()
@@ -174,7 +202,7 @@ func (h *Handler) readPlacements(ctx context.Context, ids []string, userID strin
 				}
 			}
 			output, err := h.db.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
-				RequestItems: map[string]types.KeysAndAttributes{h.table: {Keys: keys, ConsistentRead: aws.Bool(true)}},
+				RequestItems: map[string]types.KeysAndAttributes{h.table: {Keys: batch, ConsistentRead: aws.Bool(true)}},
 			})
 			if err != nil {
 				return nil, err
@@ -184,12 +212,12 @@ func (h *Handler) readPlacements(ctx context.Context, ids []string, userID strin
 				return nil, err
 			}
 			for _, item := range items {
-				placed = append(placed, placement{strings.Clone(item.PK), item.Order, item.IsFavorite, item.FavoriteAt})
+				found[itemKey{item.PK, item.SK == "META"}] = item
 			}
-			keys = output.UnprocessedKeys[h.table].Keys
+			batch = output.UnprocessedKeys[h.table].Keys
 		}
 	}
-	return placed, nil
+	return found, nil
 }
 
 // atOnce runs do for each of count, maxCountsAtOnce at the same time. The first
