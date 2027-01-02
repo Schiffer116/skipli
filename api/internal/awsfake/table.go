@@ -14,7 +14,7 @@ import (
 // Table is an in-memory DynamoDB table, for tests that need writes to be
 // read back and for measurements that need its capacity units. It understands
 // the operations and expressions this API uses: keys PK and SK, the keys-only
-// Member index, projections of whole attributes, SET updates,
+// Member index, projections of whole attributes, SET updates with one REMOVE,
 // attribute_exists / attribute_not_exists conditions, and = / begins_with
 // comparisons joined by AND.
 type Table struct {
@@ -413,6 +413,10 @@ func (t *Table) outcome(w write) (map[string]any, error) {
 		update = strings.TrimSpace(update)
 		if !strings.HasPrefix(update, "SET ") {
 			return nil, fmt.Errorf("unsupported update %q", update)
+		}
+		update, removed, _ := strings.Cut(update, " REMOVE ")
+		if removed != "" {
+			delete(after, resolve(strings.TrimSpace(removed), names))
 		}
 		update, add, _ := strings.Cut(update, " ADD ")
 		if name, value, ok := strings.Cut(strings.TrimSpace(add), " "); ok {

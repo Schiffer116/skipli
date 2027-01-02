@@ -203,17 +203,13 @@ const (
 	newTask = "1b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69"
 )
 
-// writes are all ways to write what opening a board or a list of boards shows.
+// writes are all ways to write what opening a board shows.
 func writes(board string) []action {
 	all := []action{
 		{"rename the board", "u-member", "PUT", "/boards/" + board, `{"name":"Renamed"}`},
 		{"invite", "u-member", "POST", "/boards/" + board + "/invite", `{"email":"u-outsider@example.com"}`},
 		{"remove a member", "u-owner", "DELETE", "/boards/" + board + "/members/u-other", ""},
 		{"delete the board", "u-owner", "DELETE", "/boards/" + board, ""},
-		{"place the board", "u-member", "PUT", "/boards/order", `{"boardIds":["` + board + `"]}`},
-		{"mark the board", "u-member", "PUT", "/boards/" + board + "/favorite", `{"favorite":true}`},
-		{"unmark the board", "u-member", "PUT", "/boards/" + board + "/favorite", `{"favorite":false}`},
-		{"place the favorite", "u-member", "PUT", "/boards/favorites/order", `{"boardIds":["` + board + `"]}`},
 		{"rename oneself", "u-other", "PUT", "/me", `{"name":"Someone else"}`},
 	}
 	for _, fields := range []string{
@@ -232,6 +228,19 @@ func writes(board string) []action {
 	}
 	return all
 }
+
+// placings are all ways to write what only someone's own list of boards shows.
+func placings(board string) []action {
+	return []action{
+		{"place the board", "u-member", "PUT", "/boards/order", `{"boardIds":["` + board + `"]}`},
+		{"mark the board", "u-member", "PUT", "/boards/" + board + "/favorite", `{"favorite":true}`},
+		{"unmark the board", "u-member", "PUT", "/boards/" + board + "/favorite", `{"favorite":false}`},
+		{"place the favorite", "u-member", "PUT", "/boards/favorites/order", `{"boardIds":["` + board + `"]}`},
+	}
+}
+
+// whenMarked is where a list has the time at which a board became a favorite.
+var whenMarked = regexp.MustCompile(`"favoriteOrder":[0-9]{9,}`)
 
 // stores are the kinds of store that the tests here run with.
 func stores(t *testing.T, run func(t *testing.T, copies copystore.Store[*boardmemory.Copy])) {
@@ -295,11 +304,17 @@ func TestBoardsInMemoryShowWhatTheTableHas(t *testing.T) {
 			case 8:
 				a = action{"rename oneself", user, "PUT", "/me", `{"name":"` + pick("A", "B", "C") + `"}`}
 			case 9:
-				a = action{"favorite", user, "PUT", "/boards/" + board + "/favorite", `{"favorite":true}`}
+				placed := placings(board)
+				a = placed[random.IntN(len(placed))]
+				a.user = user
 			case 10:
 				if f.do(action{"delete", "u-owner", "DELETE", "/boards/" + board, ""}) == 204 {
 					f.compare(board, "deleting it")
 					f.seed(board) // as if made again
+					// Nobody told memory of the new memberships.
+					for _, member := range memoryUsers[:3] {
+						f.do(action{"place", member, "PUT", "/boards/order", `{"boardIds":["` + board + `"]}`})
+					}
 				}
 			}
 			outcomes[f.do(a)]++
@@ -321,7 +336,7 @@ func TestBoardsInMemoryShowWhatTheTableHas(t *testing.T) {
 // Whichever call to the table fails, whether or not it had its effect, memory
 // shows what the table has, and sending the write again completes it.
 func TestAnyCallMayFailWithBoardsInMemory(t *testing.T) {
-	for i, a := range writes("b1") {
+	for i, a := range append(writes("b1"), placings("b1")...) {
 		complete := newMemoryFixture(t, nil)
 		complete.seed("b1")
 		if status := complete.do(a); status/100 != 2 {
@@ -357,7 +372,7 @@ func TestAnyCallMayFailWithBoardsInMemory(t *testing.T) {
 					second := f.do(a)
 					f.compare("b1", fmt.Sprintf("failing call %d and sending it again", call))
 					if first/100 == 2 || first >= 500 && second < 500 {
-						if got := f.shown(f.kept, "b1"); got != want {
+						if got := f.shown(f.kept, "b1"); whenMarked.ReplaceAllString(got, "") != whenMarked.ReplaceAllString(want, "") {
 							t.Errorf("failing call %d gets %d, then %d, and leaves\n%s\nwant\n%s", call, first, second, got, want)
 						}
 						continue

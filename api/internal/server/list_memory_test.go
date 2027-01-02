@@ -24,7 +24,7 @@ func (f *memoryFixture) compareLists(after string) {
 func TestListsInMemoryShowWhatTheTableHas(t *testing.T) {
 	for _, kind := range []string{"map", "serialized", "unreliable"} {
 		t.Run(kind, func(t *testing.T) {
-			for _, a := range append(writes("b2"),
+			for _, a := range append(append(writes("b2"), placings("b2")...),
 				action{"create a board", "u-member", "POST", "/boards", `{"name":"A new one","description":"text"}`},
 				action{"place the boards", "u-member", "PUT", "/boards/order", `{"boardIds":["b3","b1","b2"]}`},
 				action{"leave", "u-other", "DELETE", "/boards/b2/members/u-other", ""},
