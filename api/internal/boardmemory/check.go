@@ -1,8 +1,11 @@
 package boardmemory
 
 import (
+	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -60,6 +63,49 @@ func (m *Memory) openChecked(ctx context.Context, boardID, userID string) (board
 		m.drop(ctx, boardID, 0)
 	}
 	return whole, status, nil
+}
+
+// answerChecked answers with a board from the table, and logs if memory would have
+// made another answer of the same board.
+func (m *Memory) answerChecked(ctx context.Context, whole board.Whole, names board.Names) (board.Answer, int, error) {
+	var of []string
+	answer, status, err := whole.Answer(ctx, func(ctx context.Context, members []board.Member) (_ []string, err error) {
+		of, err = names(ctx, members)
+		return of, err
+	})
+	if err != nil {
+		return answer, status, err
+	}
+	copied := newCopy(whole)
+	if held, _ := m.look(ctx, whole.ID); held.Present && difference(held.Value.whole(), whole) == "" {
+		copied = held.Value // made by the edits before
+	}
+	if what := answerDifference(copied.answer(of), answer); what != "" {
+		slog.WarnContext(ctx, "the memory of a board differs from the table", "difference", what)
+		m.drop(ctx, whole.ID, 0)
+	}
+	return answer, status, nil
+}
+
+// answerDifference is what a browser would be sent otherwise, or nothing.
+func answerDifference(got, want board.Answer) string {
+	if got.Tag != want.Tag {
+		return "the entity tag"
+	}
+	if !bytes.Equal(got.Text(), want.Text()) {
+		return "the answer"
+	}
+	if got.Compressed == nil {
+		return ""
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(got.Compressed()))
+	if err == nil {
+		var text []byte
+		if text, err = io.ReadAll(reader); err == nil && bytes.Equal(text, want.Text()) {
+			return ""
+		}
+	}
+	return "the compressed answer"
 }
 
 // difference names the first thing in which two boards are shown differently, or

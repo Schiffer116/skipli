@@ -30,6 +30,9 @@ import (
 const (
 	// defaultWaitLimit is no shorter than what board.Saving gives one save.
 	defaultWaitLimit = 5 * time.Second
+	// maximumID is DynamoDB's limit for the key of a board, in bytes. The table
+	// refuses a longer one, which someone made up, and so nothing is kept for it.
+	maximumID = 2048
 	// uncertainty is how long a board isn't kept after a write whose result is
 	// unknown, as it may still reach the table. It is well above the time that
 	// board.Saving gives a write.
@@ -67,7 +70,7 @@ func (m *Memory) Open(ctx context.Context, boardID, userID string, names board.N
 		if err != nil || status != http.StatusOK {
 			return board.Answer{}, status, err
 		}
-		return whole.Answer(ctx, names)
+		return m.answerChecked(ctx, whole, names)
 	}
 	c, status, err := m.open(ctx, boardID, userID)
 	if err != nil || status != http.StatusOK {
@@ -88,7 +91,7 @@ func (m *Memory) open(ctx context.Context, boardID, userID string) (*Copy, int, 
 		return shown(c.Value, userID)
 	}
 	if usable {
-		if c, status, err, done := m.load(ctx, boardID, userID); done {
+		if c, status, err, done := m.load(ctx, boardID, userID, m.waitLimit); done {
 			return c, status, err
 		}
 	}
@@ -110,6 +113,9 @@ func shown(c *Copy, userID string) (*Copy, int, error) {
 // look gives back the copy held of a board. Without one, usable says whether it
 // is worth loading one to keep.
 func (m *Memory) look(ctx context.Context, boardID string) (held copystore.Held[*Copy], usable bool) {
+	if len(boardID) > maximumID {
+		return copystore.Held[*Copy]{}, false
+	}
 	if m.doubts.has(boardID) {
 		m.settle(ctx, boardID)
 		return copystore.Held[*Copy]{}, false
@@ -124,8 +130,8 @@ func (m *Memory) look(ctx context.Context, boardID string) (held copystore.Held[
 // load reads a board and keeps it. Of many who open a board at once, one reads
 // it, and the others wait and share what it found. done is false if the table has
 // to be read without keeping the board.
-func (m *Memory) load(ctx context.Context, boardID, userID string) (c *Copy, status int, err error, done bool) {
-	turn := m.lock(ctx, boardID)
+func (m *Memory) load(ctx context.Context, boardID, userID string, waitLimit time.Duration) (c *Copy, status int, err error, done bool) {
+	turn := m.locks.wait(ctx, boardID, waitLimit)
 	if turn == nil {
 		return nil, 0, nil, false
 	}
@@ -157,13 +163,28 @@ func (m *Memory) load(ctx context.Context, boardID, userID string) (c *Copy, sta
 	return c, status, err, true
 }
 
-// Access answers whether someone may open a board, as access.Check does.
+// accessWaitLimit is how long Access waits for others of the same board. Longer
+// than that, and asking the table costs less than waiting.
+const accessWaitLimit = 250 * time.Millisecond
+
+// Access answers whether someone may open a board, as access.Check does. It loads
+// the board if it can be kept, as who asks this mostly opens it too. Otherwise, or
+// while a write of Exclusive takes long, it reads the membership alone.
 func (m *Memory) Access(ctx context.Context, boardID, userID string) (int, error) {
 	if m.check {
 		return access.Check(ctx, m.db, m.table, boardID, userID)
 	}
-	_, status, err := m.open(ctx, boardID, userID)
-	return status, err
+	c, usable := m.look(ctx, boardID)
+	if c.Present {
+		_, status, err := shown(c.Value, userID)
+		return status, err
+	}
+	if usable {
+		if _, status, err, done := m.load(ctx, boardID, userID, min(m.waitLimit, accessWaitLimit)); done {
+			return status, err
+		}
+	}
+	return access.CheckNow(ctx, m.db, m.table, boardID, userID)
 }
 
 // errUnavailable asks the app to send a change again: it does so after any 5xx,
@@ -229,6 +250,10 @@ func (m *Memory) follow(ctx context.Context, held copystore.Held[*Copy], c board
 		return
 	}
 	cards, changed, expected := held.Value.reduce(c)
+	if expected == errAmbiguous {
+		m.drop(ctx, c.BoardID, 0)
+		return
+	}
 	if outcome(saved) != outcome(expected) {
 		slog.WarnContext(ctx, "dropped a board from memory, as the table answered a change otherwise",
 			"type", c.Type, "table_status", outcome(saved), "memory_status", outcome(expected))

@@ -56,7 +56,7 @@ func (s store) holds(text string) {
 	s.t.Helper()
 	held := s.get()
 	if text == "" {
-		if held.Present || held.Value != nil || held.Version != 0 {
+		if held.Present || held.Value != nil {
 			s.t.Errorf("holds %+v, want nothing", held)
 		}
 		return

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -140,6 +141,41 @@ func TestNobodyWaitsLongForAWrite(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Whoever connects or asks who is present needs no more than the membership.
+func TestAccessReadsNoBoardThatIsNotKept(t *testing.T) {
+	m, table, fake := newMemory(t, newMap(), nil)
+	put(table, "b1", 400, strings.Repeat("text ", 200))
+	check := func(state string) {
+		t.Helper()
+		before := len(fake.Calls("Query"))
+		for user, want := range map[string]int{"u-member": http.StatusOK, "u-outsider": http.StatusForbidden} {
+			if status, err := m.Access(t.Context(), "b1", user); err != nil || status != want {
+				t.Errorf("%s: %s gets %d, %v; want %d", state, user, status, err, want)
+			}
+		}
+		if n := len(fake.Calls("Query")) - before; n > 0 {
+			t.Errorf("%s: read the board %d times", state, n)
+		}
+	}
+	m.Exclusive(t.Context(), "b1", func(ctx context.Context) error {
+		begun := time.Now()
+		check("during a write that hangs")
+		if waited := time.Since(begun); waited > 2*time.Second {
+			t.Errorf("waited %v", waited)
+		}
+		return errors.New("lost")
+	})
+	check("after a write in doubt")
+	if status, err := m.Access(t.Context(), "b2", "u-member"); err != nil || status != http.StatusNotFound {
+		t.Errorf("no board: %d, %v", status, err)
+	}
+	for _, call := range fake.Calls("GetItem") {
+		if call.Body["ConsistentRead"] != true {
+			t.Errorf("read %v without consistency", call.Body["Key"])
+		}
 	}
 }
 
