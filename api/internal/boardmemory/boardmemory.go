@@ -187,6 +187,25 @@ func (m *Memory) Access(ctx context.Context, boardID, userID string) (int, error
 	return access.CheckNow(ctx, m.db, m.table, boardID, userID)
 }
 
+// Summary is what a list shows of a board, as board.Summaries describes. It loads
+// the board: counting its tasks reads most of it anyway, and who sees a list mostly
+// opens a board next.
+func (m *Memory) Summary(ctx context.Context, boardID, userID string) (board.Board, int, error) {
+	c, status, err := m.open(ctx, boardID, userID)
+	if err != nil || status != http.StatusOK {
+		return board.Board{}, status, err
+	}
+	tasks := c.Stray
+	for _, card := range c.Cards {
+		tasks.All += card.Tasks.All
+		tasks.Done += card.Tasks.Done
+	}
+	return board.Board{
+		ID: c.Board.ID, Owner: c.Board.Owner, Name: c.Board.Name, Description: c.Board.Description,
+		TaskCount: tasks.All, DoneCount: tasks.Done,
+	}, status, nil
+}
+
 // errUnavailable asks the app to send a change again: it does so after any 5xx,
 // and every change may be applied twice.
 var errUnavailable = &boardchange.Refusal{Status: http.StatusServiceUnavailable, Message: "failed to apply change, try again"}

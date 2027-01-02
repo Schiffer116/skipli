@@ -36,6 +36,7 @@ type Handler struct {
 	canReceiveMail func(context.Context, string) bool
 	broadcaster    broadcast.Broadcaster
 	boards         Boards
+	lists          *lists
 	invitations    *invitation.Mailer
 }
 
@@ -182,6 +183,7 @@ func (h *Handler) create(w http.ResponseWriter, req *http.Request) {
 		}
 		return err
 	})
+	h.lists.changed(ctx, user.ID, indexDelay)
 	if taken {
 		http.Error(w, "an item with this id already exists", http.StatusConflict)
 		return
@@ -240,44 +242,26 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	keyEx := expression.Key("Member").Equal(expression.Value(user.ID))
-	expr, err := expression.NewBuilder().WithKeyCondition(keyEx).Build()
-	if err != nil {
-		requestlog.Error(ctx, "failed to build query expression", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	queryOutput := dynamodb.NewQueryPaginator(h.db, &dynamodb.QueryInput{
-		TableName:                 aws.String(h.table),
-		IndexName:                 aws.String(memberIndexName),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
-		KeyConditionExpression:    expr.KeyCondition(),
-		ProjectionExpression:      aws.String("PK"),
-	})
-
-	var keys []map[string]types.AttributeValue
-	for queryOutput.HasMorePages() {
-		page, err := queryOutput.NextPage(ctx)
+	if h.lists != nil {
+		boards, orders, err := h.listFromMemory(ctx, user.ID)
 		if err != nil {
-			requestlog.Error(ctx, "failed to get next page for boards", err)
+			requestlog.Error(ctx, "failed to list boards", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		answerList(w, user.ID, boards, orders)
+		return
+	}
 
-		for _, item := range page.Items {
-			keys = append(keys,
-				map[string]types.AttributeValue{
-					"PK": item["PK"],
-					"SK": &types.AttributeValueMemberS{Value: "META"},
-				},
-				map[string]types.AttributeValue{
-					"PK": item["PK"],
-					"SK": &types.AttributeValueMemberS{Value: "MEMBER#" + user.ID},
-				},
-			)
-		}
+	ids, err := h.boardIDs(ctx, user.ID)
+	if err != nil {
+		requestlog.Error(ctx, "failed to find the boards of a user", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var keys []map[string]types.AttributeValue
+	for _, id := range ids {
+		keys = append(keys, access.Key(id, "META"), access.Key(id, "MEMBER#"+user.ID))
 	}
 
 	// The Member index is KEYS_ONLY, so it only gives back which boards this
@@ -332,6 +316,42 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	answerList(w, user.ID, memberBoards, orders)
+}
+
+// boardIDs asks the index which boards someone is a member of.
+func (h *Handler) boardIDs(ctx context.Context, userID string) ([]string, error) {
+	expr, err := expression.NewBuilder().
+		WithKeyCondition(expression.Key("Member").Equal(expression.Value(userID))).
+		Build()
+	if err != nil {
+		return nil, err
+	}
+	pages := dynamodb.NewQueryPaginator(h.db, &dynamodb.QueryInput{
+		TableName:                 aws.String(h.table),
+		IndexName:                 aws.String(memberIndexName),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+		KeyConditionExpression:    expr.KeyCondition(),
+		ProjectionExpression:      aws.String("PK"),
+	})
+	var ids []string
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page.Items {
+			if id, ok := item["PK"].(*types.AttributeValueMemberS); ok {
+				ids = append(ids, id.Value)
+			}
+		}
+	}
+	return ids, nil
+}
+
+// answerList sends someone's boards by their order.
+func answerList(w http.ResponseWriter, userID string, memberBoards []Board, orders map[string]float64) {
 	// Memberships from before Order existed read as 0 and sort first; name
 	// breaks ties so they at least come back in a stable order.
 	sort.Slice(memberBoards, func(i, j int) bool {
@@ -348,7 +368,7 @@ func (h *Handler) list(w http.ResponseWriter, req *http.Request) {
 	boards := []Board{}
 	teamBoards := []Board{}
 	for _, b := range memberBoards {
-		if b.Owner == user.ID {
+		if b.Owner == userID {
 			boards = append(boards, b)
 		} else {
 			teamBoards = append(teamBoards, b)
@@ -446,6 +466,7 @@ func (h *Handler) saveOrder(w http.ResponseWriter, req *http.Request, attribute 
 	_, err := h.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: transactItems,
 	})
+	h.lists.written(ctx, user.ID, err)
 	if err != nil {
 		var canceled *types.TransactionCanceledException
 		if errors.As(err, &canceled) {
@@ -511,6 +532,7 @@ func (h *Handler) favorite(w http.ResponseWriter, req *http.Request) {
 		},
 		ExpressionAttributeValues: values,
 	})
+	h.lists.written(ctx, user.ID, err)
 	var notMember *types.ConditionalCheckFailedException
 	if errors.As(err, &notMember) {
 		http.Error(w, "not a member of this board", http.StatusForbidden)
@@ -579,6 +601,9 @@ func (h *Handler) invite(w http.ResponseWriter, req *http.Request) {
 		added, status, err = h.addMember(ctx, id, user.ID, invitee)
 		return err
 	})
+	if added || err != nil {
+		h.lists.changed(ctx, invitee.ID, indexDelay)
+	}
 	if err != nil {
 		requestlog.Error(ctx, "failed to invite member", err)
 		http.Error(w, err.Error(), failureStatus(err))

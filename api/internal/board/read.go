@@ -24,6 +24,20 @@ type Whole struct {
 	Description string   `json:"description"`
 	Members     []Member `json:"members"`
 	Cards       []Card   `json:"cards"`
+	// Stray counts the tasks that are in no card, as a deletion that was cut short
+	// can leave them. Only the list of boards counts them.
+	Stray TaskCount `json:"-"`
+}
+
+// TaskCount is how many tasks there are, and how many of them are done.
+type TaskCount struct{ All, Done int }
+
+// Add counts a task with this status.
+func (c *TaskCount) Add(status string) {
+	c.All++
+	if status == "done" {
+		c.Done++
+	}
 }
 
 type Card struct {
@@ -130,6 +144,8 @@ func (r *Reader) read(ctx context.Context, boardID string, admits func(sk string
 	for _, task := range tasks {
 		if i, ok := at[task.CardID]; ok {
 			cards[i].Tasks = append(cards[i].Tasks, task)
+		} else {
+			whole.Stray.Add(task.Status)
 		}
 	}
 	whole.Cards = cards

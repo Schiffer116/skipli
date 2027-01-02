@@ -72,6 +72,7 @@ func newRouter(db *dynamodb.Client, idp *cognitoidentityprovider.Client, tokens 
 		} else {
 			profiles.Remember()
 			mayOpen = memory.Access
+			boards.RememberLists(memory)
 			if sockets, ok := broadcaster.(memoryUser); ok {
 				sockets.KeepIn(memory, profiles)
 			}

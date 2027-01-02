@@ -25,6 +25,8 @@ type Copy struct {
 	// Board is everything but the cards.
 	Board board.Whole
 	Cards []*Card
+	// Stray are the tasks in no card.
+	Stray board.TaskCount
 	// groups are all the cards, in their order. They follow from Cards.
 	groups atomic.Pointer[[]*group]
 	// latest is how the board was last answered. Without it the same answer is made
@@ -34,8 +36,9 @@ type Copy struct {
 
 // Card is a card with its tasks, as JSON.
 type Card struct {
-	ID   string
-	Text []byte
+	ID    string
+	Text  []byte
+	Tasks board.TaskCount
 }
 
 // group is cards that follow each other and are compressed together, as a short
@@ -98,12 +101,13 @@ func newCopy(whole board.Whole) *Copy {
 			Description: strings.Clone(whole.Description), Members: slices.Clone(whole.Members),
 		},
 		Cards: make([]*Card, len(whole.Cards)),
+		Stray: whole.Stray,
 	}
 	for i, m := range c.Board.Members {
 		c.Board.Members[i] = board.Member{ID: strings.Clone(m.ID), Email: strings.Clone(m.Email)}
 	}
 	for i, card := range whole.Cards {
-		c.Cards[i] = newCard(card.ID, encode(card))
+		c.Cards[i] = newCard(card, encode(card))
 	}
 	return c
 }
@@ -147,7 +151,13 @@ func (g *group) texts() [][]byte {
 	return texts
 }
 
-func newCard(id string, text []byte) *Card { return &Card{ID: strings.Clone(id), Text: text} }
+func newCard(card board.Card, text []byte) *Card {
+	c := &Card{ID: strings.Clone(card.ID), Text: text}
+	for _, task := range card.Tasks {
+		c.Tasks.Add(task.Status)
+	}
+	return c
+}
 
 // encode is for boards and cards, which consist of texts and can't fail.
 func encode(value any) []byte {
@@ -170,7 +180,7 @@ func (c *Card) decode() board.Card {
 // remember later. So a group that isn't compressed yet counts as if that saved
 // nothing.
 func (c *Copy) Size() int64 {
-	const perBoard, perMember, perCard, perGroup = 750, 200, 90, 90
+	const perBoard, perMember, perCard, perGroup = 770, 200, 110, 90
 	const longestName = 200 // 50 characters of up to 4 bytes
 	b := &c.Board
 	size := perBoard + 2*(len(b.Name)+len(b.Description))
@@ -262,11 +272,15 @@ func (c *Copy) whole() board.Whole {
 // reduce gives back the cards after a change, or why it is refused, as
 // boardchange.Reduce does. Of the cards that the change doesn't concern it knows
 // only the ids: those are not in changed. It fails with errAmbiguous for a task that
-// the board has twice, as the table may change the other one.
+// the board has twice, as the table may change the other one, and for a board with
+// stray tasks, as they would have to be followed too.
 func (c *Copy) reduce(change boardchange.Change) (cards []board.Card, changed map[string]bool, err error) {
 	whole := c.Board
 	whole.Cards = make([]board.Card, len(c.Cards))
 	changed = map[string]bool{}
+	if c.Stray.All > 0 {
+		return nil, nil, errAmbiguous
+	}
 	task, found := []byte(`{"id":`+string(encode(change.TaskID))), 0
 	for i, card := range c.Cards {
 		// Inside a text the quotes would be escaped, so this finds only the task.
@@ -295,7 +309,7 @@ func (c *Copy) reduce(change boardchange.Change) (cards []board.Card, changed ma
 	return whole.Cards, changed, err
 }
 
-var errAmbiguous = errors.New("the board has the task twice")
+var errAmbiguous = errors.New("the board has a task twice or in no card")
 
 // with is the board with the cards that reduce gave back.
 func (c *Copy) with(cards []board.Card, changed map[string]bool) *Copy {
@@ -310,7 +324,7 @@ func (c *Copy) with(cards []board.Card, changed map[string]bool) *Copy {
 			continue
 		}
 		if text := encode(card); next.Cards[i] == nil || !bytes.Equal(text, next.Cards[i].Text) {
-			next.Cards[i] = newCard(card.ID, text)
+			next.Cards[i] = newCard(card, text)
 		}
 	}
 	next.grouped(c.grouped(nil))

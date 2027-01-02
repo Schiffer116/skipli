@@ -164,13 +164,18 @@ func presence(user, board string) action {
 	return action{"presence", user, "GET", "/boards/" + board + "/presence", ""}
 }
 
-// shown is all that opening a board answers, for each user, and whether they may
-// see who is present.
+// list asks for someone's boards.
+func list(user string) action { return action{"list", user, "GET", "/boards", ""} }
+
+// shown is all that opening a board answers, for each user, their list of boards,
+// and whether they may see who is present.
 func (f *memoryFixture) shown(router http.Handler, board string) string {
 	var all strings.Builder
 	for _, user := range memoryUsers {
 		rec := f.request(context.Background(), router, open(user, board))
 		fmt.Fprintln(&all, user, rec.Code, rec.Header().Get("ETag"), rec.Body)
+		listed := f.request(context.Background(), router, list(user))
+		fmt.Fprintln(&all, "list", listed.Code, listed.Body)
 	}
 	for _, user := range []string{"u-member", "u-outsider"} {
 		fmt.Fprintln(&all, "presence", f.request(context.Background(), router, presence(user, board)).Code)
@@ -198,13 +203,17 @@ const (
 	newTask = "1b6f8f5e-2c3a-4f7e-9a51-1f2d3c4b5a69"
 )
 
-// writes are all ways to write what opening a board shows.
+// writes are all ways to write what opening a board or a list of boards shows.
 func writes(board string) []action {
 	all := []action{
 		{"rename the board", "u-member", "PUT", "/boards/" + board, `{"name":"Renamed"}`},
 		{"invite", "u-member", "POST", "/boards/" + board + "/invite", `{"email":"u-outsider@example.com"}`},
 		{"remove a member", "u-owner", "DELETE", "/boards/" + board + "/members/u-other", ""},
 		{"delete the board", "u-owner", "DELETE", "/boards/" + board, ""},
+		{"place the board", "u-member", "PUT", "/boards/order", `{"boardIds":["` + board + `"]}`},
+		{"mark the board", "u-member", "PUT", "/boards/" + board + "/favorite", `{"favorite":true}`},
+		{"unmark the board", "u-member", "PUT", "/boards/" + board + "/favorite", `{"favorite":false}`},
+		{"place the favorite", "u-member", "PUT", "/boards/favorites/order", `{"boardIds":["` + board + `"]}`},
 		{"rename oneself", "u-other", "PUT", "/me", `{"name":"Someone else"}`},
 	}
 	for _, fields := range []string{
