@@ -214,13 +214,29 @@ var errNotMember = &boardchange.Refusal{Status: http.StatusForbidden, Message: "
 
 // Change saves a change of a member's to the table, then to the copy, if there is
 // one. Until it is saved others are shown the board without it. Membership is
-// checked in the same turn, so that no removal can come between.
-func (m *Memory) Change(ctx context.Context, userID string, c boardchange.Change) error {
+// checked in the same turn, so that no removal can come between. Once the change is
+// saved it runs saved: for the changes of one board in the order of saving, one at
+// a time. Others may use the board meanwhile.
+func (m *Memory) Change(ctx context.Context, userID string, c boardchange.Change, saved func()) error {
 	turn := m.lock(ctx, c.BoardID)
 	if turn == nil {
 		return errUnavailable
 	}
-	defer turn.unlock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			turn.unlock()
+		}
+	}()
+	if err := m.change(ctx, turn, userID, c); err != nil {
+		return err
+	}
+	unlocked = true
+	turn.unlockAndRun(saved)
+	return nil
+}
+
+func (m *Memory) change(ctx context.Context, turn *turn, userID string, c boardchange.Change) error {
 	turn.loaded = nil
 	saving, cancel := board.Saving(ctx)
 	defer cancel()

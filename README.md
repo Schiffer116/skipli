@@ -355,7 +355,9 @@ Development's table, as `make -C api run` uses it: only with a table of its own,
 as the stand-in of `benchmark/compare_revisions.sh`.
 
 With `on` the server also takes from memory who may open a WebSocket or see who is
-present, and people's names, which it keeps apart from the boards (up to 32 MiB).
+present, and people's names and lists of boards, which it keeps apart from the boards (up to
+32 MiB each). A list that was read while the index was late may lack a new board for up
+to 5 minutes.
 
 An edit is still saved in the table before the app is told so. What is kept is only
 a copy, and is dropped whenever it is in doubt (`api/internal/boardmemory`). The

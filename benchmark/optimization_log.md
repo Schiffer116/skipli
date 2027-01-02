@@ -682,3 +682,25 @@ Against the step before (9d6bc4c), memory on in both, 6 measurements each, on on
 So it costs and brings no speed. Groups of 16 KB made answers another 4% smaller, with no
 clear change of speed (1,164 -> 1,198 requests/s, runs from 1,128 to 1,261). An edit would
 compress four times as much again, so the groups stay at 4 KB.
+
+## Kept, off by default: lists of boards from memory
+
+With `BOARD_MEMORY=on` a person's list, which boards they have and how they placed them,
+is kept until it changes, and the boards on it are taken from memory with their counts of
+tasks. Before, each list asked the index, read two items a board and counted the tasks of
+each board with a query of its own.
+
+Against the step before (2cf82e0), memory on in both, 6 measurements each, on one core:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 873 -> 877 (p=0.67) | 1,121 -> 1,276 (+14%) |
+| Processor time | 1,051 -> 1,074 us (+2%) | 827 -> 727 us (-12%) |
+| p95 | 143 -> 124 ms | 105 -> 84 ms |
+| Read units per request | 5.78 -> 5.84 | 2.27 -> 2.62 |
+
+- **One of 26 servers gains nothing.** There hardly anybody asks for their list twice in a
+  run, and most boards on it are not in memory yet. They are loaded whole, where only
+  their tasks were counted before, and few are opened afterwards.
+- **More read units**, as what is kept is read consistently, at twice the units.
+- One run of the server alone stayed at 1,112 requests/s. Why is not known.

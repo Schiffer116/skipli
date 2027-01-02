@@ -33,8 +33,9 @@ type Memory interface {
 	// Access answers whether someone may change a board, as access.Check does.
 	Access(ctx context.Context, boardID, userID string) (int, error)
 	// Change saves a change as Store.Apply does, if userID is a member at that
-	// moment, and refuses it with 403 otherwise.
-	Change(ctx context.Context, userID string, c Change) error
+	// moment, and refuses it with 403 otherwise. It runs saved after a change that
+	// was saved, for those of one board in the order of saving.
+	Change(ctx context.Context, userID string, c Change, saved func()) error
 }
 
 // KeepIn has the handler make its changes through memory.
@@ -55,15 +56,19 @@ func (h *Handler) RegisterRoutes(router *http.ServeMux) {
 	router.HandleFunc("POST /boards/{boardId}/changes", post)
 }
 
-// apply saves a change, even if the browser has gone meanwhile.
-func (h *Handler) apply(ctx context.Context, c Change) error {
+// apply saves a change, even if the browser has gone meanwhile, and then runs saved.
+func (h *Handler) apply(ctx context.Context, c Change, saved func()) error {
 	if h.memory == nil {
 		saving, cancel := board.Saving(ctx)
 		defer cancel()
-		return h.store.Apply(saving, c)
+		if err := h.store.Apply(saving, c); err != nil {
+			return err
+		}
+		saved()
+		return nil
 	}
 	user, _ := auth.UserFromContext(ctx)
-	return h.memory.Change(ctx, user.ID, c)
+	return h.memory.Change(ctx, user.ID, c, saved)
 }
 
 // post applies the change in the body. A refusal answers with its status (see
@@ -79,7 +84,14 @@ func (h *Handler) post(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if err := h.apply(req.Context(), change); err != nil {
+	err := h.apply(req.Context(), change, func() {
+		h.broadcaster.Broadcast(context.WithoutCancel(req.Context()), change.BoardID, broadcast.Message{
+			Type:   broadcast.Change,
+			ID:     req.Header.Get(broadcast.ChangeIDHeader),
+			Change: change,
+		})
+	})
+	if err != nil {
 		status := Status(err)
 		if status == http.StatusInternalServerError {
 			requestlog.Error(req.Context(), "failed to apply change", err, slog.String("type", change.Type))
@@ -90,10 +102,5 @@ func (h *Handler) post(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	h.broadcaster.Broadcast(context.WithoutCancel(req.Context()), change.BoardID, broadcast.Message{
-		Type:   broadcast.Change,
-		ID:     req.Header.Get(broadcast.ChangeIDHeader),
-		Change: change,
-	})
 	w.WriteHeader(http.StatusNoContent)
 }

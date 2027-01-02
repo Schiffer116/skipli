@@ -23,6 +23,8 @@ type turn struct {
 	// waited meanwhile. It is right until someone writes the board, and is needed
 	// where the store keeps nothing.
 	loaded *Copy
+	// last is closed once what the one before gave unlockAndRun has ended.
+	last chan struct{}
 }
 
 func (l *locks) join(boardID string) *turn {
@@ -79,6 +81,20 @@ func (l *locks) try(boardID string) *turn {
 		t.leave()
 		return nil
 	}
+}
+
+// unlockAndRun gives the lock back, then runs do after all that was given to it
+// before.
+func (t *turn) unlockAndRun(do func()) {
+	before, done := t.last, make(chan struct{})
+	t.last = done
+	<-t.taken
+	defer t.leave()
+	defer close(done)
+	if before != nil {
+		<-before
+	}
+	do()
 }
 
 func (t *turn) unlock() {

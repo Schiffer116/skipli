@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,7 +106,7 @@ func TestAnOpenDoesNotWaitForAnEdit(t *testing.T) {
 	opened(t.Context(), m, "b1", "u-member")
 	name, edited := "Edited", make(chan error)
 	go func() {
-		edited <- m.Change(context.Background(), "u-member", boardchange.Change{Type: boardchange.UpdateCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001", Name: &name})
+		edited <- m.Change(context.Background(), "u-member", boardchange.Change{Type: boardchange.UpdateCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001", Name: &name}, func() {})
 	}()
 	for !saving.Load() {
 		time.Sleep(time.Millisecond)
@@ -131,7 +132,7 @@ func TestNobodyWaitsLongForAWrite(t *testing.T) {
 		if _, status, err := opened(t.Context(), m, "b1", "u-member"); err != nil || status != http.StatusOK {
 			t.Errorf("opening gives %d, %v; want the board from the table", status, err)
 		}
-		if err := m.Change(t.Context(), "u-member", boardchange.Change{Type: boardchange.CleanUp, BoardID: "b1", TaskIDs: []string{}}); boardchange.Status(err) != http.StatusServiceUnavailable {
+		if err := m.Change(t.Context(), "u-member", boardchange.Change{Type: boardchange.CleanUp, BoardID: "b1", TaskIDs: []string{}}, func() {}); boardchange.Status(err) != http.StatusServiceUnavailable {
 			t.Errorf("an edit gives %v, want 503", err)
 		}
 		if err := m.Exclusive(t.Context(), "b1", func(context.Context) error { t.Error("wrote at the same time"); return nil }); err != board.ErrBusy {
@@ -176,6 +177,76 @@ func TestAccessReadsNoBoardThatIsNotKept(t *testing.T) {
 		if call.Body["ConsistentRead"] != true {
 			t.Errorf("read %v without consistency", call.Body["Key"])
 		}
+	}
+}
+
+// Everyone is told of the edits of a board in the order in which the table has them,
+// and a slow telling keeps nobody from the board.
+func TestEditsAreHandedOverInTheOrderOfSaving(t *testing.T) {
+	m, table, fake := newMemory(t, newMap(), nil)
+	put(table, "b1", 1, "text")
+	held, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var told []string
+	var editing sync.WaitGroup
+	edit := func(n int, first bool) {
+		name := fmt.Sprint("name ", n)
+		editing.Go(func() {
+			err := m.Change(t.Context(), "u-member", boardchange.Change{Type: boardchange.UpdateCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001", Name: &name}, func() {
+				if first {
+					close(held)
+					<-release
+				} else {
+					time.Sleep(time.Duration(n%3) * time.Millisecond)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				told = append(told, name)
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	proceed := sync.OnceFunc(func() { close(release) })
+	defer proceed()
+	edit(0, true)
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first edit is never handed over")
+	}
+	for n := 1; n < 40; n++ {
+		edit(n, false)
+	}
+	for begun := time.Now(); len(fake.Calls("UpdateItem")) < 40; time.Sleep(time.Millisecond) {
+		if time.Since(begun) > 10*time.Second {
+			t.Fatal("a slow telling holds up the saving of others")
+		}
+	}
+	if _, status, err := opened(t.Context(), m, "b1", "u-member"); err != nil || status != http.StatusOK {
+		t.Error(status, err)
+	}
+	mu.Lock()
+	if len(told) > 0 {
+		t.Errorf("told of %v ahead of the first edit", told)
+	}
+	mu.Unlock()
+	proceed()
+	editing.Wait()
+	var saved []string
+	for _, call := range fake.Calls("UpdateItem") {
+		for _, value := range call.Body["ExpressionAttributeValues"].(map[string]any) {
+			if text, _ := value.(map[string]any)["S"].(string); strings.HasPrefix(text, "name ") {
+				saved = append(saved, text)
+			}
+		}
+	}
+	if !slices.Equal(told, saved) {
+		t.Errorf("told in the order %v, saved in %v", told, saved)
+	}
+	if len(m.locks.byBoard) != 0 {
+		t.Errorf("%d locks are left", len(m.locks.byBoard))
 	}
 }
 
@@ -348,7 +419,7 @@ func TestAPanicAfterASaveDropsTheCopy(t *testing.T) {
 	name := "Edited"
 	func() {
 		defer func() { recover() }()
-		m.Change(t.Context(), "u-member", boardchange.Change{Type: boardchange.UpdateCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001", Name: &name})
+		m.Change(t.Context(), "u-member", boardchange.Change{Type: boardchange.UpdateCard, BoardID: "b1", CardID: "b0000000-0000-4000-8000-000000000001", Name: &name}, func() {})
 	}()
 	if store.armed {
 		t.Fatal("did not get as far as the store")
