@@ -686,21 +686,26 @@ compress four times as much again, so the groups stay at 4 KB.
 ## Kept, off by default: lists of boards from memory
 
 With `BOARD_MEMORY=on` a person's list, which boards they have and how they placed them,
-is kept until it changes, and the boards on it are taken from memory with their counts of
-tasks. Before, each list asked the index, read two items a board and counted the tasks of
-each board with a query of its own.
+is kept until it changes. Boards on it that are in memory are taken from there with their
+counts of tasks. Others are read and counted by a query each, as before.
 
-Against the step before (2cf82e0), memory on in both, 6 measurements each, on one core:
+Two forms were measured against the step before (2cf82e0), memory on in all, 6
+measurements each, on one core:
 
 | | One of 26 servers | A server alone |
 |---|---|---|
-| Requests/s | 873 -> 877 (p=0.67) | 1,121 -> 1,276 (+14%) |
-| Processor time | 1,051 -> 1,074 us (+2%) | 827 -> 727 us (-12%) |
-| p95 | 143 -> 124 ms | 105 -> 84 ms |
-| Read units per request | 5.78 -> 5.84 | 2.27 -> 2.62 |
+| **Kept: count by query** (2f1a65d), requests/s | 873 -> 915 (+5%) | 1,155 -> 1,192 (+3%, p=0.31) |
+| processor time | 1,056 -> 1,020 us | 797 -> 772 us |
+| p95 | 149 -> 125 ms | 101 -> 89 ms |
+| read units per request | 5.78 -> 5.45 | 2.27 -> 2.15 |
+| **Load each board on the list**, requests/s | 873 -> 877 (p=0.67) | 1,121 -> 1,276 (+14%) |
+| processor time | 1,051 -> 1,074 us | 827 -> 727 us |
+| read units per request | 5.78 -> 5.84 | 2.27 -> 2.62 |
 
-- **One of 26 servers gains nothing.** There hardly anybody asks for their list twice in a
-  run, and most boards on it are not in memory yet. They are loaded whole, where only
-  their tasks were counted before, and few are opened afterwards.
-- **More read units**, as what is kept is read consistently, at twice the units.
-- One run of the server alone stayed at 1,112 requests/s. Why is not known.
+- **Loading whole boards was faster for a server alone**, where the next list finds them, but
+  reads more, takes the place of boards that people open, and brings nothing where a server
+  sees only some of the lists. So it was not kept.
+- Keeping only the counts of such boards may give both. That was not tried.
+
+Telling others of the edits of a board in the order of saving costs nothing: 1,282 and
+1,292 requests/s, a server alone.
