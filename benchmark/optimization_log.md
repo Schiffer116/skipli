@@ -561,3 +561,28 @@ dead. It begins after 13 seconds, or sooner when the laptop's network interfaces
 they did during these runs: then the question is never answered, and the last rule is what
 helps. That happened in both 18-second runs of the first row, and in none of those before the
 change, though once in an earlier run (not within 25).
+
+## Kept: check a token's signature once on a server
+
+A browser sends the same token until it expires, and checking its signature takes some
+70 us of every request, also of those for a WebSocket and for who is present. A server now
+remembers the SHA-256 of a token found valid, with its person and expiry. The expiry is
+still checked every time. Lambda remembers nothing.
+
+Realistic traffic, against c86f520, 8 measurements each:
+
+| | One of 26 servers | A server alone |
+|---|---|---|
+| Requests/s | 464 -> 503 (+8%) | 475 -> 546 (+15%) |
+| Processor time per request | 1,951 -> 1,763 us (-10%) | 1,925 -> 1,665 us (-14%) |
+| p95 | 132 -> 126 ms (p=0.28) | 119 -> 112 ms (p=0.08) |
+| p99 | 168 -> 168 ms | 166 -> 151 ms |
+| Peak memory | 387 -> 395 MiB (p=0.5) | 374 -> 376 MiB (p=0.7) |
+
+- DynamoDB units and answers stay the same.
+- It was left out before, as one of many servers was thought to gain close to nothing. With
+  the realistic traffic it gains, because an open board sends three requests with one token.
+- At most 40,000 tokens are remembered, in 10 MB (measured full). The traffic has 5,000
+  people; with far more than 40,000 in an hour on one server the gain falls.
+- If AWS withdrew a signing key, a token already found valid would be accepted until it
+  expires, at most an hour after it was issued.

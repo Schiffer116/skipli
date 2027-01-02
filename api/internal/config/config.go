@@ -73,6 +73,7 @@ func Load() Config {
 	if err != nil {
 		stop("unable to load user pool keys: " + err.Error())
 	}
+	rememberTokens(tokens)
 	started := []slog.Attr{
 		slog.String("board_decoder", string(decoder)),
 		slog.Float64("aws_configuration_ms", requestlog.Milliseconds(configured.Sub(begun))),
@@ -94,6 +95,14 @@ func Load() Config {
 		BoardDecoder:     decoder,
 		InvitationMailer: invitation.NewMailer(ses, db, table, os.Getenv("EMAIL_FROM"), os.Getenv("APP_URL")),
 		Started:          started,
+	}
+}
+
+// rememberTokens spares a server the check of a signature with every request. Not a
+// Lambda, as each of its instances sees few requests of one person.
+func rememberTokens(tokens *auth.TokenVerifier) {
+	if os.Getenv("AWS_LAMBDA_RUNTIME_API") == "" {
+		tokens.RememberVerified()
 	}
 }
 
