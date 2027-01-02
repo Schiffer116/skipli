@@ -164,3 +164,71 @@ func TestAPersonWithManyBoardsIsListedFromMemory(t *testing.T) {
 		}
 	}
 }
+
+// A write of someone's own placings may reach the table after its answer was given
+// up, and a list may be read while a write is going on. Neither stays.
+func TestAListReadAroundAWriteIsNotKept(t *testing.T) {
+	mark := placings("b1")[1]
+	t.Run("the write arrives late", func(t *testing.T) {
+		f := newMemoryFixture(t, newCopies("map"))
+		f.seed("b1")
+		var late map[string]any
+		f.answer(func(op string, body map[string]any) (int, any) {
+			if op == "UpdateItem" {
+				late = body
+				return 400, map[string]any{"__type": "AccessDeniedException"}
+			}
+			return f.table.Respond(op, body)
+		})
+		if status := f.do(mark); status != 500 {
+			t.Fatal(status)
+		}
+		f.answer(nil)
+		f.do(list("u-member"))
+		f.table.Respond("UpdateItem", late)
+		f.compareLists("the write arrived")
+	})
+	t.Run("the list was read before", func(t *testing.T) {
+		f := newMemoryFixture(t, newCopies("map"))
+		f.seed("b1")
+		var once atomic.Bool
+		f.answer(func(op string, body map[string]any) (int, any) {
+			status, answer := f.table.Respond(op, body)
+			if op == "BatchGetItem" && strings.Contains(fmt.Sprint(body), "MEMBER#u-member") && once.CompareAndSwap(false, true) {
+				if status := f.do(mark); status != 204 {
+					t.Error(status)
+				}
+			}
+			return status, answer
+		})
+		f.do(list("u-member"))
+		f.compareLists("a write during the read")
+	})
+}
+
+// Otherwise each list would ask the table for the board again.
+func TestABoardThatIsGoneLeavesTheList(t *testing.T) {
+	f := newMemoryFixture(t, newCopies("map"))
+	f.seed("b1")
+	f.seed("b2")
+	f.do(list("u-member"))
+	f.do(action{"delete", "u-owner", "DELETE", "/boards/b2", ""})
+	f.do(list("u-member"))
+	f.do(list("u-member"))
+	before := len(f.fake.Calls())
+	if f.do(list("u-member")); len(f.fake.Calls()) != before {
+		t.Errorf("a list still makes %d calls", len(f.fake.Calls())-before)
+	}
+}
+
+// What was read from a replica that lags behind would stay.
+func TestListsInMemoryComeFromConsistentReads(t *testing.T) {
+	f := newMemoryFixture(t, newCopies("map"))
+	f.seed("b1")
+	f.do(list("u-member"))
+	for _, call := range f.fake.Calls("BatchGetItem") {
+		if items := call.Body["RequestItems"].(map[string]any)["Skipli"].(map[string]any); items["ConsistentRead"] != true {
+			t.Errorf("read %v without consistency", items["Keys"])
+		}
+	}
+}
