@@ -149,10 +149,25 @@ const maxConflictAttempts = 5
 // checked that whoever sent it may change that board. A change that meets
 // another one of the same item starts over from what that one left.
 func (s *Store) Apply(ctx context.Context, c Change) error {
+	return s.ApplyIn(ctx, c, "")
+}
+
+// ApplyIn is Apply for someone who knows in which card the task of the change is
+// now. An update or deletion is then written without looking for the task first,
+// under the same condition. If it isn't there after all, it is looked for as usual.
+func (s *Store) ApplyIn(ctx context.Context, c Change, taskCard string) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
-	err := s.apply(ctx, c)
+	var err error
+	switch {
+	case taskCard != "" && c.Type == UpdateTask:
+		err = s.updateTaskAt(ctx, c, taskSK(taskCard, c.TaskID))
+	case taskCard != "" && c.Type == DeleteTask:
+		err = s.deleteTaskAt(ctx, c, taskSK(taskCard, c.TaskID))
+	default:
+		err = s.apply(ctx, c)
+	}
 	for attempt := 1; attempt < maxConflictAttempts && isConflict(err); attempt++ {
 		if err := pause(ctx, attempt); err != nil {
 			return err

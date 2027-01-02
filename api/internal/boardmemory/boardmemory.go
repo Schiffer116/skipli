@@ -264,7 +264,11 @@ func (m *Memory) change(ctx context.Context, turn *turn, userID string, c boardc
 			m.drop(ctx, c.BoardID, uncertainty)
 		}
 	}()
-	err := m.changes.Apply(saving, c)
+	taskCard := ""
+	if held.Present && !m.check {
+		taskCard = held.Value.cardOf(c.TaskID)
+	}
+	err := m.changes.ApplyIn(saving, c, taskCard)
 	var refusal *boardchange.Refusal
 	if err != nil && !errors.As(err, &refusal) {
 		// Even a clear refusal by DynamoDB says nothing of the attempts that the

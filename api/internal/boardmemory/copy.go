@@ -281,15 +281,12 @@ func (c *Copy) reduce(change boardchange.Change) (cards []board.Card, changed ma
 	if c.Stray.All > 0 {
 		return nil, nil, errAmbiguous
 	}
-	task, found := []byte(`{"id":`+string(encode(change.TaskID))), 0
+	task, found := start(change.TaskID), 0
 	for i, card := range c.Cards {
 		// Inside a text the quotes would be escaped, so this finds only the task.
 		tasks := 0
 		if change.TaskID != "" {
-			tasks = bytes.Count(card.Text, task)
-			if card.ID == change.TaskID {
-				tasks-- // the card itself
-			}
+			tasks = card.count(change.TaskID, task)
 			found += tasks
 		}
 		concerned := change.Type == boardchange.CleanUp || card.ID == change.CardID || card.ID == change.NewCardID || tasks > 0
@@ -307,6 +304,37 @@ func (c *Copy) reduce(change boardchange.Change) (cards []board.Card, changed ma
 	}
 	err = boardchange.Reduce(&whole, change)
 	return whole.Cards, changed, err
+}
+
+// start is how the text of a card or task with this id begins. No name or
+// description can contain it, as quotation marks are escaped there.
+func start(id string) []byte { return []byte(`{"id":` + string(encode(id))) }
+
+// count is how many tasks of the card have the id that task is the start of.
+func (c *Card) count(id string, task []byte) int {
+	count := bytes.Count(c.Text, task)
+	if c.ID == id {
+		count-- // the card itself
+	}
+	return count
+}
+
+// cardOf is the id of the card that a task is in, or nothing where the copy can't
+// tell for certain which one the table would find.
+func (c *Copy) cardOf(taskID string) string {
+	if taskID == "" || c.Stray.All > 0 {
+		return ""
+	}
+	task, in, found := start(taskID), "", 0
+	for _, card := range c.Cards {
+		if n := card.count(taskID, task); n > 0 {
+			in, found = card.ID, found+n
+		}
+	}
+	if found != 1 {
+		return ""
+	}
+	return in
 }
 
 var errAmbiguous = errors.New("the board has a task twice or in no card")

@@ -427,6 +427,26 @@ func TestATaskHeldTwiceIsShownAsTheTableHasIt(t *testing.T) {
 	}
 }
 
+// Memory says which card a task is in. Should it ever be wrong, the task is looked
+// for, and neither left as it was nor made a second time.
+func TestAnEditFindsATaskThatIsNotWhereMemoryHasIt(t *testing.T) {
+	for _, fields := range []string{`"type":"updateTask","status":"done"`, `"type":"deleteTask"`} {
+		f := newMemoryFixture(t, newCopies("map"))
+		f.seed("b1")
+		f.do(open("u-member", "b1"))
+		f.table.Respond("DeleteItem", map[string]any{"TableName": "Skipli", "Key": item(map[string]any{"PK": "b1", "SK": "TASK#c1#t11"})})
+		f.table.Put(item(map[string]any{"PK": "b1", "SK": "TASK#c2#t11", "ID": "t11", "CardID": "c2", "Name": "moved", "Description": "", "Status": "pending", "Order": 9000}))
+		a := change("u-member", "b1", fields+`,"cardId":"c1","taskId":"t11"`)
+		if status := f.do(a); status != 204 {
+			t.Errorf("%s gets %d", a.name, status)
+		}
+		shown := f.request(context.Background(), f.plain, open("u-member", "b1")).Body.String()
+		if deleted := strings.Contains(fields, "delete"); strings.Contains(shown, `"t11"`) == deleted || !deleted && !strings.Contains(shown, `"status":"done"`) {
+			t.Errorf("after %s the table has %s", a.name, shown)
+		}
+	}
+}
+
 func TestMadeUpIDsLeaveTheBoardsInMemory(t *testing.T) {
 	copies := copystore.NewMap(1<<20, (*boardmemory.Copy).Size)
 	f := newMemoryFixture(t, copies)
@@ -651,7 +671,9 @@ func TestUnitsWithBoardsInMemory(t *testing.T) {
 		{"who is present", presence("u-other", "b1"), 0, 0},
 		{"one's own name", action{"me", "u-other", "GET", "/me", ""}, 0, 0},
 		{"an outsider's open", open("u-outsider", "b1"), 0, 0},
-		{"an edit", edit, 1, 1},
+		{"an edit", edit, 0, 1},
+		{"an edit of a task that was in another card then", change("u-member", "b1", `"type":"updateTask","cardId":"c0","taskId":"t11","status":"done"`), 0, 1},
+		{"a deletion", change("u-member", "b1", `"type":"deleteTask","cardId":"c1","taskId":"t12"`), 0, 1},
 		{"an open after it", open("u-member", "b1"), 0, 0},
 		{"a new name", action{"rename", "u-other", "PUT", "/me", `{"name":"New"}`}, 0, 1},
 		{"an open after that", open("u-member", "b1"), 1, 0},
