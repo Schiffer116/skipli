@@ -17,21 +17,25 @@ import (
 )
 
 // memberships stand in for boards in memory. during runs before the answer to
-// the question of the given number.
+// the question of the given number is found, after once it is.
 type memberships struct {
 	mu     sync.Mutex
 	boards map[string]bool // that u-member is on
 	asked  int
 	during map[int]func()
+	after  map[int]func()
 }
 
 func (m *memberships) Access(_ context.Context, boardID, userID string) (int, error) {
 	m.mu.Lock()
 	m.asked++
-	during := m.during[m.asked]
+	during, after := m.during[m.asked], m.after[m.asked]
 	m.mu.Unlock()
 	if during != nil {
 		during()
+	}
+	if after != nil {
+		defer after()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -54,7 +58,7 @@ func (m *memberships) remove(boardID string) {
 func onServer(t *testing.T) (*fixture, *memberships, string, *websocket.Conn) {
 	f := setup(t)
 	f.handler.gateway = nil
-	members := &memberships{boards: map[string]bool{"b1": true, "b2": true, "b3": true, "theirs": false}, during: map[int]func(){}}
+	members := &memberships{boards: map[string]bool{"b1": true, "b2": true, "b3": true, "theirs": false}, during: map[int]func(){}, after: map[int]func(){}}
 	f.handler.memory = members
 	srv := httptest.NewServer(f.handler.ServeLocal(GatewayLimits))
 	t.Cleanup(srv.Close)
@@ -105,22 +109,30 @@ func TestAWebSocketJoinsAndLeavesBoards(t *testing.T) {
 	f.handler.Broadcast(t.Context(), "b2", changed)
 	expect(t, conn, broadcast.Change, "b2")
 
+	ask(t, conn, "join", "b3")
+	expect(t, conn, broadcast.Joined, "b3")
 	conn.Close(websocket.StatusNormalClosure, "")
-	for deadline := time.Now().Add(5 * time.Second); f.handler.room("b2") != nil; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); f.handler.room("b2") != nil || f.handler.room("b3") != nil; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("still on the second board once closed")
+			t.Fatal("still on a board once closed")
 		}
 	}
 }
 
 func TestAWebSocketJoinsOnlyBoardsOfItsPerson(t *testing.T) {
-	f, _, _, conn := onServer(t)
-	for _, boardID := range []string{"theirs", "missing"} {
+	f, members, _, conn := onServer(t)
+	for n, boardID := range []string{"theirs", "missing"} {
 		ask(t, conn, "join", boardID)
 		expect(t, conn, broadcast.Refused, boardID)
 		if f.handler.room(boardID) != nil {
 			t.Errorf("is on %s all the same", boardID)
 		}
+		// Asked once each: a second look comes only after joining. b1 took two.
+		members.mu.Lock()
+		if want := 3 + n; members.asked != want {
+			t.Errorf("%d questions were asked, want %d: it was on %s for a moment", members.asked, want, boardID)
+		}
+		members.mu.Unlock()
 	}
 	// The board from before goes on.
 	f.handler.Broadcast(t.Context(), "b1", changed)
@@ -201,13 +213,20 @@ func TestARemovedMemberLosesThatBoardOnly(t *testing.T) {
 	}
 }
 
-// The removal ends before the WebSocket is on the board, or between that and the
-// second look at the membership.
+// The removal ends before the membership is looked up, just after that, or once the
+// WebSocket is on the board.
 func TestJoiningDuringARemovalNeverStaysOnTheBoard(t *testing.T) {
-	for _, question := range []int{3, 4} { // the first two are for b1
-		t.Run(fmt.Sprint("before answer ", question), func(t *testing.T) {
+	for _, moment := range []string{"before answer 3", "after answer 3", "before answer 4"} { // the first two are for b1
+		t.Run(moment, func(t *testing.T) {
 			f, members, _, conn := onServer(t)
-			members.during[question] = func() {
+			at, question := members.during, 3
+			switch moment {
+			case "after answer 3":
+				at = members.after
+			case "before answer 4":
+				question = 4
+			}
+			at[question] = func() {
 				members.remove("b2")
 				if err := f.handler.Disconnect(context.Background(), "b2", "u-member"); err != nil {
 					t.Error(err)
