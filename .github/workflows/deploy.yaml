@@ -34,7 +34,7 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.DEV_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.DEV_APPLY_ROLE_ARN }}
           aws-region: ${{ vars.DEV_AWS_REGION }}
           role-skip-session-tagging: true
 
@@ -67,14 +67,17 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.PROD_PLAN_ROLE_ARN }}
           aws-region: ${{ vars.PROD_AWS_REGION }}
           role-skip-session-tagging: true
 
+      # This role can write nothing, so neither the state's lock. Deploys of a
+      # branch run one at a time, and Terraform refuses to apply a plan if the
+      # state has changed since.
       - working-directory: infra
         run: |
           terraform init -backend-config=env/prod.s3.tfbackend
-          terraform plan -var-file=env/prod.tfvars -out=tfplan
+          terraform plan -lock=false -var-file=env/prod.tfvars -out=tfplan
           {
             echo '```'
             terraform show -no-color tfplan
@@ -105,7 +108,7 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.PROD_APPLY_ROLE_ARN }}
           aws-region: ${{ vars.PROD_AWS_REGION }}
           role-skip-session-tagging: true
 

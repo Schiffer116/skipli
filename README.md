@@ -154,6 +154,7 @@ logged.
 make -C api test vet
 cd ui && pnpm lint && pnpm test && pnpm build
 terraform -chdir=infra test
+terraform -chdir=infra/bootstrap test
 cd infra && node --test tests/cloudfront_functions.test.mjs
 node --test scripts/query-logs.test.mjs
 ```
@@ -286,7 +287,42 @@ locally with [act](https://github.com/nektos/act).
   applies exactly that plan once a reviewer approves the `production`
   environment. Pull requests into `master` must come from `dev`.
 
-GitHub Actions signs in to AWS with OIDC, so no AWS keys are stored in GitHub.
+GitHub Actions signs in to AWS with OIDC, so no AWS keys are stored in GitHub. It
+gets one of these roles, which can do only what a deploy needs:
+
+| Role | Who gets it | What it may do |
+| --- | --- | --- |
+| `GithubPlanRole` (Production) | jobs on `master` | read the settings that Terraform compares, and its state |
+| `GithubApplyRole` (Production) | jobs that a reviewer approved | change what `infra/` contains, and upload the UI |
+| `GithubApplyRole` (Development) | jobs of the `development` environment | the same, and the E2E mail |
+
+- **No way to more rights.** The apply role can create and change only the roles
+  that `infra/` names, and only with the permissions boundary
+  `SkipliRoleBoundary`, which limits them to what the API needs. It cannot change
+  itself, the boundary or anything else of `infra/bootstrap`.
+- **The table and the user pool cannot be deleted** by it. Replacing one of them
+  needs your own credentials, and `prevent_destroy` removed first. What is in them
+  is not protected: a deploy can turn off the table's backups, change when items
+  expire, and deploy code that deletes items.
+- **DNS.** The zone is in the Development account. A plan reads it as
+  `SkipliDnsRead`; an apply writes as `SkipliDnsDevelopment` or
+  `SkipliDnsProduction`, each limited to its environment's own names. The zone's
+  own name and `_dmarc` are out of reach for both.
+
+#### Give the deploy a new right
+
+A new kind of resource in `infra/`, or a new name, needs its rights first, or the
+deploy fails with `AccessDenied`:
+
+1. In `infra/bootstrap/deploy_permissions.tf`, add what Terraform reads to `read`
+   and what it creates, changes and deletes to `apply`. Name the resource, or
+   require the tag `Project`. For a log group that is one more ARN. For a server
+   it is its EC2 actions, limited by tag and region.
+2. If the app itself calls something new, add that to `role_boundary.tf` too. A
+   new role goes into `managed_role_arns`, and a service other than Lambda that
+   runs as it into `iam:PassedToService`.
+3. Have somebody with administrator credentials apply `infra/bootstrap` (below),
+   before the change to `infra/` is merged. For Production, before its release.
 
 ### Switch the board decoder
 
@@ -368,16 +404,24 @@ It would also cost a round trip for each open, and its own price.
 ### Bootstrap
 
 `infra/bootstrap` creates what the pipeline needs, once per account: the state
-bucket, the GitHub OIDC provider and deploy role, the repository's GitHub
-environment and variables, and, in Development, the role that manages DNS
-records and the `master` branch rules. Apply it with AWS credentials for the
-account and a GitHub token that can administer the repository:
+bucket and its policy, the GitHub OIDC provider, the deploy roles and the
+permissions boundary, the repository's GitHub environment and variables, and, in
+Development, the DNS roles and the `master` branch rules. Apply it with
+administrator credentials for the account and a GitHub token that can administer
+the repository:
 
 ```bash
 cd infra/bootstrap
-terraform init -backend-config=env/dev.s3.tfbackend
-terraform apply -var-file=env/dev.tfvars -var github_token=<token>
+export AWS_PROFILE=<profile> TF_VAR_github_token=$(gh auth token)
+terraform init -reconfigure -backend-config=env/dev.s3.tfbackend
+terraform apply -var-file=env/dev.tfvars
 ```
+
+Development also needs `production_administrator_arns`: who applies `infra/` of
+Production by hand, as both environments' DNS roles are in Development.
+
+For a new account, add `-var state_bucket_policy_exists=false`. Apply Development
+first, as it has the DNS roles of both.
 
 ## Screenshots
 

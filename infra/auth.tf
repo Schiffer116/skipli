@@ -42,6 +42,13 @@ resource "aws_cognito_user_pool" "skipli" {
     source_arn            = aws_sesv2_email_identity.domain.arn
     from_email_address    = local.email_sender
   }
+
+  # Replacing the pool deletes every account. The deploy may not delete it, but
+  # would find that out only after it deleted the client, and nobody could sign in.
+  # This stops it at the plan.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_cognito_user_pool_client" "skipli" {

@@ -13,7 +13,8 @@ provider "aws" {
   alias  = "dns"
   region = "us-east-1"
   assume_role {
-    role_arn = var.dns_role_arn
+    # A plan only reads the zone, so only an apply gets the role that writes.
+    role_arn = terraform.applying ? var.dns_role_arn : var.dns_read_role_arn
   }
 }
 
